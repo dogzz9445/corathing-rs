@@ -1,6 +1,9 @@
-//! 기본 위젯 플러그인. 0단계에는 메모(한글 입력 시험)와 토글 두 개만 있다.
+//! 기본 위젯 플러그인: 메모(한글 입력 시험), 할 일, 타이머, 토글, 슬라이더.
 
 mod memo;
+mod slider;
+mod timer;
+mod todo;
 mod toggle;
 
 use corathing_sdk::{Plugin, Registry};
@@ -14,7 +17,10 @@ impl Plugin for BasicsPlugin {
 
     fn register(&self, registry: &mut Registry) {
         registry.widget(memo::MemoFactory);
+        registry.widget(todo::TodoFactory);
+        registry.widget(timer::TimerFactory);
         registry.widget(toggle::ToggleFactory);
+        registry.widget(slider::SliderFactory);
     }
 }
 

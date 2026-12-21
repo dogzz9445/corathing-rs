@@ -2,3 +2,4 @@
 
 pub mod abi;
 pub mod board;
+pub mod workspace;

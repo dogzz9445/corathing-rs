@@ -6,16 +6,45 @@
 //! `corathing --check-plugins` 는 창을 띄우지 않고 플러그인만 불러 보고 끝낸다 (CI 용).
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
 
-mod board_view;
 mod desktop;
 mod plugins;
+mod theme;
+mod workspace_view;
 
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
-use board_view::BoardView;
-use corathing_sdk::corathing_core::board::Board;
-use gpui_kit::component::{Theme, ThemeMode};
+use corathing_sdk::corathing_core::workspace::Workspace;
 use gpui_kit::*;
+use workspace_view::WorkspaceView;
+
+/// 작업 공간 파일 위치. `CORATHING_HOME` 이 있으면 그 폴더를 쓴다 (시험·캡처용).
+fn workspace_path() -> Option<PathBuf> {
+    let dir = match std::env::var_os("CORATHING_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => dirs::config_dir()?.join("corathing-rs"),
+    };
+    Some(dir.join("workspace.json"))
+}
+
+/// 파일이 없으면 예제로 시작한다. 읽다 실패하면 원본을 덮어쓰지 않도록 저장을 끈다.
+fn load_workspace() -> (Workspace, Option<PathBuf>, Option<String>) {
+    let Some(path) = workspace_path() else {
+        return (Workspace::sample(), None, Some("설정 폴더를 찾지 못해 저장하지 않는다".into()));
+    };
+    if !path.exists() {
+        return (Workspace::sample(), Some(path), None);
+    }
+    match Workspace::load(&path) {
+        Ok(ws) => (ws, Some(path), None),
+        Err(err) => (
+            Workspace::sample(),
+            None,
+            Some(format!("{} 를 읽지 못해 예제로 시작함 (원본은 그대로 둠): {err}", path.display())),
+        ),
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,19 +63,19 @@ fn main() {
     }
     let smoke = args.iter().any(|a| a == "--smoke");
 
-    let registry = loaded.registry;
+    let registry = Rc::new(loaded.registry);
+    let (workspace, store, notice) = load_workspace();
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
+        theme::apply_neon(cx);
 
-        let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         };
         let task = gpui_kit::open_window(options, cx, move |window, cx| {
-            let board = Board::sample();
-            cx.new(|cx| BoardView::new(board, &registry, lines, window, cx))
+            cx.new(|cx| WorkspaceView::new(workspace, registry, store, notice, lines, window, cx))
         });
 
         cx.spawn(async move |cx| {

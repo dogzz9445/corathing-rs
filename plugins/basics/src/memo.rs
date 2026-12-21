@@ -1,9 +1,9 @@
 //! 메모 위젯. 여러 줄 입력칸이라 한글 IME 조합·후보창 위치를 여기서 시험한다.
 
-use corathing_sdk::WidgetFactory;
+use corathing_sdk::{WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, App, Context, Entity, Window, div};
+use gpui_kit::{App, Context, Entity, Window, div};
 use serde::Deserialize;
 
 #[derive(Deserialize, Default)]
@@ -23,10 +23,15 @@ impl WidgetFactory for MemoFactory {
         "메모"
     }
 
-    fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> AnyView {
+    fn default_size(&self) -> (u32, u32) {
+        (360, 260)
+    }
+
+    fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: MemoOption = serde_json::from_value(state.clone()).unwrap_or_default();
         let view = cx.new(|cx| MemoWidget::new(option.text, window, cx));
-        view.into()
+        let input = view.read(cx).input.clone();
+        WidgetInstance::new(view).with_save(move |cx| serde_json::json!({ "text": input.read(cx).value().to_string() }))
     }
 }
 

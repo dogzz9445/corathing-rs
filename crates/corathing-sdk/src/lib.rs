@@ -44,14 +44,45 @@ pub fn host_abi() -> corathing_core::abi::AbiInfo {
     corathing_core::abi::AbiInfo::parse(ABI_LINE).expect("SDK ABI line is well formed")
 }
 
+/// 보드에 놓인 위젯 하나. 화면과, 지금 상태를 보드 파일용 JSON 으로 돌려주는 함수.
+pub struct WidgetInstance {
+    pub view: AnyView,
+    save: Option<Box<dyn Fn(&App) -> serde_json::Value>>,
+}
+
+impl WidgetInstance {
+    pub fn new(view: impl Into<AnyView>) -> Self {
+        Self { view: view.into(), save: None }
+    }
+
+    /// 저장할 상태가 있는 위젯은 이걸로 상태를 읽는 함수를 단다.
+    pub fn with_save(mut self, save: impl Fn(&App) -> serde_json::Value + 'static) -> Self {
+        self.save = Some(Box::new(save));
+        self
+    }
+
+    /// 저장할 상태. 저장 함수가 없으면 None (보드 파일의 원래 값을 그대로 둔다).
+    pub fn save(&self, cx: &App) -> Option<serde_json::Value> {
+        self.save.as_ref().map(|f| f(cx))
+    }
+}
+
 /// 위젯 종류 하나. 지금의 `[EntryCoraWidget]` 속성 자리다.
 pub trait WidgetFactory: 'static {
     /// 바뀌지 않는 key. 보드 파일에 이 값이 저장된다 (예: `basics.memo`).
     fn key(&self) -> &'static str;
     /// 사용자에게 보이는 이름 (한국어).
     fn display_name(&self) -> &'static str;
+    /// 새로 추가할 때의 크기 (px: 가로, 세로).
+    fn default_size(&self) -> (u32, u32) {
+        (220, 140)
+    }
+    /// 새로 추가할 때의 상태.
+    fn default_state(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
     /// 보드에 놓인 위젯 하나를 만든다. `state` 는 보드 파일의 위젯 옵션이다.
-    fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> AnyView;
+    fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance;
 }
 
 /// 플러그인 하나.

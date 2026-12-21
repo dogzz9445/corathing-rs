@@ -1058,6 +1058,7 @@ version = "0.0.1"
 dependencies = [
  "corathing-core",
  "corathing-sdk",
+ "dirs 7.0.0",
  "global-hotkey",
  "gpui-kit",
  "libloading 0.9.1",

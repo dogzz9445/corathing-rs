@@ -15,6 +15,25 @@ jobs:
       - run: rustup show
       - run: cargo test -p corathing-core
 
+  screenshots-linux:
+    # 가상 화면(Xvfb)에서 앱을 띄우고 카드 끌기·크기 바꾸기까지 찍는다. 결과는 아티팩트로 본다.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libvulkan-dev libfontconfig1-dev libfreetype-dev libxcb1-dev libasound2-dev \
+            xvfb imagemagick xdotool mesa-vulkan-drivers fonts-noto-cjk
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/screenshot.sh dist/screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corathing-screenshots
+          path: dist/screenshots
+
   windows:
     runs-on: windows-latest
     steps:

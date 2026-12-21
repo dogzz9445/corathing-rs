@@ -1,18 +1,39 @@
 # Corathing (Rust + GPUI)
 
 [Corathing](https://github.com/dogzz9445/Corathing) 위젯 대시보드를 Rust + [GPUI](https://github.com/zed-industries/gpui) 로 다시 만드는 저장소다.
-지금은 **0단계 시험판**이다. 위험한 것부터 작게 확인한다.
+지금은 **0단계 시험판 + 1단계 일부**다. 위험한 것부터 작게 확인한다.
+
+## 지금 되는 것
+
+- 프로젝트 탭 → 보드 탭 → 캔버스 위 위젯. 탭과 보드는 ＋ 로 추가한다.
+- 위젯은 1픽셀 단위로 놓인다. 카드 머리를 끌면 옮기고, 오른쪽 아래 모서리를 끌면 크기가 바뀐다. 끄는 동안 좌표·크기가 보인다.
+  보드의 `snap` 을 1보다 크게 하면 그 간격에 맞춘다. 겹쳐도 되고, 마지막으로 만진 위젯이 맨 위로 온다.
+- 위젯: 메모, 할 일, 타이머, 토글, 슬라이더. 위쪽 ＋ 버튼으로 추가, 카드 위에 마우스를 올리면 × 로 삭제.
+- 2초마다 바뀐 내용을 `workspace.json` 에 저장한다 (윈도우: `%APPDATA%\corathing-rs`, `CORATHING_HOME` 으로 바꿀 수 있음).
+- Neon 테마: 어두운 바탕, 청록 강조색, 둥근 카드.
 
 ## 0단계에서 확인하는 것
 
 | 항목 | 어디 | 상태 |
 | --- | --- | --- |
-| GPUI 창과 격자 위 위젯 | `crates/corathing-app` | 리눅스(Xvfb)에서 창 열림 확인 |
+| GPUI 창과 캔버스 위 위젯 | `crates/corathing-app` | 리눅스(Xvfb)에서 화면 확인 (`scripts/screenshot.sh`) |
 | dylib 플러그인 불러오기 | `crates/corathing-app/src/plugins.rs` | 리눅스 확인, 윈도우는 CI |
 | 버전이 다른 플러그인 거절 | `corathing-core::abi` | 리눅스에서 SDK 버전만 바꾼 복사본이 거절됨 |
 | 한글 입력 (메모 위젯) | `plugins/basics/src/memo.rs` | **윈도우에서 직접 확인 필요** |
 | 트레이 아이콘, Ctrl+Alt+C 핫키 | `crates/corathing-app/src/desktop.rs` | **윈도우에서 직접 확인 필요** |
-| Mica 배경, WebView | — | 아직 없음 |
+| Mica 배경 | — | 아직 없음 |
+| 웹 페이지 위젯 | — | 당분간 넣지 않음 |
+
+## 나중에 할 것
+
+- PPT 처럼 Alt(맞춤 끄기)·Shift(비율 유지·한 방향)·Ctrl(복사) 끌기, 여러 개 선택
+- 레이어: 위로·아래로 보내기, 잠그기, 숨기기
+- C# 판 상태 파일 가져오기, 데이터소스(할 일·변수·소켓 …)
+
+## 화면 찍기
+
+`scripts/screenshot.sh [폴더]` 가 가상 화면에서 앱을 띄우고 처음 화면, 카드 끌기, 크기 바꾸기를 찍는다.
+CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots` 아티팩트로 올린다.
 
 ## 구조
 
@@ -20,7 +41,8 @@
 crates/corathing-core   UI 없는 부분: 보드 상태, ABI 정보 (리눅스 테스트)
 crates/corathing-sdk    플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
 crates/corathing-app    본체 (실행 파일 corathing)
-plugins/basics          기본 위젯 플러그인 (메모, 토글)
+plugins/basics          기본 위젯 플러그인 (메모, 할 일, 타이머, 토글, 슬라이더)
+scripts/screenshot.sh   리눅스 가상 화면에서 화면 찍기
 ```
 
 ## 플러그인 규약
@@ -53,6 +75,7 @@ cargo test --workspace
 2. `corathing.exe` 를 실행한다.
 3. 확인할 것:
    - 메모 칸에 한글을 입력할 때 조합이 제자리에 보이고, 후보창(한자 등)이 커서 근처에 뜨는지
+   - 카드를 끌어 옮기고 크기를 바꿀 수 있는지, 껐다 켜도 그대로인지
    - 토글을 누르면 바뀌는지, "없는 위젯" 카드가 보이는지
    - 트레이에 파란 원 아이콘이 생기고, 메뉴의 "끝내기"로 꺼지는지
    - 다른 창을 앞에 둔 채 Ctrl+Alt+C 를 누르면 Corathing 창이 앞으로 오는지
