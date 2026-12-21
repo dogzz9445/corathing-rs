@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/corathing-core", "crates/corathing-sdk", "crates/corathing-app", "plugins/basics"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# GPUI 는 1.0 전이라 정확한 버전으로 고정한다. 올릴 때는 플러그인을 모두 다시 빌드한다.
+gpui-kit = "=1.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.9"
+corathing-core = { path = "crates/corathing-core" }
+corathing-sdk = { path = "crates/corathing-sdk" }

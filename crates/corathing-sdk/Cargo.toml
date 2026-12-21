@@ -1,0 +1,17 @@
+[package]
+name = "corathing-sdk"
+description = "Corathing 플러그인 SDK. 본체와 플러그인이 같은 GPUI 를 한 벌만 쓰도록 dylib 으로 빌드한다."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# dylib: GPUI 와 공용 크레이트가 이 라이브러리 안에 한 번만 들어가고,
+# 본체와 플러그인이 모두 이걸 동적으로 링크한다. 그래야 GPUI 전역 상태가 하나다.
+crate-type = ["dylib"]
+
+[dependencies]
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+corathing-core.workspace = true

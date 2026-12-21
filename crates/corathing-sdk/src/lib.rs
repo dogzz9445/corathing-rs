@@ -1,0 +1,139 @@
+//! Corathing 플러그인 SDK.
+//!
+//! 플러그인 규약 (자세한 이유는 전환 계획 문서 "플러그인 규약"):
+//! - 플러그인은 `crate-type = ["dylib"]` 이고, 이 SDK 와 같은 워크스페이스·같은 컴파일러로 빌드한다.
+//! - [`declare_plugin!`] 로 진입점 두 개를 연다. 본체는 `corathing_abi_line` 을 먼저 불러
+//!   버전이 하나라도 다르면 그 플러그인을 불러오지 않는다.
+//! - 불러온 플러그인은 내리지 않는다. 끄기·지우기는 다음 시작부터 적용된다.
+
+pub use corathing_core;
+pub use gpui_kit;
+pub use serde_json;
+
+use gpui_kit::{AnyView, App, Window};
+
+/// 플러그인 규약 버전. `corathing_core::abi::PLUGIN_API_VERSION` 과 같아야 한다 (테스트가 확인).
+#[cfg(test)]
+const PLUGIN_API: &str = "1";
+
+/// `plugin_api|rustc|sdk|gpui_kit`. 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
+pub const ABI_LINE: &str = concat!(
+    "1",
+    "|",
+    env!("CORATHING_RUSTC"),
+    "|",
+    env!("CARGO_PKG_VERSION"),
+    "|",
+    env!("CORATHING_GPUI_KIT")
+);
+
+/// [`ABI_LINE`] 에 NUL 을 붙인 것. 진입점이 C 문자열로 돌려준다.
+pub const ABI_LINE_NUL: &str = concat!(
+    "1",
+    "|",
+    env!("CORATHING_RUSTC"),
+    "|",
+    env!("CARGO_PKG_VERSION"),
+    "|",
+    env!("CORATHING_GPUI_KIT"),
+    "\0"
+);
+
+/// 본체 쪽 ABI 정보.
+pub fn host_abi() -> corathing_core::abi::AbiInfo {
+    corathing_core::abi::AbiInfo::parse(ABI_LINE).expect("SDK ABI line is well formed")
+}
+
+/// 위젯 종류 하나. 지금의 `[EntryCoraWidget]` 속성 자리다.
+pub trait WidgetFactory: 'static {
+    /// 바뀌지 않는 key. 보드 파일에 이 값이 저장된다 (예: `basics.memo`).
+    fn key(&self) -> &'static str;
+    /// 사용자에게 보이는 이름 (한국어).
+    fn display_name(&self) -> &'static str;
+    /// 보드에 놓인 위젯 하나를 만든다. `state` 는 보드 파일의 위젯 옵션이다.
+    fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> AnyView;
+}
+
+/// 플러그인 하나.
+pub trait Plugin: 'static {
+    fn name(&self) -> &'static str;
+    fn register(&self, registry: &mut Registry);
+}
+
+/// 플러그인이 위젯을 등록하는 곳.
+#[derive(Default)]
+pub struct Registry {
+    widgets: Vec<Box<dyn WidgetFactory>>,
+}
+
+impl Registry {
+    pub fn widget(&mut self, factory: impl WidgetFactory) {
+        self.widgets.push(Box::new(factory));
+    }
+
+    pub fn widgets(&self) -> &[Box<dyn WidgetFactory>] {
+        &self.widgets
+    }
+
+    pub fn find(&self, key: &str) -> Option<&dyn WidgetFactory> {
+        self.widgets.iter().find(|w| w.key() == key).map(|w| w.as_ref())
+    }
+
+    /// 다른 레지스트리(플러그인 하나 분량)를 합친다. 이미 있는 key 는 버리고 그 key 를 돌려준다.
+    pub fn merge(&mut self, other: Registry) -> Vec<&'static str> {
+        let mut skipped = Vec::new();
+        for widget in other.widgets {
+            if self.find(widget.key()).is_some() {
+                skipped.push(widget.key());
+            } else {
+                self.widgets.push(widget);
+            }
+        }
+        skipped
+    }
+}
+
+/// 진입점 이름. 본체 로더가 쓴다.
+pub const ABI_SYMBOL: &[u8] = b"corathing_abi_line\0";
+pub const PLUGIN_SYMBOL: &[u8] = b"corathing_plugin\0";
+
+/// `corathing_plugin` 진입점의 모양.
+pub type PluginConstructor = fn() -> Box<dyn Plugin>;
+/// `corathing_abi_line` 진입점의 모양.
+pub type AbiLineFn = extern "C" fn() -> *const std::ffi::c_char;
+
+/// 플러그인 진입점 두 개를 연다.
+///
+/// ```ignore
+/// corathing_sdk::declare_plugin!(BasicsPlugin);
+/// ```
+#[macro_export]
+macro_rules! declare_plugin {
+    ($ctor:expr) => {
+        /// 이 플러그인을 컴파일할 때의 SDK ABI 정보.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn corathing_abi_line() -> *const ::std::ffi::c_char {
+            $crate::ABI_LINE_NUL.as_ptr().cast()
+        }
+
+        /// 본체가 ABI 확인을 마친 뒤에만 부른다.
+        #[unsafe(no_mangle)]
+        pub fn corathing_plugin() -> ::std::boxed::Box<dyn $crate::Plugin> {
+            ::std::boxed::Box::new($ctor)
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_line_matches_core_api_version() {
+        assert_eq!(PLUGIN_API, corathing_core::abi::PLUGIN_API_VERSION.to_string());
+        let info = host_abi();
+        assert_eq!(info.plugin_api, corathing_core::abi::PLUGIN_API_VERSION);
+        assert_eq!(format!("{ABI_LINE}\0"), ABI_LINE_NUL);
+        assert!(info.rustc.starts_with("rustc "));
+    }
+}

@@ -1,0 +1,4 @@
+# 본체·플러그인이 std 와 SDK(dylib)를 한 벌만 쓰도록 동적으로 링크한다.
+# 그래서 실행할 때 std-*.dll(리눅스는 libstd-*.so)과 corathing_sdk.dll 이 실행 파일 옆에 있어야 한다.
+[build]
+rustflags = ["-C", "prefer-dynamic"]

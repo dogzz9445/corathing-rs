@@ -1,0 +1,10 @@
+[package]
+name = "corathing-core"
+description = "Corathing 의 UI 없는 부분: 보드 상태, 플러그인 ABI 정보"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

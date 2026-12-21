@@ -1,0 +1,16 @@
+[package]
+name = "corathing-plugin-basics"
+description = "Corathing 기본 위젯 (0단계: 메모, 토글)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# 본체가 실행 중에 불러오는 Rust 동적 라이브러리.
+crate-type = ["dylib"]
+
+[dependencies]
+corathing-sdk.workspace = true
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
