@@ -218,6 +218,46 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// C# 판 상태 파일을 가져와 프로젝트로 붙인다.
+    pub fn import_csharp(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| format!("{} 를 읽을 수 없음: {e}", path.display()))
+            .and_then(|text| corathing_sdk::corathing_core::csharp_import::import(&text));
+        match result {
+            Ok((projects, report)) => {
+                self.sync_states(cx);
+                let (added, skipped) = self.ws.merge_imported(projects);
+                let mut line = report.summary();
+                if added == 0 && !skipped.is_empty() {
+                    line = format!("이미 가져온 보드라 건너뛰었어요: {}", skipped.join(", "));
+                } else if !skipped.is_empty() {
+                    line = format!("{line} / 이미 가져온 프로젝트라 건너뜀: {}", skipped.join(", "));
+                } else if added == 0 {
+                    line = "가져올 프로젝트가 없었어요".into();
+                }
+                self.notice = Some(line.into());
+                self.rebuild_cards(window, cx);
+            }
+            Err(err) => self.notice = Some(format!("C# 보드를 가져오지 못했어요: {err}").into()),
+        }
+        cx.notify();
+    }
+
+    fn pick_csharp_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("C# 판 cora-organizer-settings.json 고르기".into()),
+        });
+        cx.spawn_in(_window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.import_csharp(&path, window, cx));
+        })
+        .detach();
+    }
+
     fn start_drag(&mut self, index: usize, kind: DragKind, position: Point<Pixels>, cx: &mut Context<Self>) {
         let origin = self.ws.current_board().widgets[index].rect;
         self.drag = Some(Drag { index, kind, start: position, origin, delta: Point::default() });
@@ -371,17 +411,32 @@ impl Render for WorkspaceView {
                 _ => placement.rect,
             };
             let (left, top, width, height) = rect_px(shown);
-            let (title, body): (SharedString, AnyElement) = match card {
+            let (kind_title, body): (SharedString, AnyElement) = match card {
                 Card::Widget { title, instance } => (title.clone(), instance.view.clone().into_any_element()),
-                Card::Missing { key } => (
-                    "없는 위젯".into(),
-                    div().text_sm().text_color(muted).child(format!("{key} — 상태는 보존됨")).into_any_element(),
-                ),
+                Card::Missing { key } => match key.strip_prefix("csharp.") {
+                    Some(class) => (
+                        "C# 위젯".into(),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("아직 옮기지 않은 위젯이에요. 설정은 그대로 보관돼요.")
+                            .child(div().text_xs().truncate().child(class.to_string()))
+                            .into_any_element(),
+                    ),
+                    None => (
+                        "없는 위젯".into(),
+                        div().text_sm().text_color(muted).child(format!("{key} — 상태는 보존됨")).into_any_element(),
+                    ),
+                },
                 Card::Failed { key } => (
                     "오류".into(),
                     div().text_sm().text_color(muted).child(format!("{key} 를 만드는 중 panic")).into_any_element(),
                 ),
             };
+            let title: SharedString = placement.title.clone().map(Into::into).unwrap_or(kind_title);
             let group = SharedString::from(format!("card-{index}"));
             let header = div()
                 .flex()
@@ -527,7 +582,29 @@ impl Render for WorkspaceView {
                             .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(accent).child("Corathing"))
                             .child(div().flex().items_center().gap_1().p_1().rounded_full().bg(pill_bg).children(project_tabs)),
                     )
-                    .child(div().flex().gap_2().children(add_buttons)),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .children(add_buttons)
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(accent)
+                                    .text_color(accent)
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .hover(|d| d.bg(theme.secondary_hover))
+                                    .child("C# 보드 가져오기")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, w, cx| this.pick_csharp_file(w, cx)),
+                                    ),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -560,7 +637,7 @@ impl Render for WorkspaceView {
                     .border_color(border)
                     .text_xs()
                     .text_color(muted)
-                    .children(self.notice.clone().map(|n| div().text_color(danger).child(n)))
+                    .children(self.notice.clone().map(|n| div().text_color(accent).child(n)))
                     .children(self.plugin_lines.iter().cloned()),
             )
     }

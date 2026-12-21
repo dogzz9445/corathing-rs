@@ -1,6 +1,7 @@
-//! 기본 위젯 플러그인: 메모(한글 입력 시험), 할 일, 타이머, 토글, 슬라이더.
+//! 기본 위젯 플러그인: 메모(한글 입력 시험), 할 일, 타이머, 열기, 토글, 슬라이더.
 
 mod memo;
+mod opener;
 mod slider;
 mod timer;
 mod todo;
@@ -19,6 +20,7 @@ impl Plugin for BasicsPlugin {
         registry.widget(memo::MemoFactory);
         registry.widget(todo::TodoFactory);
         registry.widget(timer::TimerFactory);
+        registry.widget(opener::OpenerFactory);
         registry.widget(toggle::ToggleFactory);
         registry.widget(slider::SliderFactory);
     }

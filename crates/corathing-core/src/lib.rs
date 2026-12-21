@@ -2,4 +2,5 @@
 
 pub mod abi;
 pub mod board;
+pub mod csharp_import;
 pub mod workspace;

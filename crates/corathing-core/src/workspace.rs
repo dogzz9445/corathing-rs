@@ -25,6 +25,9 @@ pub struct Project {
     pub workflows: Vec<Board>,
     #[serde(default)]
     pub selected_workflow: usize,
+    /// C# 판에서 가져온 프로젝트면 그 Id. 같은 프로젝트를 두 번 가져오지 않는 데 쓴다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<String>,
 }
 
 #[derive(Debug)]
@@ -51,11 +54,12 @@ impl Workspace {
         Workspace {
             format: WORKSPACE_FORMAT,
             projects: vec![
-                Project { name: "기본".into(), workflows: vec![daily, device], selected_workflow: 0 },
+                Project { name: "기본".into(), workflows: vec![daily, device], selected_workflow: 0, imported_from: None },
                 Project {
                     name: "회사".into(),
                     workflows: vec![Board::empty("보드 1")],
                     selected_workflow: 0,
+                    imported_from: None,
                 },
             ],
             selected_project: 0,
@@ -93,7 +97,7 @@ impl Workspace {
     /// 빈 프로젝트·보드가 없게 하고, 선택 번호를 범위 안으로 맞춘다.
     pub fn fix_selection(&mut self) {
         if self.projects.is_empty() {
-            self.projects.push(Project { name: "기본".into(), workflows: Vec::new(), selected_workflow: 0 });
+            self.projects.push(Project { name: "기본".into(), workflows: Vec::new(), selected_workflow: 0, imported_from: None });
         }
         for project in &mut self.projects {
             if project.workflows.is_empty() {
@@ -120,8 +124,32 @@ impl Workspace {
             name,
             workflows: vec![Board::empty("보드 1")],
             selected_workflow: 0,
+            imported_from: None,
         });
         self.selected_project = self.projects.len() - 1;
+    }
+
+    /// 가져온 프로젝트를 뒤에 붙인다. 이미 가져온 것(같은 imported_from)은 건너뛴다.
+    /// 붙인 수와 건너뛴 이름을 돌려준다. 붙였으면 첫 번째로 붙인 프로젝트를 고른다.
+    pub fn merge_imported(&mut self, projects: Vec<Project>) -> (usize, Vec<String>) {
+        let mut added = 0;
+        let mut skipped = Vec::new();
+        let first_new = self.projects.len();
+        for project in projects {
+            let duplicate = project.imported_from.is_some()
+                && self.projects.iter().any(|p| p.imported_from == project.imported_from);
+            if duplicate {
+                skipped.push(project.name);
+            } else {
+                self.projects.push(project);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.selected_project = first_new;
+        }
+        self.fix_selection();
+        (added, skipped)
     }
 
     pub fn add_workflow(&mut self) {

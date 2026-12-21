@@ -11,6 +11,27 @@
 - 위젯: 메모, 할 일, 타이머, 토글, 슬라이더. 위쪽 ＋ 버튼으로 추가, 카드 위에 마우스를 올리면 × 로 삭제.
 - 2초마다 바뀐 내용을 `workspace.json` 에 저장한다 (윈도우: `%APPDATA%\corathing-rs`, `CORATHING_HOME` 으로 바꿀 수 있음).
 - Neon 테마: 어두운 바탕, 청록 강조색, 둥근 카드.
+- **C# 판 보드 가져오기** (아래 절).
+
+## C# 판 보드 가져오기
+
+C# 판 상태 파일 `cora-organizer-settings.json` 을 읽어 프로젝트로 **붙인다** (지금 보드는 지우지 않고, 원본 파일은 읽기만 한다).
+같은 프로젝트는 두 번 가져오지 않는다. 변환은 `crates/corathing-core/src/csharp_import.rs`.
+
+- **위쪽 "C# 보드 가져오기" 버튼**으로 파일을 고른다.
+- 명령줄: `corathing --import-csharp <파일>` (창 없이 저장만: `--no-window` 추가)
+- 새 앱을 처음 켤 때 `%APPDATA%\Corathing\AppData\Current\cora-organizer-settings.json` 이 있으면 저절로 가져온다.
+  C# 판 기본 설정은 파일을 **C# 실행 파일 옆** `AppData\Current\` 에 두므로 그때는 버튼으로 고른다.
+
+| C# 위젯 | 새 위젯 | 옮기는 것 |
+| --- | --- | --- |
+| 열기(Opener) | 열기 | 파일·폴더·링크 목록, 실행 앱 데이터소스의 경로·인자 |
+| 할 일 | 할 일 | 할 일 데이터소스의 항목, 완료 여부(DONE 포함) |
+| 토글, 슬라이더 | 토글, 슬라이더 | 사용자 변수 데이터소스의 값, 이름, 최소·최대 |
+| 메모, 타이머 | 메모, 타이머 | 자리만 (C# 판이 내용을 저장하지 않음) |
+| 그 밖 | `csharp.<클래스>` 카드 | 원래 설정을 `state.csharp` 에 보관, 위젯을 만들면 거기서 읽는다 |
+
+위치는 C# 판 64px 칸 격자를 80px 칸으로 바꾼다 (카드 머리줄 때문에 64px 로는 작은 위젯이 잘린다). 비율은 같다.
 
 ## 0단계에서 확인하는 것
 
@@ -33,6 +54,7 @@
 ## 화면 찍기
 
 `scripts/screenshot.sh [폴더]` 가 가상 화면에서 앱을 띄우고 처음 화면, 카드 끌기, 크기 바꾸기를 찍는다.
+`scripts/screenshot.sh [폴더] [C# 상태 파일]` 은 그 파일을 가져온 화면을 찍는다.
 CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots` 아티팩트로 올린다.
 
 ## 구조
@@ -41,7 +63,7 @@ CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots
 crates/corathing-core   UI 없는 부분: 보드 상태, ABI 정보 (리눅스 테스트)
 crates/corathing-sdk    플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
 crates/corathing-app    본체 (실행 파일 corathing)
-plugins/basics          기본 위젯 플러그인 (메모, 할 일, 타이머, 토글, 슬라이더)
+plugins/basics          기본 위젯 플러그인 (메모, 할 일, 타이머, 열기, 토글, 슬라이더)
 scripts/screenshot.sh   리눅스 가상 화면에서 화면 찍기
 ```
 

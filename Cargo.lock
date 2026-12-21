@@ -1080,6 +1080,7 @@ version = "0.0.1"
 dependencies = [
  "corathing-sdk",
  "gpui-kit",
+ "open",
  "serde",
  "serde_json",
 ]

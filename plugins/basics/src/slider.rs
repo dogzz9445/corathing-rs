@@ -13,6 +13,20 @@ struct SliderOption {
     label: String,
     #[serde(default)]
     value: f32,
+    #[serde(default)]
+    min: f32,
+    #[serde(default = "default_max")]
+    max: f32,
+    #[serde(default = "default_step")]
+    step: f32,
+}
+
+fn default_max() -> f32 {
+    100.0
+}
+
+fn default_step() -> f32 {
+    1.0
 }
 
 fn default_label() -> String {
@@ -39,13 +53,24 @@ impl WidgetFactory for SliderFactory {
     }
 
     fn create(&self, state: &serde_json::Value, _window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let option: SliderOption =
-            serde_json::from_value(state.clone()).unwrap_or(SliderOption { label: default_label(), value: 0.0 });
+        let option: SliderOption = serde_json::from_value(state.clone()).unwrap_or(SliderOption {
+            label: default_label(),
+            value: 0.0,
+            min: 0.0,
+            max: default_max(),
+            step: default_step(),
+        });
         let view = cx.new(|cx| SliderWidget::new(option, cx));
         let read = view.clone();
         WidgetInstance::new(view).with_save(move |cx| {
             let w = read.read(cx);
-            serde_json::json!({ "label": w.label.to_string(), "value": current(&w.slider, cx) })
+            serde_json::json!({
+                "label": w.label.to_string(),
+                "value": current(&w.slider, cx),
+                "min": w.min,
+                "max": w.max,
+                "step": w.step,
+            })
         })
     }
 }
@@ -60,13 +85,19 @@ fn current(slider: &Entity<SliderState>, cx: &App) -> f32 {
 struct SliderWidget {
     label: SharedString,
     slider: Entity<SliderState>,
+    min: f32,
+    max: f32,
+    step: f32,
 }
 
 impl SliderWidget {
     fn new(option: SliderOption, cx: &mut Context<Self>) -> Self {
-        let slider = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(option.value.clamp(0.0, 100.0)));
+        let min = option.min;
+        let max = option.max.max(min + 1.0);
+        let step = if option.step > 0.0 { option.step } else { 1.0 };
+        let slider = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(option.value.clamp(min, max)));
         cx.subscribe(&slider, |_, _, _: &SliderEvent, cx| cx.notify()).detach();
-        Self { label: option.label.into(), slider }
+        Self { label: option.label.into(), slider, min, max, step }
     }
 }
 

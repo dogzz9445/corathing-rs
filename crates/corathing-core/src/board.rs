@@ -29,6 +29,9 @@ pub struct WidgetPlacement {
     /// 플러그인이 등록한 위젯 key (예: `basics.memo`). 바뀌지 않는 이름이다.
     pub widget: String,
     pub rect: Rect,
+    /// 사용자가 붙인 제목. 없으면 위젯 종류 이름을 보여 준다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// 위젯마다 다른 옵션. 위젯이 직접 해석한다.
     #[serde(default)]
     pub state: Value,
@@ -111,7 +114,7 @@ impl Board {
     }
 
     pub fn add_widget(&mut self, widget: &str, rect: Rect, state: Value) -> usize {
-        self.widgets.push(WidgetPlacement { widget: widget.into(), rect: rect.normalized(self.snap), state });
+        self.widgets.push(WidgetPlacement { widget: widget.into(), rect: rect.normalized(self.snap), title: None, state });
         self.widgets.len() - 1
     }
 
@@ -132,7 +135,7 @@ impl Board {
 
     /// 처음 실행할 때 보이는 예제 보드.
     pub fn sample() -> Self {
-        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement { widget: widget.into(), rect, state };
+        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement { widget: widget.into(), rect, title: None, state };
         Board {
             name: "일상".into(),
             snap: 1,
