@@ -30,7 +30,11 @@ jobs:
       - name: Open window for 2 seconds
         # 러너에서 DirectX 11 창이 안 뜰 수도 있어서 실패해도 넘어간다. 결과는 로그로 본다.
         continue-on-error: true
-        run: cargo run --release -p corathing-app -- --smoke
+        shell: pwsh
+        run: |
+          cargo run --release -p corathing-app -- --smoke
+          "smoke exit code: $LASTEXITCODE"
+          exit $LASTEXITCODE
       - name: Package
         shell: pwsh
         run: |
@@ -41,11 +45,16 @@ jobs:
           Copy-Item target/release/corathing_plugin_basics.dll "$out/plugins/"
           # prefer-dynamic 이라 Rust 표준 라이브러리 DLL 도 같이 둔다.
           $sysroot = (rustc --print sysroot).Trim()
-          Copy-Item "$sysroot/bin/std-*.dll" $out/
+          $std = Get-ChildItem -Path $sysroot -Recurse -Filter "std-*.dll"
+          if (-not $std) { throw "std-*.dll not found under $sysroot" }
+          $std | Select-Object -First 1 | Copy-Item -Destination $out/
           Get-ChildItem $out -Recurse | Format-Table Name, Length
       - name: Run packaged build
         shell: pwsh
-        run: dist/corathing/corathing.exe --check-plugins
+        run: |
+          dist/corathing/corathing.exe --check-plugins
+          "exit code: $LASTEXITCODE"
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         with:
           name: corathing-stage0-windows
