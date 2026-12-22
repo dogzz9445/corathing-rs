@@ -11,6 +11,7 @@ pub mod board;
 pub mod calendar;
 pub mod guides;
 pub mod history;
+pub mod ical;
 pub mod live;
 pub mod variables;
 pub mod quick;
