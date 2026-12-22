@@ -9,6 +9,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Window, div};
 use serde::Deserialize;
 
+use super::common::{bound_label, point_note, state_object};
+
 #[derive(Deserialize)]
 struct SliderOption {
     #[serde(default)]
@@ -78,7 +80,7 @@ impl WidgetFactory for SliderFactory {
         let saved = state.clone();
         WidgetInstance::new(view).with_save(move |cx| {
             let w = read.read(cx);
-            let mut out = if saved.is_object() { saved.clone() } else { serde_json::json!({}) };
+            let mut out = state_object(&saved);
             if w.binding.is_none() {
                 out["value"] = serde_json::json!(current(&w.slider, cx));
             }
@@ -141,18 +143,6 @@ impl SliderWidget {
         let unit = info.and_then(|p| p.unit);
         Self { label: option.label, slider, binding, point, unit, error: None }
     }
-
-    fn label(&self, cx: &App) -> SharedString {
-        if let Some(l) = self.label.as_ref().filter(|l| !l.trim().is_empty()) {
-            return l.clone().into();
-        }
-        self.binding
-            .as_ref()
-            .and_then(|b| b.point(&self.point, cx))
-            .map(|p| p.name)
-            .unwrap_or_else(|| "값".into())
-            .into()
-    }
 }
 
 impl Render for SliderWidget {
@@ -160,13 +150,9 @@ impl Render for SliderWidget {
         let value = current(&self.slider, cx);
         let theme = cx.theme();
         let (accent, muted, danger) = (theme.primary, theme.muted_foreground, theme.danger);
-        let label = self.label(cx);
+        let label = bound_label(self.label.as_deref(), self.binding.as_ref(), &self.point, "값", cx);
         let shown = live::format_number(value as f64, self.unit.as_deref(), Some(0));
-        let note = match &self.binding {
-            Some(b) if b.hub.is_none() => Some(b.missing_text()),
-            Some(_) if self.point.is_empty() => Some("카드 설정에서 값을 고르세요".to_string()),
-            _ => None,
-        };
+        let note = point_note(self.binding.as_ref(), &self.point);
         div()
             .size_full()
             .flex()

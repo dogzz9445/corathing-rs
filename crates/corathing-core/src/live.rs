@@ -192,6 +192,9 @@ impl ActionInfo {
     }
 }
 
+/// 데이터소스 창이 새 항목을 더할 때 `name` 인자로 보내는 임시 이름. 데이터소스는 이 이름을 자기 기본 이름으로 바꿔도 된다.
+pub const NEW_ITEM_NAME: &str = "새 항목";
+
 pub type Args = BTreeMap<String, String>;
 
 /// 인자 목록을 짧게 만든다: `args(&[("point", "lights")])`.

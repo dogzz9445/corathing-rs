@@ -10,6 +10,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::ids;
 use crate::live::{PointInfo, Value, ValueKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -284,12 +285,6 @@ impl DevicePoint {
     }
 }
 
-pub fn valid_point_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-}
-
 /// 검사를 마친 장치 포인트 목록.
 #[derive(Debug, Clone, Default)]
 pub struct DevicePoints {
@@ -304,7 +299,7 @@ impl DevicePoints {
         let mut entries = Vec::new();
         let mut problems = Vec::new();
         for d in definitions {
-            if !valid_point_id(&d.id) {
+            if !ids::valid(&d.id) {
                 problems.push(format!("포인트 id '{}' 는 쓸 수 없어요 (영문자로 시작, 영문·숫자·_ - . 만)", d.id));
                 continue;
             }
@@ -422,7 +417,7 @@ impl DevicePoint {
         .collect()
     }
 
-    /// 인자에 있는 필드만 바꾼다. id 를 바꿀 때는 [`valid_point_id`] 를 지켜야 한다.
+    /// 인자에 있는 필드만 바꾼다. id 를 바꿀 때는 [`ids::valid`] 를 지켜야 한다.
     pub fn apply_fields(&mut self, fields: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
         let number = |key: &str, text: &str| -> Result<Option<f64>, String> {
             if text.trim().is_empty() { Ok(None) } else { parse_number(text).map(Some).ok_or_else(|| format!("{key}: '{text}' 는 숫자가 아니에요")) }
@@ -431,7 +426,7 @@ impl DevicePoint {
             match key.as_str() {
                 "id" => {
                     let id = value.trim();
-                    if !valid_point_id(id) {
+                    if !ids::valid(id) {
                         return Err(format!("포인트 id '{id}' 는 쓸 수 없어요 (영문자로 시작, 영문·숫자·_ - . 만)"));
                     }
                     self.id = id.to_string();
@@ -471,12 +466,6 @@ impl DevicePoint {
         }
         parts.join(" · ")
     }
-}
-
-/// 새 포인트 id: point1, point2 …
-pub fn next_point_id<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
-    let used: Vec<&str> = existing.into_iter().collect();
-    (1..).map(|i| format!("point{i}")).find(|id| !used.contains(&id.as_str())).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -545,6 +534,5 @@ mod tests {
         assert_eq!(p.max, Some(30.0));
         assert!(p.apply_fields(&[("id".to_string(), "1x".to_string())].into()).is_err());
         assert!(p.apply_fields(&[("read".to_string(), "(".to_string())].into()).is_err());
-        assert_eq!(next_point_id(["point1"]), "point2");
     }
 }

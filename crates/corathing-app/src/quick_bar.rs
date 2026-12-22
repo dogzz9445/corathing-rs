@@ -4,12 +4,13 @@
 
 use corathing_sdk::corathing_core::quick::{QUICK_BAR_COLUMNS, QuickAction, QuickKind};
 use corathing_sdk::corathing_core::settings::bar_origin;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, FocusHandle, Global, KeyDownEvent, MouseButton,
     MouseDownEvent, SharedString, Window, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
 };
+
+use crate::ui::{Palette, quick_kind_label};
 
 const BUTTON: f32 = 84.0;
 const GAP: f32 = 8.0;
@@ -128,24 +129,9 @@ impl QuickBar {
     }
 }
 
-fn kind_label(kind: QuickKind) -> &'static str {
-    match kind {
-        QuickKind::Link => "링크",
-        QuickKind::File => "파일",
-        QuickKind::Folder => "폴더",
-        QuickKind::App => "앱",
-        QuickKind::Copy => "복사",
-    }
-}
-
 impl Render for QuickBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let accent = theme.primary;
-        let muted = theme.muted_foreground;
-        let card = theme.popover;
-        let border = theme.border;
-        let hover = theme.secondary_hover;
+        let p = Palette::of(cx);
         let buttons = self.actions.iter().enumerate().map(|(i, action)| {
             let shortcut = if i < 10 { format!("{}", (i + 1) % 10) } else { String::new() };
             div()
@@ -156,14 +142,14 @@ impl Render for QuickBar {
                 .justify_center()
                 .gap_1()
                 .rounded(px(14.0))
-                .bg(card)
+                .bg(p.card)
                 .border_1()
-                .border_color(border)
+                .border_color(p.border)
                 .cursor_pointer()
-                .hover(|d| d.bg(hover).border_color(accent))
+                .hover(move |d| d.bg(p.hover).border_color(p.accent))
                 .relative()
-                .child(div().absolute().top(px(4.0)).left(px(7.0)).text_xs().text_color(muted).child(shortcut))
-                .child(div().text_xs().text_color(accent).child(kind_label(action.kind)))
+                .child(div().absolute().top(px(4.0)).left(px(7.0)).text_xs().text_color(p.muted).child(shortcut))
+                .child(div().text_xs().text_color(p.accent).child(quick_kind_label(action.kind)))
                 .child(div().px_1().text_sm().truncate().max_w(px(BUTTON - 8.0)).child(action.label.clone()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.press(i, w, cx)))
         });
@@ -185,19 +171,19 @@ impl Render for QuickBar {
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .bg(theme.background)
+            .bg(p.background)
             .border_1()
-            .border_color(accent)
+            .border_color(p.accent)
             .rounded(px(18.0))
-            .text_color(theme.foreground)
+            .text_color(p.foreground)
             .child(
                 div()
                     .flex()
                     .justify_between()
                     .text_xs()
-                    .text_color(muted)
+                    .text_color(p.muted)
                     .child("빠른 실행 · 숫자키 1~0 또는 클릭 · Esc 닫기")
-                    .children(self.error.clone().map(|e| div().text_color(theme.danger).child(e))),
+                    .children(self.error.clone().map(|e| div().text_color(p.danger).child(e))),
             )
             .child(div().flex().flex_wrap().gap(px(GAP)).children(buttons))
     }

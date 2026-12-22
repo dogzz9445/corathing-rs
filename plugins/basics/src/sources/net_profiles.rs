@@ -18,12 +18,11 @@ use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use super::command::run_command_raw;
+use super::common::{arg, new_item_fields};
+
 const PROFILES: &str = "profiles";
 const CAPTURE: &str = "capture";
-
-fn arg<'a>(args: &'a Args, key: &str) -> &'a str {
-    args.get(key).map(String::as_str).unwrap_or("")
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 struct Config {
@@ -39,7 +38,7 @@ fn powershell(script: &str, timeout: Duration) -> Result<String, String> {
         return Err("IP 설정은 윈도우에서만 읽고 바꿀 수 있어요".into());
     }
     let args = format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{}\"", script.replace('"', "\\\""));
-    crate::http_sources::run_command_raw("powershell", &args, timeout)
+    run_command_raw("powershell", &args, timeout)
 }
 
 fn read_adapters() -> Result<Vec<Adapter>, String> {
@@ -262,9 +261,7 @@ impl DataSource for NetSource {
             actions::ADD => {
                 let id = netprofile::next_id(ids(&self.config).iter().map(String::as_str));
                 let mut p = Profile { id, name: "새 프로필".into(), dhcp: true, dns_dhcp: true, ..Default::default() };
-                let mut fields = args.clone();
-                fields.retain(|k, v| k != actions::COLLECTION && k != "text" && !(k == "name" && v == "새 항목"));
-                netprofile::apply_fields(&mut p, &fields).map(|_| self.config.profiles.push(p))
+                netprofile::apply_fields(&mut p, &new_item_fields(args)).map(|_| self.config.profiles.push(p))
             }
             actions::UPDATE => match self.index(args) {
                 Some(i) => {

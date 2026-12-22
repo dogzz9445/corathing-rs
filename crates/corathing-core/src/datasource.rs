@@ -14,19 +14,3 @@ pub struct DataSourceDef {
     #[serde(default)]
     pub config: Value,
 }
-
-/// 겹치지 않는 새 id: `ds1`, `ds2` …
-pub fn new_id<'a>(existing: impl Iterator<Item = &'a str> + Clone) -> String {
-    (1..).map(|n| format!("ds{n}")).find(|c| existing.clone().all(|e| e != c)).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_id_skips_used() {
-        let used = ["ds1", "ds3"];
-        assert_eq!(new_id(used.iter().copied()), "ds2");
-    }
-}

@@ -4,39 +4,36 @@
 //!   `streaming`·`recording` (바꿀 수 있음: 시작/정지), `streamTime`·`recordTime` ("01:02:03"),
 //!   그리고 설정의 오디오 입력 id (참 = 음소거됨, 바꿀 수 있음).
 //! - 액션: `set` (point, value), `toggle` (point), `refresh`, `request` (value: 요청 이름, data: JSON 객체).
-//! - 웹소켓은 SDK 의 [`corathing_sdk::net::WebSocket`] 으로, 스레드 하나가 맡는다.
+//! - 웹소켓은 SDK 의 [`corathing_sdk::net::WebSocket`] 으로, 스레드 하나([`worker`])가 맡는다.
+
+mod worker;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use corathing_sdk::corathing_core::{link, obs};
+use corathing_sdk::corathing_core::{ids, link, obs};
 use corathing_sdk::live::{
     ActionInfo, ActionResult, Args, CollectionInfo, ConfigField, DataSource, DataSourceFactory, FieldInfo, Hub, Item,
     PointInfo, Value, ValueKind, actions,
 };
-use corathing_sdk::net::{WebSocket, WsMessage};
 use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-pub const CONNECTED: &str = "connected";
-pub const STATUS: &str = "status";
-pub const SCENE: &str = "scene";
-pub const SCENES: &str = "scenes";
-pub const STREAMING: &str = "streaming";
-pub const RECORDING: &str = "recording";
-pub const STREAM_TIME: &str = "streamTime";
-pub const RECORD_TIME: &str = "recordTime";
-pub const REQUEST: &str = "request";
+use self::worker::{Cmd, Event, worker};
+use super::common::{CONNECTED, STATUS, arg, fifty, five, parse_or_default, publish_connection, yes};
+
+const SCENE: &str = "scene";
+const SCENES: &str = "scenes";
+const STREAMING: &str = "streaming";
+const RECORDING: &str = "recording";
+const STREAM_TIME: &str = "streamTime";
+const RECORD_TIME: &str = "recordTime";
+const REQUEST: &str = "request";
 const RESERVED: [&str; 8] = [CONNECTED, STATUS, SCENE, SCENES, STREAMING, RECORDING, STREAM_TIME, RECORD_TIME];
 const INPUTS: &str = "inputs";
-
-fn arg<'a>(args: &'a Args, key: &str) -> &'a str {
-    args.get(key).map(String::as_str).unwrap_or("")
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct AudioInput {
@@ -73,137 +70,9 @@ fn localhost() -> String {
 fn port() -> u16 {
     4455
 }
-fn yes() -> bool {
-    true
-}
-fn five() -> u64 {
-    5
-}
 fn one() -> u64 {
     1
 }
-fn fifty() -> usize {
-    50
-}
-
-fn parse_config(config: &Json) -> ObsConfig {
-    serde_json::from_value(config.clone()).unwrap_or_else(|_| serde_json::from_value(json!({})).expect("기본 설정"))
-}
-
-enum Cmd {
-    Request { id: String, kind: String, data: Option<Json>, tag: String },
-}
-
-enum Event {
-    Connected,
-    Failed(String),
-    Event(Json),
-    Response { kind: String, tag: String, result: Result<Json, String> },
-}
-
-/// 웹소켓 스레드. 연결부터 끝날 때까지.
-fn worker(config: ObsConfig, cmds: mpsc::Receiver<Cmd>, events: async_channel::Sender<Event>) {
-    let send = |e: Event| events.send_blocking(e).is_ok();
-    let timeout = Duration::from_secs(config.connect_timeout_seconds.clamp(1, 60));
-    let mut socket = match WebSocket::connect(config.host.trim(), config.port, obs::SUB_PROTOCOL, timeout) {
-        Ok(s) => s,
-        Err(e) => {
-            send(Event::Failed(format!("{}:{}: {e}", config.host, config.port)));
-            return;
-        }
-    };
-    // Hello → Identify → Identified
-    let mut identified = false;
-    let started = std::time::Instant::now();
-    while !identified {
-        if started.elapsed() > timeout {
-            send(Event::Failed("OBS 가 답하지 않아요".into()));
-            return;
-        }
-        match socket.recv(Duration::from_millis(200)) {
-            Ok(Some(WsMessage::Text(text))) => match obs::parse(&text) {
-                Some((obs::HELLO, hello)) => match obs::identify(&hello, &config.password) {
-                    Ok(message) => {
-                        if let Err(e) = socket.send(&message.to_string()) {
-                            send(Event::Failed(e));
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        send(Event::Failed(e));
-                        socket.close();
-                        return;
-                    }
-                },
-                Some((obs::IDENTIFIED, _)) => identified = true,
-                _ => {}
-            },
-            Ok(Some(WsMessage::Closed(code, reason))) => {
-                send(Event::Failed(if code == obs::AUTH_FAILED_CLOSE { "OBS 비밀번호가 맞지 않아요".into() } else { format!("OBS 가 연결을 닫았어요 ({code} {reason})") }));
-                return;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send(Event::Failed(e));
-                return;
-            }
-        }
-    }
-    if !send(Event::Connected) {
-        socket.close();
-        return;
-    }
-    let mut pending: HashMap<String, (String, String)> = HashMap::new();
-    loop {
-        loop {
-            match cmds.try_recv() {
-                Ok(Cmd::Request { id, kind, data, tag }) => {
-                    let message = obs::request(&kind, &id, data);
-                    pending.insert(id, (kind, tag));
-                    if let Err(e) = socket.send(&message.to_string()) {
-                        send(Event::Failed(e));
-                        return;
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    socket.close();
-                    return;
-                }
-            }
-        }
-        match socket.recv(Duration::from_millis(50)) {
-            Ok(Some(WsMessage::Text(text))) => match obs::parse(&text) {
-                Some((obs::EVENT, d)) => {
-                    if !send(Event::Event(d)) {
-                        socket.close();
-                        return;
-                    }
-                }
-                Some((obs::RESPONSE, d)) => {
-                    let id = d.get("requestId").and_then(Json::as_str).unwrap_or("").to_string();
-                    let (kind, tag) = pending.remove(&id).unwrap_or_default();
-                    let result = obs::check(&d).map(|_| d.get("responseData").cloned().unwrap_or(Json::Null));
-                    if !send(Event::Response { kind, tag, result }) {
-                        socket.close();
-                        return;
-                    }
-                }
-                _ => {}
-            },
-            Ok(Some(WsMessage::Closed(code, reason))) => {
-                send(Event::Failed(format!("OBS 가 연결을 닫았어요 ({code} {reason})")));
-                return;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send(Event::Failed(e));
-                return;
-            }
-        }
-    }
-}
-
 pub struct ObsFactory;
 
 impl DataSourceFactory for ObsFactory {
@@ -231,7 +100,8 @@ impl DataSourceFactory for ObsFactory {
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source = ObsSource {
-            config: parse_config(config),
+            config: parse_or_default(config),
+            inputs: Rc::default(),
             commands: Rc::new(RefCell::new(None)),
             wanted: Rc::new(Cell::new(true)),
             next_id: Rc::new(Cell::new(1)),
@@ -239,7 +109,7 @@ impl DataSourceFactory for ObsFactory {
             poll: None,
         };
         source.apply(&hub, cx);
-        publish(&hub, false, "연결 안 됨", cx);
+        publish_connection(&hub, false, "연결 안 됨", cx);
         if source.config.auto_connect {
             source.connect(&hub, cx);
         }
@@ -251,19 +121,13 @@ type Commands = Rc<RefCell<Option<mpsc::Sender<Cmd>>>>;
 
 struct ObsSource {
     config: ObsConfig,
+    /// 연결 작업이 보는 지금의 오디오 입력. 연결 중에 더하거나 고친 것도 바로 알아본다 ([`ObsSource::apply`] 가 맞춘다).
+    inputs: Rc<RefCell<Vec<AudioInput>>>,
     commands: Commands,
     wanted: Rc<Cell<bool>>,
     next_id: Rc<Cell<u64>>,
     task: Option<Task<()>>,
     poll: Option<Task<()>>,
-}
-
-fn publish(hub: &Entity<Hub>, connected: bool, status: &str, cx: &mut App) {
-    let status = status.to_string();
-    hub.update(cx, |hub, cx| {
-        hub.state.status = (!connected).then(|| status.clone());
-        hub.publish_all([(CONNECTED.to_string(), Value::Boolean(connected)), (STATUS.to_string(), Value::Text(status))], cx);
-    });
 }
 
 fn request(commands: &Commands, next_id: &Cell<u64>, kind: &str, data: Option<Json>, tag: &str) -> bool {
@@ -351,6 +215,7 @@ fn on_event(event: &Json, inputs: &[AudioInput]) -> Vec<(String, Value)> {
 
 impl ObsSource {
     fn apply(&mut self, hub: &Entity<Hub>, cx: &mut App) {
+        self.inputs.replace(self.config.audio_inputs.clone());
         let mut points = vec![
             PointInfo::new(CONNECTED, "연결됨", ValueKind::Boolean).writable(),
             PointInfo::new(STATUS, "상태", ValueKind::Text),
@@ -364,7 +229,7 @@ impl ObsSource {
         let mut problems = Vec::new();
         let mut seen: Vec<&str> = RESERVED.to_vec();
         for i in &self.config.audio_inputs {
-            if !link::valid_point_id(&i.id) || seen.contains(&i.id.as_str()) {
+            if !ids::valid(&i.id) || seen.contains(&i.id.as_str()) {
                 problems.push(format!("오디오 입력 id '{}' 는 쓸 수 없어요", i.id));
                 continue;
             }
@@ -405,12 +270,12 @@ impl ObsSource {
     fn connect(&mut self, hub: &Entity<Hub>, cx: &mut App) {
         *self.commands.borrow_mut() = None;
         self.wanted.set(true);
-        let (config, commands, wanted, next_id, hub_entity) =
-            (self.config.clone(), self.commands.clone(), self.wanted.clone(), self.next_id.clone(), hub.clone());
+        let (config, inputs, commands, wanted, next_id, hub_entity) =
+            (self.config.clone(), self.inputs.clone(), self.commands.clone(), self.wanted.clone(), self.next_id.clone(), hub.clone());
         self.task = Some(cx.spawn(async move |cx| {
             loop {
                 let target = format!("{}:{}", config.host, config.port);
-                cx.update(|cx| publish(&hub_entity, false, &format!("OBS ({target}) 에 연결하는 중"), cx));
+                cx.update(|cx| publish_connection(&hub_entity, false, &format!("OBS ({target}) 에 연결하는 중"), cx));
                 let (tx, rx) = mpsc::channel();
                 let (events_tx, events) = async_channel::unbounded();
                 let c = config.clone();
@@ -419,11 +284,11 @@ impl ObsSource {
                 let reason = loop {
                     match events.recv().await {
                         Ok(Event::Connected) => {
-                            cx.update(|cx| publish(&hub_entity, true, &format!("OBS ({target}) 에 연결됨"), cx));
-                            refresh_all(&commands, &next_id, &config.audio_inputs);
+                            cx.update(|cx| publish_connection(&hub_entity, true, &format!("OBS ({target}) 에 연결됨"), cx));
+                            refresh_all(&commands, &next_id, &inputs.borrow());
                         }
                         Ok(Event::Event(e)) => {
-                            let updates = on_event(&e, &config.audio_inputs);
+                            let updates = on_event(&e, &inputs.borrow());
                             if e.get("eventType").and_then(Json::as_str) == Some("ExitStarted") {
                                 *commands.borrow_mut() = None;
                             }
@@ -433,7 +298,7 @@ impl ObsSource {
                         }
                         Ok(Event::Response { kind, tag, result }) => {
                             let updates = match result {
-                                Ok(data) => on_response(&kind, &tag, &data, &config.audio_inputs),
+                                Ok(data) => on_response(&kind, &tag, &data, &inputs.borrow()),
                                 Err(e) => vec![(STATUS.to_string(), Value::Text(e))],
                             };
                             if !updates.is_empty() {
@@ -445,7 +310,7 @@ impl ObsSource {
                     }
                 };
                 *commands.borrow_mut() = None;
-                cx.update(|cx| publish(&hub_entity, false, &reason, cx));
+                cx.update(|cx| publish_connection(&hub_entity, false, &reason, cx));
                 if !wanted.get() || config.reconnect_seconds == 0 {
                     return;
                 }
@@ -473,7 +338,7 @@ impl ObsSource {
         *self.commands.borrow_mut() = None;
         self.task = None;
         self.poll = None;
-        publish(hub, false, "끊음", cx);
+        publish_connection(hub, false, "끊음", cx);
     }
 
     fn send(&self, kind: &str, data: Option<Json>, tag: &str) -> Result<(), ActionResult> {
@@ -574,14 +439,14 @@ impl ObsSource {
         let inputs = &mut self.config.audio_inputs;
         Some(match action {
             actions::ADD => {
-                let id = (1..).map(|n| format!("mic{n}")).find(|id| !inputs.iter().any(|i| &i.id == id)).unwrap_or_default();
+                let id = ids::next("mic", inputs.iter().map(|i| i.id.as_str()));
                 inputs.push(AudioInput { id, input: args.get("input").cloned().unwrap_or_else(|| "마이크/AUX".into()) });
                 Ok(())
             }
             actions::UPDATE => {
                 let i = index?;
                 if let Some(id) = args.get("id").map(|s| s.trim().to_string()) {
-                    if !link::valid_point_id(&id) || RESERVED.contains(&id.as_str()) || inputs.iter().enumerate().any(|(j, o)| j != i && o.id == id) {
+                    if !ids::valid(&id) || RESERVED.contains(&id.as_str()) || inputs.iter().enumerate().any(|(j, o)| j != i && o.id == id) {
                         return Some(Err(format!("포인트 id '{id}' 는 쓸 수 없어요")));
                     }
                     inputs[i].id = id;
@@ -615,8 +480,7 @@ impl DataSource for ObsSource {
             return match result {
                 Ok(()) => {
                     self.apply(hub, cx);
-                    let inputs = self.config.audio_inputs.clone();
-                    refresh_all(&self.commands, &self.next_id, &inputs);
+                    refresh_all(&self.commands, &self.next_id, &self.config.audio_inputs);
                     ActionResult::ok()
                 }
                 Err(e) => ActionResult::fail(e),
@@ -658,7 +522,7 @@ impl DataSource for ObsSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        let next = parse_config(config);
+        let next: ObsConfig = parse_or_default(config);
         let reconnect = (next.host.clone(), next.port, next.password.clone(), next.poll_seconds, next.reconnect_seconds)
             != (self.config.host.clone(), self.config.port, self.config.password.clone(), self.config.poll_seconds, self.config.reconnect_seconds);
         let was = self.commands.borrow().is_some() || self.config.auto_connect;

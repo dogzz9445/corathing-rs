@@ -9,6 +9,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, SharedString, Window, div};
 use serde::Deserialize;
 
+use super::common::{bound_label, point_note, state_object, watch};
+
 #[derive(Deserialize, Default)]
 struct ToggleOption {
     #[serde(default)]
@@ -47,16 +49,14 @@ impl WidgetFactory for ToggleFactory {
         let binding = Binding::from_state(state, cx);
         let point = option.point.clone().unwrap_or_default();
         let view = cx.new(|cx| {
-            if let Some(hub) = binding.as_ref().and_then(|b| b.hub.clone()) {
-                cx.observe(&hub, |_, _, cx| cx.notify()).detach();
-            }
+            watch(&binding, cx);
             ToggleWidget { label: option.label.clone(), on: option.on, binding: binding.clone(), point, error: None }
         });
         let read = view.clone();
         let saved = state.clone();
         WidgetInstance::new(view).with_save(move |cx| {
             let w = read.read(cx);
-            let mut out = if saved.is_object() { saved.clone() } else { serde_json::json!({}) };
+            let mut out = state_object(&saved);
             out["on"] = serde_json::json!(w.on);
             out
         })
@@ -79,18 +79,6 @@ impl ToggleWidget {
         }
     }
 
-    fn label(&self, cx: &App) -> SharedString {
-        if let Some(l) = self.label.as_ref().filter(|l| !l.trim().is_empty()) {
-            return l.clone().into();
-        }
-        self.binding
-            .as_ref()
-            .and_then(|b| b.point(&self.point, cx))
-            .map(|p| p.name)
-            .unwrap_or_else(|| "토글".into())
-            .into()
-    }
-
     fn set(&mut self, on: bool, cx: &mut Context<Self>) {
         match self.binding.clone() {
             Some(b) => {
@@ -108,12 +96,8 @@ impl Render for ToggleWidget {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let on = self.current(cx);
-        let label = self.label(cx);
-        let note: Option<String> = match &self.binding {
-            Some(b) if b.hub.is_none() => Some(b.missing_text()),
-            Some(_) if self.point.is_empty() => Some("카드 설정에서 값을 고르세요".into()),
-            _ => None,
-        };
+        let label = bound_label(self.label.as_deref(), self.binding.as_ref(), &self.point, "토글", cx);
+        let note = point_note(self.binding.as_ref(), &self.point);
         div()
             .size_full()
             .flex()

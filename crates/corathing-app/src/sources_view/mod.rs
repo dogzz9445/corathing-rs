@@ -1,0 +1,266 @@
+//! 데이터소스 창: 데이터소스를 더하고, 이름·설정·항목(변수, 할 일, 앱 …)을 고친다.
+//! 바꾸면 바로 데이터소스에 들어가고, 본 창이 2초마다 workspace.json 에 저장한다.
+
+mod render;
+
+use corathing_sdk::live::{self, Args, ConfigField, Hub, ValueKind, actions};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, Global, SharedString, Subscription, Window, px, size};
+use serde_json::Value as Json;
+
+use crate::data_sources;
+
+#[derive(Default)]
+struct OpenSources(Option<AnyWindowHandle>);
+impl Global for OpenSources {}
+
+/// 데이터소스 창을 연다. `select` 를 주면 그 데이터소스를 고른 채로 연다.
+pub fn open(select: Option<String>, cx: &mut App) {
+    if let Some(handle) = cx.try_global::<OpenSources>().and_then(|s| s.0) {
+        let ok = handle
+            .update(cx, |view, window, cx| {
+                window.activate_window();
+                if let (Some(id), Ok(view)) = (select.clone(), view.downcast::<SourcesView>()) {
+                    view.update(cx, |v, cx| v.select(id, window, cx));
+                }
+            })
+            .is_ok();
+        if ok {
+            return;
+        }
+    }
+    let bounds = Bounds::centered(None, size(px(900.0), px(720.0)), cx);
+    let options = crate::chrome::window_options(bounds, "Corathing 데이터소스");
+    let task = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| SourcesView::new(select, window, cx)));
+    cx.spawn(async move |cx| {
+        if let Ok((handle, _)) = task.await {
+            let _ = cx.update(|cx| cx.set_global(OpenSources(Some(handle))));
+        }
+    })
+    .detach();
+}
+
+struct ItemRow {
+    collection: String,
+    item: String,
+    inputs: Vec<(String, Entity<InputState>)>,
+}
+
+pub struct SourcesView {
+    selected: Option<String>,
+    name: Option<Entity<InputState>>,
+    config: Vec<(&'static str, Entity<InputState>)>,
+    /// 값 하나를 받는 액션(보내기 등)의 입력칸.
+    action_inputs: Vec<(String, Entity<InputState>)>,
+    /// 설정 글자를 고치면 잠깐 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
+    pending: Option<gpui_kit::Task<()>>,
+    scroll: gpui_kit::ScrollHandle,
+    rows: Vec<ItemRow>,
+    add_open: bool,
+    message: Option<SharedString>,
+    watch: Option<Subscription>,
+}
+
+/// 고르는 칸과 참거짓은 입력칸 대신 칩으로 그린다.
+fn is_chip_field(field: &ConfigField) -> bool {
+    !field.choices.is_empty() || field.kind == ValueKind::Boolean
+}
+
+fn row_ids(hub: &Hub) -> Vec<(String, String)> {
+    hub.state
+        .collections()
+        .iter()
+        .filter(|c| c.editable)
+        .flat_map(|c| hub.state.items(&c.id).iter().map(|i| (c.id.clone(), i.id.clone())))
+        .collect()
+}
+
+impl SourcesView {
+    fn new(select: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::chrome::soften_border(window, cx);
+        let mut this = Self {
+            selected: None,
+            name: None,
+            config: Vec::new(),
+            action_inputs: Vec::new(),
+            pending: None,
+            scroll: gpui_kit::ScrollHandle::new(),
+            rows: Vec::new(),
+            add_open: false,
+            message: None,
+            watch: None,
+        };
+        let first = select.or_else(|| live::list(cx).first().map(|(id, _, _)| id.clone()));
+        if let Some(id) = first {
+            this.select(id, window, cx);
+        }
+        this
+    }
+
+    fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.as_deref() != Some(id.as_str()) {
+            self.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
+        }
+        self.selected = Some(id.clone());
+        self.message = None;
+        let name = live::name(cx, &id).unwrap_or_default();
+        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("이름").default_value(name));
+        let watched = id.clone();
+        cx.subscribe_in(&name_input, window, move |_, input, event: &InputEvent, _w, cx| {
+            if let InputEvent::Change = event {
+                let text = input.read(cx).value().to_string();
+                data_sources::rename(&watched, text.trim(), cx);
+            }
+        })
+        .detach();
+        self.name = Some(name_input);
+
+        // 설정 입력칸
+        self.config.clear();
+        let fields = data_sources::config_fields(&id, cx);
+        let config = data_sources::config(&id, cx);
+        for field in fields {
+            if is_chip_field(&field) {
+                continue;
+            }
+            let value = match config.get(field.key) {
+                Some(Json::String(s)) => s.clone(),
+                Some(Json::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            };
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.hint.unwrap_or("")).default_value(value));
+            let (sid, key, kind) = (id.clone(), field.key, field.kind);
+            cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
+                if let InputEvent::Change = event {
+                    let text = input.read(cx).value().trim().to_string();
+                    let value = match kind {
+                        ValueKind::Number if text.is_empty() => Json::Null,
+                        ValueKind::Number => match text.parse::<f64>() {
+                            Ok(n) if n.fract() == 0.0 => Json::from(n as i64),
+                            Ok(n) => Json::from(n),
+                            Err(_) => return,
+                        },
+                        ValueKind::Boolean => Json::Bool(matches!(text.as_str(), "true" | "1" | "on")),
+                        ValueKind::Text => Json::String(text),
+                    };
+                    let sid = sid.clone();
+                    this.pending = Some(cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                        cx.update(|cx| data_sources::set_config_value(&sid, key, value, cx));
+                    }));
+                }
+            })
+            .detach();
+            self.config.push((field.key, input));
+        }
+
+        // 값 하나를 받는 액션 (보내기 같은 것)
+        self.action_inputs.clear();
+        for action in live::actions_of(cx, &id) {
+            if action.params != [actions::VALUE] {
+                continue;
+            }
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{} — 적고 Enter", action.name)));
+            let (sid, aid) = (id.clone(), action.id.clone());
+            cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let value = input.read(cx).value().to_string();
+                    this.run(&sid, &aid, live::args(&[(actions::VALUE, &value)]), cx);
+                }
+            })
+            .detach();
+            self.action_inputs.push((action.id, input));
+        }
+
+        self.watch = live::hub(cx, &id).map(|hub| {
+            cx.observe_in(&hub, window, |this, hub, window, cx| {
+                let now = row_ids(hub.read(cx));
+                let have: Vec<(String, String)> = this.rows.iter().map(|r| (r.collection.clone(), r.item.clone())).collect();
+                if now != have {
+                    this.build_rows(window, cx);
+                }
+                cx.notify();
+            })
+        });
+        self.build_rows(window, cx);
+        cx.notify();
+    }
+
+    fn build_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows.clear();
+        let Some(id) = self.selected.clone() else { return };
+        let Some(hub) = live::hub(cx, &id) else { return };
+        let collections: Vec<_> = hub.read(cx).state.collections().iter().filter(|c| c.editable).cloned().collect();
+        for collection in collections {
+            let items = hub.read(cx).state.items(&collection.id).to_vec();
+            for item in items {
+                let mut inputs = Vec::new();
+                for field in collection.fields.iter().filter(|f| f.kind != ValueKind::Boolean) {
+                    let value = item.fields.get(&field.id).cloned().unwrap_or_default();
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.name.clone()).default_value(value));
+                    let (sid, field_id) = (id.clone(), field.id.clone());
+                    let row_index = self.rows.len();
+                    cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
+                        if let InputEvent::Change = event {
+                            let text = input.read(cx).value().to_string();
+                            this.update_field(row_index, &sid, &field_id, text, cx);
+                        }
+                    })
+                    .detach();
+                    inputs.push((field.id.clone(), input));
+                }
+                self.rows.push(ItemRow { collection: collection.id.clone(), item: item.id.clone(), inputs });
+            }
+        }
+    }
+
+    fn update_field(&mut self, row: usize, source: &str, field: &str, value: String, cx: &mut Context<Self>) {
+        let Some(item) = self.rows.get(row).map(|r| r.item.clone()) else { return };
+        let mut args = Args::new();
+        args.insert(actions::ITEM.into(), item);
+        args.insert(field.into(), value.clone());
+        let result = live::invoke(cx, source, actions::UPDATE, &args);
+        if result.ok {
+            // id 를 바꿨으면 이 줄이 가리키는 항목도 바꾼다.
+            if field == "id"
+                && let Some(r) = self.rows.get_mut(row)
+            {
+                r.item = value.trim().to_string();
+            }
+            self.message = None;
+        } else {
+            self.message = result.message.map(Into::into);
+        }
+        cx.notify();
+    }
+
+    fn run(&mut self, source: &str, action: &str, args: Args, cx: &mut Context<Self>) {
+        let result = live::invoke(cx, source, action, &args);
+        self.message = result.message.map(Into::into);
+        cx.notify();
+    }
+
+    fn add_source(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_open = false;
+        if let Some(id) = data_sources::add(kind, cx) {
+            self.select(id, window, cx);
+        }
+    }
+
+    fn remove_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.take() else { return };
+        data_sources::remove(&id, cx);
+        self.name = None;
+        self.pending = None;
+        self.action_inputs.clear();
+        self.config.clear();
+        self.rows.clear();
+        self.watch = None;
+        if let Some((next, _, _)) = live::list(cx).first().cloned() {
+            self.select(next, window, cx);
+        }
+        self.message = Some("지웠어요. 이 데이터소스를 쓰던 카드는 다시 골라 주세요.".into());
+        cx.notify();
+    }
+}

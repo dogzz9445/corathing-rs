@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
 use crate::datasource::DataSourceDef;
+use crate::ids;
 use crate::quick::QuickAction;
 use crate::settings::Settings;
 
@@ -57,60 +58,6 @@ impl std::fmt::Display for LoadError {
 }
 
 impl Workspace {
-    pub fn sample() -> Self {
-        let daily = Board::sample();
-        let device = Board::tools();
-        let linked = Board::linked();
-        Workspace {
-            format: WORKSPACE_FORMAT,
-            projects: vec![
-                Project { name: "기본".into(), workflows: vec![daily, device, linked], selected_workflow: 0 },
-                Project {
-                    name: "회사".into(),
-                    workflows: vec![Board::empty("보드 1")],
-                    selected_workflow: 0,
-                },
-            ],
-            selected_project: 0,
-            quick_bar: Vec::new(),
-            settings: Settings::default(),
-            data_sources: Self::sample_sources(),
-        }
-    }
-
-    /// 처음 실행할 때 들어 있는 데이터소스. `Board::linked` 가 이 id 를 쓴다.
-    pub fn sample_sources() -> Vec<DataSourceDef> {
-        let def = |id: &str, kind: &str, name: &str, config: serde_json::Value| DataSourceDef {
-            id: id.into(),
-            kind: kind.into(),
-            name: name.into(),
-            config,
-        };
-        vec![
-            def("ds1", "basics.variables", "내 변수", serde_json::to_value(crate::variables::Variables::sample()).unwrap_or_default()),
-            def(
-                "ds2",
-                "basics.todos",
-                "할 일 목록",
-                serde_json::to_value(crate::todos::Todos::from_texts(&[
-                    ("위젯 하나 추가해 보기", false),
-                    ("데이터소스 창 열어 보기", false),
-                    ("보드 둘러보기", true),
-                ]))
-                .unwrap_or_default(),
-            ),
-            def("ds3", "basics.system", "내 PC", serde_json::json!({ "interval_ms": 1000, "history": 60 })),
-            def(
-                "ds4",
-                "basics.apps",
-                "실행 앱",
-                serde_json::json!({ "apps": [
-                    { "name": "메모장", "path": if cfg!(windows) { "notepad.exe" } else { "xdg-open" }, "args": "" }
-                ] }),
-            ),
-        ]
-    }
-
     pub fn source(&self, id: &str) -> Option<&DataSourceDef> {
         self.data_sources.iter().find(|d| d.id == id)
     }
@@ -168,7 +115,7 @@ impl Workspace {
     }
 
     pub fn add_project(&mut self) {
-        let name = next_name("프로젝트", self.projects.iter().map(|p| p.name.as_str()));
+        let name = ids::next("프로젝트 ", self.projects.iter().map(|p| p.name.as_str()));
         self.projects.push(Project {
             name,
             workflows: vec![Board::empty("보드 1")],
@@ -179,18 +126,10 @@ impl Workspace {
 
     pub fn add_workflow(&mut self) {
         let project = &mut self.projects[self.selected_project];
-        let name = next_name("보드", project.workflows.iter().map(|b| b.name.as_str()));
+        let name = ids::next("보드 ", project.workflows.iter().map(|b| b.name.as_str()));
         project.workflows.push(Board::empty(name));
         project.selected_workflow = project.workflows.len() - 1;
     }
-}
-
-/// "보드 1", "보드 2" … 중 아직 없는 첫 이름.
-fn next_name<'a>(prefix: &str, existing: impl Iterator<Item = &'a str> + Clone) -> String {
-    (1..)
-        .map(|n| format!("{prefix} {n}"))
-        .find(|candidate| !existing.clone().any(|e| e == candidate))
-        .expect("an unused name exists")
 }
 
 #[cfg(test)]

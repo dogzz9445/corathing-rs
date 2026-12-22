@@ -11,6 +11,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, SharedString, Window, div};
 use serde::{Deserialize, Serialize};
 
+use super::common::{state_object, watch};
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Item {
     text: String,
@@ -51,7 +53,7 @@ impl WidgetFactory for TodoFactory {
         let saved = state.clone();
         WidgetInstance::new(view).with_save(move |cx| {
             let w = read.read(cx);
-            let mut out = if saved.is_object() { saved.clone() } else { serde_json::json!({}) };
+            let mut out = state_object(&saved);
             if w.binding.is_none() {
                 out["items"] = serde_json::json!(w.items);
             }
@@ -88,9 +90,7 @@ impl TodoWidget {
             }
         })
         .detach();
-        if let Some(hub) = binding.as_ref().and_then(|b| b.hub.clone()) {
-            cx.observe(&hub, |_, _, cx| cx.notify()).detach();
-        }
+        watch(&binding, cx);
         Self { items, binding, input, error: None }
     }
 

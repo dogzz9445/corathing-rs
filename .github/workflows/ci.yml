@@ -28,6 +28,8 @@ jobs:
             xvfb imagemagick xdotool xclip mesa-vulkan-drivers fonts-noto-cjk
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+      # 플러그인 테스트는 GPUI 를 링크하므로 시스템 패키지가 있는 이 작업에서 돌린다.
+      - run: cargo test -p corathing-sdk -p corathing-app -p corathing-plugin-basics
       - run: scripts/screenshot.sh dist/screenshots
       - uses: actions/upload-artifact@v7
         with:
@@ -43,7 +45,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --release
       - name: Test
-        run: cargo test --release -p corathing-core -p corathing-sdk -p corathing-app
+        run: cargo test --release -p corathing-core -p corathing-sdk -p corathing-app -p corathing-plugin-basics
       - name: Load plugins (no window)
         run: cargo run --release -p corathing-app -- --check-plugins
       - name: Open window for 2 seconds
