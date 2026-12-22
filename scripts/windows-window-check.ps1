@@ -23,6 +23,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 "@
@@ -42,6 +43,13 @@ function Shot($name) {
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $bmp.Save((Join-Path (Resolve-Path $Out) "$name.png")); $g.Dispose(); $bmp.Dispose()
 }
+function Pixel($x, $y) {
+  $bmp = New-Object System.Drawing.Bitmap 1, 1
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+  $p = $bmp.GetPixel(0, 0); $g.Dispose(); $bmp.Dispose()
+  "{0:X2}{1:X2}{2:X2}" -f $p.R, $p.G, $p.B
+}
 function Move-To($x, $y) {
   [W]::SetCursorPos($x, $y) | Out-Null
   [W]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(1, -1, 0, 0, [UIntPtr]::Zero)
@@ -50,7 +58,7 @@ function Move-To($x, $y) {
 function Press { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 function Release { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
 function Click($x, $y) { Move-To $x $y; Press; Start-Sleep -Milliseconds 60; Release }
-function Drag($x, $y, $dx, $dy) {
+function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
   Move-To $x $y; Press; Start-Sleep -Milliseconds 150
   for ($i = 1; $i -le 10; $i++) { Move-To ($x + [int]($dx * $i / 10)) ($y + [int]($dy * $i / 10)) }
   Release; Start-Sleep -Milliseconds 400
@@ -89,6 +97,8 @@ try {
   [W]::PostMessageW($tray, 6002, [IntPtr]::Zero, [IntPtr]0x202) | Out-Null
   Check "트레이를 누르면 다시 보인다" (Wait-For { [W]::IsWindowVisible($main) } 5)
   Start-Sleep 1
+  $c = Client $main
+  Check "다시 보인 창에 화면이 그려져 있다" ((Pixel ($c.Left + 450) ($c.Top + 60)) -eq "0F131B")
   Check "다시 보인 창이 맨 앞이다" ([W]::GetForegroundWindow() -eq $main)
   Shot "3-shown-again"
 
@@ -99,9 +109,11 @@ try {
   Check "두 번째 실행이 창을 다시 보인다" (Wait-For { [W]::IsWindowVisible($main) } 5)
   Start-Sleep 1
 
-  # 오른쪽·아래 가장자리로 줄인 다음 끌어 옮긴다.
+  # 화면이 좁은 곳에서도 끌 자리가 있게 줄여 놓고, 오른쪽 가장자리와 앱 이름을 끌어 본다.
+  [W]::SetWindowPos($main, [IntPtr]::Zero, 40, 40, 880, 600, 0x14) | Out-Null
+  Start-Sleep 1
   $r = Rect $main; $c = Client $main
-  Drag ($c.Right + 3) ($c.Top + 300) -150 0
+  Drag ($c.Right + 3) ($c.Top + 300) (-120) 0
   $r2 = Rect $main
   Check "오른쪽 가장자리로 크기를 바꾼다 ($($r.Right - $r.Left) → $($r2.Right - $r2.Left))" (($r.Right - $r.Left) - ($r2.Right - $r2.Left) -gt 80)
   $c = Client $main
@@ -145,9 +157,34 @@ try {
     Check "설정창의 × 는 설정창만 닫는다" ((Wait-For { -not [W]::IsWindow($settings) } 5) -and [W]::IsWindowVisible($main))
   }
 
+  Start-Sleep 3  # 2초마다 저장한다
+  $before = Rect $main
   # 트레이 메뉴 네 번째 줄 "끝내기" (muda 가 1000 부터 번호를 준다)
   [W]::PostMessageW($tray, 0x111, [IntPtr]1003, [IntPtr]::Zero) | Out-Null
   Check "트레이 메뉴의 끝내기로 꺼진다" ($app.WaitForExit(10000))
+
+  # 껐다 켜도 자리가 밀리지 않는지
+  $app = Start-Process $Exe -PassThru -RedirectStandardError $log
+  Wait-For { $script:main = [W]::FindWindowW([NullString]::Value, "Corathing"); $main -ne [IntPtr]::Zero -and [W]::IsWindowVisible($main) } 30 | Out-Null
+  Start-Sleep 2
+  $after = Rect $main
+  Check "다시 켜면 같은 자리 ($($before.Left),$($before.Top),$($before.Right),$($before.Bottom) → $($after.Left),$($after.Top),$($after.Right),$($after.Bottom))" `
+    ($before.Left -eq $after.Left -and $before.Top -eq $after.Top -and $before.Right -eq $after.Right -and $before.Bottom -eq $after.Bottom)
+  $app.Kill(); $app.WaitForExit()
+
+  # 화면 채우기: 보이는 부분이 작업 영역에 꼭 맞는지
+  $file = Join-Path $env:CORATHING_HOME "workspace.json"
+  $ws = Get-Content $file -Raw | ConvertFrom-Json
+  $ws.settings.window.placement = "fill"
+  $ws | ConvertTo-Json -Depth 100 | Set-Content $file
+  $app = Start-Process $Exe -PassThru -RedirectStandardError $log
+  Wait-For { $script:main = [W]::FindWindowW([NullString]::Value, "Corathing"); $main -ne [IntPtr]::Zero -and [W]::IsWindowVisible($main) } 30 | Out-Null
+  Start-Sleep 2
+  $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $c = Client $main
+  Check "화면 채우기 ($($c.Left),$($c.Top),$($c.Right),$($c.Bottom) / 작업 영역 $area)" `
+    ($c.Left -eq $area.Left -and $c.Top -eq $area.Top -and $c.Right -eq $area.Right -and $c.Bottom -eq $area.Bottom)
+  Shot "7-fill"
 } finally {
   if (-not $app.HasExited) { $app.Kill() }
   "앱이 남긴 오류:"; Get-Content $log

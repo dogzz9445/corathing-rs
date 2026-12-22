@@ -3,7 +3,7 @@
 //! GPUI 0.3 에는 열린 창을 옮기는 API 가 없다. 윈도우에서는 창 핸들로 SetWindowPos 를 부르고
 //! (항상 위도 같이), 다른 OS 에서는 크기만 바꾸고 자리는 다음에 켤 때 적용한다.
 
-use corathing_sdk::corathing_core::settings::{Area, Settings, window_area};
+use corathing_sdk::corathing_core::settings::{Area, Placement, Settings, window_area};
 use gpui_kit::{App, Bounds, Global, Hsla, Pixels, Window, point, px, size};
 
 pub struct AppSettings(pub Settings);
@@ -50,6 +50,16 @@ pub fn startup_bounds(settings: &Settings, cx: &App) -> Bounds<Pixels> {
     to_bounds(window_area(&settings.window, screen_area(cx)))
 }
 
+/// 창을 켠 직후 자리를 다시 맞춘다. GPUI 는 창 둘레(크기 조절용 투명 테두리)를 위아래로 똑같이 나눠 셈해서,
+/// 기본 제목줄이 없는 창을 화면 끝에 붙이면 위쪽이 몇 px 잘린다. "지난 자리" 는 같은 셈으로 저장하므로 그대로 둔다.
+pub fn settle(window: &Window, cx: &App) {
+    let settings = get(cx);
+    if settings.window.placement != Placement::Remember {
+        let area = window_area(&settings.window, screen_area(cx));
+        let _ = native::place(window, area, settings.window.always_on_top);
+    }
+}
+
 /// 설정대로 창을 지금 옮긴다. 돌려주는 글은 사용자에게 보여 줄 한 줄.
 pub fn apply_now(window: &mut Window, cx: &App) -> String {
     let settings = get(cx);
@@ -94,10 +104,11 @@ mod native {
     use super::Area;
     use gpui_kit::{Hsla, Rgba, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        GetClientRect, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
         ShowWindowAsync,
     };
 
@@ -109,8 +120,25 @@ mod native {
         }
     }
 
+    /// 창 둘레의 보이지 않는 크기 조절 테두리 두께 (왼쪽, 위, 오른쪽, 아래).
+    fn frame(hwnd: HWND) -> (i32, i32, i32, i32) {
+        let (mut outer, mut inner) = (RECT::default(), RECT::default());
+        let mut origin = POINT::default();
+        // SAFETY: 이 창의 핸들로 지금 크기를 읽기만 한다.
+        let ok = unsafe {
+            GetWindowRect(hwnd, &mut outer) != 0 && GetClientRect(hwnd, &mut inner) != 0 && ClientToScreen(hwnd, &mut origin) != 0
+        };
+        if !ok {
+            return (0, 0, 0, 0);
+        }
+        let (left, top) = (origin.x - outer.left, origin.y - outer.top);
+        (left, top, outer.right - origin.x - inner.right, outer.bottom - origin.y - inner.bottom)
+    }
+
+    /// 창의 보이는 부분이 `area` 에 꼭 맞게 놓는다.
     pub fn place(window: &Window, area: Area, topmost: bool) -> Result<(), String> {
         let hwnd = hwnd(window)?;
+        let (left, top, right, bottom) = frame(hwnd);
         let scale = window.scale_factor();
         let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
         // SAFETY: 이 창의 핸들로 자리와 크기만 바꾼다.
@@ -118,10 +146,10 @@ mod native {
             SetWindowPos(
                 hwnd,
                 after,
-                (area.x * scale).round() as i32,
-                (area.y * scale).round() as i32,
-                (area.width * scale).round() as i32,
-                (area.height * scale).round() as i32,
+                (area.x * scale).round() as i32 - left,
+                (area.y * scale).round() as i32 - top,
+                (area.width * scale).round() as i32 + left + right,
+                (area.height * scale).round() as i32 + top + bottom,
                 SWP_NOACTIVATE,
             )
         };

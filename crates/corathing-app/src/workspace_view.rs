@@ -278,7 +278,8 @@ impl WorkspaceView {
         // 창을 옮기거나 크기를 바꾸면 "지난 자리" 로 기억한다.
         cx.observe_window_bounds(window, |_, window, cx| {
             if !window.is_maximized() && !window.is_fullscreen() {
-                let area = crate::app_settings::from_bounds(window.bounds());
+                // bounds() 는 최소화하면 화면 밖을 가리키고, 켤 때 쓰는 셈과 달라 켤 때마다 자리가 밀린다.
+                let area = crate::app_settings::from_bounds(window.window_bounds().get_bounds());
                 crate::app_settings::update(cx, |s| s.window.last = Some(area));
             }
         })

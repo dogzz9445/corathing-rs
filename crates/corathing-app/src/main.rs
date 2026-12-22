@@ -112,7 +112,10 @@ fn main() {
             };
             let _ = cx.update(|cx| {
                 cx.set_global(settings_view::MainWindow(window));
-                let _ = window.update(cx, |_, w, cx| app_settings::apply_topmost(w, cx));
+                let _ = window.update(cx, |_, w, cx| {
+                    app_settings::settle(w, cx);
+                    app_settings::apply_topmost(w, cx);
+                });
                 desktop::install(window, cx);
             });
             if show_settings {
