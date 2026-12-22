@@ -6,7 +6,9 @@
 //!   - 고른 카드는 함께 옮긴다. Shift 로 끌면 가로·세로로만, Ctrl 을 누른 채 놓으면 복제, Alt 는 맞춤 간격을 무시한다.
 //!   - 크기: Shift 는 비율 유지, Ctrl 은 가운데 기준, Alt 는 맞춤 간격 무시.
 //!   - 방향키 1px (Shift 10px), Delete 삭제, Ctrl+A 모두, Ctrl+D 복제, Ctrl+] / Ctrl+[ 한 칸 앞뒤,
-//!     Ctrl+Shift+] / Ctrl+Shift+[ 맨 앞뒤, Ctrl+L 잠금, Esc 고르기 풀기.
+//!     Ctrl+Shift+] / Ctrl+Shift+[ 맨 앞뒤, Ctrl+L 잠금, Esc 고르기 풀기, Ctrl+Z 되돌리기, Ctrl+Y·Ctrl+Shift+Z 다시 하기.
+//!   - 끌 때 다른 카드의 가장자리·가운데와 6px 안이면 붙고 안내선이 보인다 (Alt 는 끔).
+//! - 되돌리기는 지금 보드의 배치(옮기기·크기·추가·삭제·순서·잠금·숨기기)만 기억한다. 위젯 안의 글은 그대로 둔다.
 //! - 목록 순서가 레이어 순서다 (뒤가 위). "레이어" 창에서 순서·잠금·숨기기를 바꾼다.
 //! - 보드의 `snap` 이 1보다 크면 놓을 때 그 간격에 맞춘다.
 //! - 2초마다 바뀐 게 있으면 workspace.json 에 저장한다.
@@ -17,7 +19,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use corathing_sdk::corathing_core::board::{Arrange, Rect};
+use corathing_sdk::corathing_core::board::{Arrange, Rect, WidgetPlacement};
+use corathing_sdk::corathing_core::guides::{self, Edges, Guide};
+use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::{Registry, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
@@ -111,6 +115,49 @@ impl Drag {
         Rect { x, y, width, height }.normalized(snap)
     }
 
+    /// 옮길 거리와 맞춤선. 맞춤선은 Alt 가 아닐 때, Shift 로 막은 방향은 빼고 붙인다.
+    fn plan_move(&self, widgets: &[WidgetPlacement], snap: u32) -> Option<((i32, i32), Vec<Guide>)> {
+        let DragKind::Move { anchor, indices, origins } = &self.kind else { return None };
+        if indices.is_empty() {
+            return None;
+        }
+        let anchor_origin = indices.iter().position(|i| i == anchor).map(|p| origins[p]).unwrap_or(origins[0]);
+        let (mut dx, mut dy) = self.move_delta(anchor_origin, snap);
+        if self.modifiers.alt {
+            return Some(((dx, dy), Vec::new()));
+        }
+        let group = guides::union(origins)?;
+        let group = Rect { x: group.x + dx, y: group.y + dy, ..group };
+        let (raw_dx, raw_dy) = self.delta();
+        let lock_y = self.modifiers.shift && raw_dx.abs() >= raw_dy.abs();
+        let lock_x = self.modifiers.shift && !lock_y;
+        let x_edges = if lock_x { Edges::NONE } else { Edges::ALL };
+        let y_edges = if lock_y { Edges::NONE } else { Edges::ALL };
+        // Ctrl 로 복제할 때는 원본도 맞춤 대상이다.
+        let skip: &[usize] = if self.modifiers.control { &[] } else { indices };
+        let snapped = guides::snap(group, x_edges, y_edges, &others(widgets, skip), guides::THRESHOLD);
+        dx += snapped.dx;
+        dy += snapped.dy;
+        Some(((dx, dy), snapped.guides))
+    }
+
+    /// 크기를 바꿀 사각형과 맞춤선. 비율 유지·가운데 기준·Alt 일 때는 붙이지 않는다.
+    fn plan_resize(&self, widgets: &[WidgetPlacement], snap: u32) -> Option<(usize, Rect, Vec<Guide>)> {
+        let DragKind::Resize { index, origin } = &self.kind else { return None };
+        let rect = self.resized(*origin, snap);
+        if self.modifiers.alt || self.modifiers.shift || self.modifiers.control {
+            return Some((*index, rect, Vec::new()));
+        }
+        let snapped = guides::snap(rect, Edges::END, Edges::END, &others(widgets, &[*index]), guides::THRESHOLD);
+        let rect = Rect {
+            width: (rect.width as i32 + snapped.dx).max(1) as u32,
+            height: (rect.height as i32 + snapped.dy).max(1) as u32,
+            ..rect
+        }
+        .normalized(1);
+        Some((*index, rect, snapped.guides))
+    }
+
     fn marquee(&self) -> Option<Rect> {
         match &self.kind {
             DragKind::Marquee { start, .. } => {
@@ -120,6 +167,19 @@ impl Drag {
             _ => None,
         }
     }
+}
+
+/// 되돌리기용 보드 배치. 카드마다 붙인 번호로 화면 카드를 다시 이어 붙인다.
+type Snapshot = Vec<(u64, WidgetPlacement)>;
+
+/// 끄는 동안 맞춤에 쓸 다른 카드들: 보이고, 지금 움직이지 않는 카드.
+fn others(widgets: &[WidgetPlacement], moving: &[usize]) -> Vec<Rect> {
+    widgets
+        .iter()
+        .enumerate()
+        .filter(|(i, w)| !w.hidden && !moving.contains(i))
+        .map(|(_, w)| w.rect)
+        .collect()
 }
 
 /// `order[새 자리] = 옛 자리` 대로 목록을 섞는다.
@@ -143,6 +203,12 @@ pub struct WorkspaceView {
     /// 방향키·Delete 등을 받는다. 카드 안 입력칸에 커서가 있을 때는 받지 않는다.
     focus: FocusHandle,
     layers_open: bool,
+    /// 카드마다 붙인 번호 (cards 와 같은 순서). 되돌릴 때 같은 카드를 다시 쓰려고.
+    ids: Vec<u64>,
+    next_id: u64,
+    history: History<Snapshot>,
+    /// 방향키로 잇달아 옮기는 중이면 한 번으로 기록한다.
+    nudging: bool,
     store: Option<PathBuf>,
     last_saved: String,
     notice: Option<SharedString>,
@@ -170,6 +236,10 @@ impl WorkspaceView {
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
             layers_open: false,
+            ids: Vec::new(),
+            next_id: 1,
+            history: History::default(),
+            nudging: false,
             store,
             last_saved,
             notice: notice.map(Into::into),
@@ -198,24 +268,87 @@ impl WorkspaceView {
         this
     }
 
-    fn rebuild_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let registry = self.registry.clone();
-        let placements = self.ws.current_board().widgets.clone();
-        self.cards = placements
-            .iter()
-            .map(|placement| match registry.find(&placement.widget) {
-                Some(factory) => {
-                    let made = catch_unwind(AssertUnwindSafe(|| factory.create(&placement.state, window, cx)));
-                    match made {
-                        Ok(instance) => Card::Widget { title: factory.display_name().into(), instance },
-                        Err(_) => Card::Failed { key: placement.widget.clone().into() },
-                    }
+    fn make_card(&self, placement: &WidgetPlacement, window: &mut Window, cx: &mut Context<Self>) -> Card {
+        match self.registry.find(&placement.widget) {
+            Some(factory) => {
+                let made = catch_unwind(AssertUnwindSafe(|| factory.create(&placement.state, window, cx)));
+                match made {
+                    Ok(instance) => Card::Widget { title: factory.display_name().into(), instance },
+                    Err(_) => Card::Failed { key: placement.widget.clone().into() },
                 }
-                None => Card::Missing { key: placement.widget.clone().into() },
-            })
-            .collect();
+            }
+            None => Card::Missing { key: placement.widget.clone().into() },
+        }
+    }
+
+    fn new_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// 보드를 바꾸거나 새로 읽었을 때: 카드를 모두 새로 만들고 되돌리기 기록을 지운다.
+    fn rebuild_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placements = self.ws.current_board().widgets.clone();
+        self.cards = placements.iter().map(|p| self.make_card(p, window, cx)).collect();
+        self.ids = (0..self.cards.len()).map(|_| self.new_id()).collect();
+        self.history.clear();
+        self.nudging = false;
         let count = self.cards.len();
         self.selected.retain(|&i| i < count);
+    }
+
+    /// 지금 배치를 남긴다. 바꾸기 바로 전에 부른다.
+    fn snapshot(&mut self, cx: &Context<Self>) -> Snapshot {
+        self.sync_states(cx);
+        self.ids.iter().copied().zip(self.ws.current_board().widgets.iter().cloned()).collect()
+    }
+
+    fn record(&mut self, cx: &Context<Self>) {
+        let snap = self.snapshot(cx);
+        self.history.record(snap);
+        self.nudging = false;
+    }
+
+    /// 남겨 둔 배치로 돌아간다. 남아 있는 카드는 그대로 쓰고(글·타이머 등 지금 상태 유지), 지운 카드만 새로 만든다.
+    fn restore(&mut self, target: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_states(cx);
+        let current: Vec<WidgetPlacement> = self.ws.current_board().widgets.clone();
+        let mut old_cards: Vec<Option<Card>> = self.cards.drain(..).map(Some).collect();
+        let old_ids = std::mem::take(&mut self.ids);
+        let selected_ids: Vec<u64> = self.selected.iter().filter_map(|&i| old_ids.get(i).copied()).collect();
+        let mut placements = Vec::with_capacity(target.len());
+        for (id, mut placement) in target {
+            let card = match old_ids.iter().position(|&o| o == id) {
+                Some(pos) => {
+                    placement.state = current[pos].state.clone();
+                    old_cards[pos].take().expect("카드 번호가 겹치지 않는다")
+                }
+                None => self.make_card(&placement, window, cx),
+            };
+            self.cards.push(card);
+            self.ids.push(id);
+            placements.push(placement);
+        }
+        self.ws.current_board_mut().widgets = placements;
+        self.selected = self.ids.iter().enumerate().filter(|(_, id)| selected_ids.contains(id)).map(|(i, _)| i).collect();
+        self.nudging = false;
+        cx.notify();
+    }
+
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag = None;
+        let now = self.snapshot(cx);
+        if let Some(before) = self.history.undo(now) {
+            self.restore(before, window, cx);
+        }
+    }
+
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag = None;
+        let now = self.snapshot(cx);
+        if let Some(after) = self.history.redo(now) {
+            self.restore(after, window, cx);
+        }
     }
 
     /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다.
@@ -302,12 +435,17 @@ impl WorkspaceView {
         let Some(factory) = self.registry.find(key) else { return };
         let (w, h) = factory.default_size();
         let state = factory.default_state();
-        self.sync_states(cx);
+        self.record(cx);
         let area = (f32::from(window.viewport_size().width) as u32).saturating_sub(48).max(w);
         let board = self.ws.current_board_mut();
         let rect = board.free_rect(w, h, area, GAP);
-        board.add_widget(key, rect, state);
-        self.rebuild_cards(window, cx);
+        let index = board.add_widget(key, rect, state);
+        let placement = board.widgets[index].clone();
+        let card = self.make_card(&placement, window, cx);
+        self.cards.push(card);
+        let id = self.new_id();
+        self.ids.push(id);
+        self.selected = vec![index];
         cx.notify();
     }
 
@@ -316,9 +454,15 @@ impl WorkspaceView {
     }
 
     fn remove_many(&mut self, indices: &[usize], cx: &mut Context<Self>) {
-        self.sync_states(cx);
+        self.record(cx);
         let mut i = 0;
         self.cards.retain(|_| {
+            let keep = !indices.contains(&i);
+            i += 1;
+            keep
+        });
+        let mut i = 0;
+        self.ids.retain(|_| {
             let keep = !indices.contains(&i);
             i += 1;
             keep
@@ -340,9 +484,11 @@ impl WorkspaceView {
         if self.selected.is_empty() {
             return;
         }
+        self.record(cx);
         let picked = self.selected.clone();
         let order = self.ws.current_board_mut().arrange(&picked, how);
         permute(&mut self.cards, &order);
+        permute(&mut self.ids, &order);
         self.selected = order.iter().enumerate().filter(|(_, old)| picked.contains(old)).map(|(new, _)| new).collect();
         cx.notify();
     }
@@ -352,22 +498,38 @@ impl WorkspaceView {
         if indices.is_empty() {
             return;
         }
-        self.sync_states(cx);
+        self.record(cx);
         let new = self.ws.current_board_mut().duplicate(indices, dx, dy);
-        self.rebuild_cards(window, cx);
+        for &i in &new {
+            let placement = self.ws.current_board().widgets[i].clone();
+            let card = self.make_card(&placement, window, cx);
+            self.cards.push(card);
+            let id = self.new_id();
+            self.ids.push(id);
+        }
         self.selected = new;
         cx.notify();
     }
 
     fn nudge(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
         let picked = self.selected.clone();
-        if self.ws.current_board_mut().move_many(&picked, dx, dy) > 0 {
-            cx.notify();
+        if !picked.iter().any(|&i| self.ws.current_board().widgets.get(i).is_some_and(|w| !w.locked)) {
+            return;
         }
+        if !self.nudging {
+            self.record(cx);
+            self.nudging = true;
+        }
+        self.ws.current_board_mut().move_many(&picked, dx, dy);
+        cx.notify();
     }
 
     /// 고른 카드가 하나라도 풀려 있으면 모두 잠그고, 모두 잠겨 있으면 푼다.
     fn toggle_lock(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.record(cx);
         let picked = self.selected.clone();
         let board = self.ws.current_board_mut();
         let lock = picked.iter().any(|&i| board.widgets.get(i).is_some_and(|w| !w.locked));
@@ -380,6 +542,7 @@ impl WorkspaceView {
     }
 
     fn set_locked(&mut self, index: usize, locked: bool, cx: &mut Context<Self>) {
+        self.record(cx);
         if let Some(w) = self.ws.current_board_mut().widgets.get_mut(index) {
             w.locked = locked;
             cx.notify();
@@ -388,6 +551,11 @@ impl WorkspaceView {
 
     /// 숨기면 고른 것에서도 뺀다 (보이지 않는 카드를 방향키로 옮기지 않게).
     fn set_hidden(&mut self, index: usize, hidden: bool, cx: &mut Context<Self>) {
+        self.record(cx);
+        self.apply_hidden(index, hidden, cx);
+    }
+
+    fn apply_hidden(&mut self, index: usize, hidden: bool, cx: &mut Context<Self>) {
         if let Some(w) = self.ws.current_board_mut().widgets.get_mut(index) {
             w.hidden = hidden;
             if hidden {
@@ -398,8 +566,12 @@ impl WorkspaceView {
     }
 
     fn hide_selected(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.record(cx);
         for index in self.selected.clone() {
-            self.set_hidden(index, true, cx);
+            self.apply_hidden(index, true, cx);
         }
     }
 
@@ -428,46 +600,6 @@ impl WorkspaceView {
     fn to_canvas(&self, position: Point<Pixels>) -> (i32, i32) {
         let origin = self.canvas_bounds.get().origin;
         (round(position.x - origin.x), round(position.y - origin.y))
-    }
-
-    /// C# 판 상태 파일을 가져와 프로젝트로 붙인다.
-    pub fn import_csharp(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let result = std::fs::read_to_string(path)
-            .map_err(|e| format!("{} 를 읽을 수 없음: {e}", path.display()))
-            .and_then(|text| corathing_sdk::corathing_core::csharp_import::import(&text));
-        match result {
-            Ok((projects, report)) => {
-                self.sync_states(cx);
-                let (added, skipped) = self.ws.merge_imported(projects);
-                let mut line = report.summary();
-                if added == 0 && !skipped.is_empty() {
-                    line = format!("이미 가져온 보드라 건너뛰었어요: {}", skipped.join(", "));
-                } else if !skipped.is_empty() {
-                    line = format!("{line} / 이미 가져온 프로젝트라 건너뜀: {}", skipped.join(", "));
-                } else if added == 0 {
-                    line = "가져올 프로젝트가 없었어요".into();
-                }
-                self.notice = Some(line.into());
-                self.rebuild_cards(window, cx);
-            }
-            Err(err) => self.notice = Some(format!("C# 보드를 가져오지 못했어요: {err}").into()),
-        }
-        cx.notify();
-    }
-
-    fn pick_csharp_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("C# 판 cora-organizer-settings.json 고르기".into()),
-        });
-        cx.spawn_in(_window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| this.import_csharp(&path, window, cx));
-        })
-        .detach();
     }
 
     /// 카드 머리를 눌렀을 때: 고르고, 옮기기를 준비한다.
@@ -588,26 +720,29 @@ impl WorkspaceView {
             return;
         }
         let snap = self.ws.current_board().snap;
+        let widgets = &self.ws.current_board().widgets;
+        let planned_move = drag.plan_move(widgets, snap);
+        let planned_resize = drag.plan_resize(widgets, snap);
         match &drag.kind {
-            DragKind::Move { anchor, indices, origins } => {
-                let anchor_origin = indices
-                    .iter()
-                    .position(|i| i == anchor)
-                    .map(|p| origins[p])
-                    .unwrap_or(origins[0]);
-                let (dx, dy) = drag.move_delta(anchor_origin, snap);
-                if drag.modifiers.control {
-                    // Ctrl 을 누른 채 놓으면 원본은 두고 복제본을 그 자리에 놓는다.
-                    let indices = indices.clone();
-                    self.duplicate(&indices, dx, dy, window, cx);
-                } else {
-                    self.ws.current_board_mut().move_many(indices, dx, dy);
+            DragKind::Move { indices, .. } => {
+                if let Some(((dx, dy), _)) = planned_move {
+                    if drag.modifiers.control {
+                        // Ctrl 을 누른 채 놓으면 원본은 두고 복제본을 그 자리에 놓는다.
+                        let indices = indices.clone();
+                        self.duplicate(&indices, dx, dy, window, cx);
+                    } else if (dx, dy) != (0, 0) {
+                        self.record(cx);
+                        self.ws.current_board_mut().move_many(indices, dx, dy);
+                    }
                 }
             }
-            DragKind::Resize { index, origin } => {
-                let rect = drag.resized(*origin, snap);
-                if let Some(w) = self.ws.current_board_mut().widgets.get_mut(*index) {
-                    w.rect = rect;
+            DragKind::Resize { index, .. } => {
+                if let Some((_, rect, _)) = planned_resize {
+                    let index = *index;
+                    if self.ws.current_board().widgets.get(index).is_some_and(|w| w.rect != rect) {
+                        self.record(cx);
+                        self.ws.current_board_mut().widgets[index].rect = rect;
+                    }
                 }
             }
             DragKind::Marquee { additive, base, .. } => {
@@ -657,6 +792,9 @@ impl WorkspaceView {
                 self.duplicate(&picked, DUPLICATE_OFFSET, DUPLICATE_OFFSET, window, cx);
             }
             (true, "l") => self.toggle_lock(cx),
+            (true, "z") if m.shift => self.redo(window, cx),
+            (true, "z") => self.undo(window, cx),
+            (true, "y") => self.redo(window, cx),
             (true, "]" | "}") => self.arrange(if m.shift { Arrange::ToFront } else { Arrange::Forward }, cx),
             (true, "[" | "{") => self.arrange(if m.shift { Arrange::ToBack } else { Arrange::Backward }, cx),
             _ => return,
@@ -828,16 +966,20 @@ impl Render for WorkspaceView {
         let snap = board.snap;
         let (mut extent_w, mut extent_h) = board.extent();
         // 끄는 중이면 카드마다 보일 자리를 정한다.
-        let moving: Option<(Vec<usize>, (i32, i32), bool)> = self.drag.as_ref().filter(|d| d.moved).and_then(|d| match &d.kind {
-            DragKind::Move { anchor, indices, origins } if !indices.is_empty() => {
-                let anchor_origin = indices.iter().position(|i| i == anchor).map(|p| origins[p]).unwrap_or(origins[0]);
-                Some((indices.clone(), d.move_delta(anchor_origin, snap), d.modifiers.control))
+        let active = self.drag.as_ref().filter(|d| d.moved);
+        let mut guide_lines: Vec<Guide> = Vec::new();
+        let moving: Option<(Vec<usize>, (i32, i32), bool)> = active.and_then(|d| {
+            let (delta, lines) = d.plan_move(&board.widgets, snap)?;
+            guide_lines.extend(lines);
+            match &d.kind {
+                DragKind::Move { indices, .. } => Some((indices.clone(), delta, d.modifiers.control)),
+                _ => None,
             }
-            _ => None,
         });
-        let resizing: Option<(usize, Rect)> = self.drag.as_ref().filter(|d| d.moved).and_then(|d| match &d.kind {
-            DragKind::Resize { index, origin } => Some((*index, d.resized(*origin, snap))),
-            _ => None,
+        let resizing: Option<(usize, Rect)> = active.and_then(|d| {
+            let (index, rect, lines) = d.plan_resize(&board.widgets, snap)?;
+            guide_lines.extend(lines);
+            Some((index, rect))
         });
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut lifted: Vec<AnyElement> = Vec::new();
@@ -866,24 +1008,10 @@ impl Render for WorkspaceView {
             let (left, top, width, height) = rect_px(shown);
             let (kind_title, body): (SharedString, AnyElement) = match card {
                 Card::Widget { title, instance } => (title.clone(), instance.view.clone().into_any_element()),
-                Card::Missing { key } => match key.strip_prefix("csharp.") {
-                    Some(class) => (
-                        "C# 위젯".into(),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("아직 옮기지 않은 위젯이에요. 설정은 그대로 보관돼요.")
-                            .child(div().text_xs().truncate().child(class.to_string()))
-                            .into_any_element(),
-                    ),
-                    None => (
-                        "없는 위젯".into(),
-                        div().text_sm().text_color(muted).child(format!("{key} — 상태는 보존됨")).into_any_element(),
-                    ),
-                },
+                Card::Missing { key } => (
+                    "없는 위젯".into(),
+                    div().text_sm().text_color(muted).child(format!("{key} — 상태는 보존됨")).into_any_element(),
+                ),
                 Card::Failed { key } => (
                     "오류".into(),
                     div().text_sm().text_color(muted).child(format!("{key} 를 만드는 중 panic")).into_any_element(),
@@ -1065,6 +1193,17 @@ impl Render for WorkspaceView {
             );
         }
 
+        // 맞춤선
+        let guide_color = theme.warning;
+        for g in &guide_lines {
+            let line = if g.vertical {
+                div().absolute().left(px(g.pos as f32)).top(px(g.from as f32)).w(px(1.0)).h(px((g.to - g.from).max(1) as f32))
+            } else {
+                div().absolute().top(px(g.pos as f32)).left(px(g.from as f32)).h(px(1.0)).w(px((g.to - g.from).max(1) as f32))
+            };
+            previews.push(line.bg(guide_color).into_any_element());
+        }
+
         // 고른 카드가 있으면 정렬 도구를 보여 준다.
         let tool = |label: &'static str, hint: &'static str| {
             div()
@@ -1130,6 +1269,35 @@ impl Render for WorkspaceView {
                     .into_any_element(),
             );
         }
+        let history_tool = |label: &'static str, hint: &'static str, enabled: bool| {
+            div()
+                .id(label)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_xs()
+                .when(enabled, |d| d.cursor_pointer().text_color(foreground).hover(|d| d.bg(theme.secondary_hover)))
+                .when(!enabled, |d| d.text_color(muted).opacity(0.5))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx))
+                .child(label)
+        };
+        tools.push(
+            history_tool("↶ 되돌리기", "Ctrl+Z", self.history.can_undo())
+                .ml_2()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    this.undo(w, cx);
+                }))
+                .into_any_element(),
+        );
+        tools.push(
+            history_tool("↷ 다시", "Ctrl+Y", self.history.can_redo())
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    this.redo(w, cx);
+                }))
+                .into_any_element(),
+        );
         let layers_open = self.layers_open;
         tools.push(
             div()
@@ -1314,23 +1482,6 @@ impl Render for WorkspaceView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::settings_view::open(cx)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(accent)
-                                    .text_color(accent)
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .hover(|d| d.bg(theme.secondary_hover))
-                                    .child("C# 보드 가져오기")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _: &MouseDownEvent, w, cx| this.pick_csharp_file(w, cx)),
                                     ),
                             ),
                     ),

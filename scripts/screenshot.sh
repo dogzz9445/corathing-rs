@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # 리눅스에서 화면을 찍는다 (Xvfb 가상 화면). UI 를 바꿀 때 확인용.
-#   scripts/screenshot.sh [출력폴더] [C# 상태 파일]
-#   C# 상태 파일을 주면 먼저 가져온 뒤 그 보드를 찍는다 (import.png).
+#   scripts/screenshot.sh [출력폴더]
 # 필요: xvfb, imagemagick(import), xdotool, xclip, mesa-vulkan-drivers, 그리고 README 의 빌드 패키지.
 # 만드는 파일: board.png(처음 화면), drag.png(카드를 끄는 중), resize.png(크기 바꾸는 중),
 #   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바), settings.png(설정창),
-#   multi-move.png(두 개 골라 옮기는 중), layers.png(레이어 창), ctrl-duplicate.png(Ctrl 로 복제하는 중), marquee.png(사각형 고르기)
+#   multi-move.png(두 개 골라 옮기는 중), layers.png(레이어 창), ctrl-duplicate.png(Ctrl 로 복제하는 중), marquee.png(사각형 고르기),
+#   guides.png(맞춤선)
 set -euo pipefail
 OUT="${1:-target/screenshots}"
 mkdir -p "$OUT"
@@ -17,21 +17,10 @@ cleanup() { kill "$APP" "$XVFB" 2>/dev/null || true; rm -rf "$HOME_DIR"; }
 trap cleanup EXIT
 sleep 1
 cargo build -q --workspace
-if [ -n "${2:-}" ]; then
-  CORATHING_HOME="$HOME_DIR" cargo run -q -p corathing-app -- --import-csharp "$2" --no-window
-fi
 CORATHING_HOME="$HOME_DIR" DISPLAY="$DISP" cargo run -q -p corathing-app &
 APP=$!
 sleep 12
 export DISPLAY="$DISP"
-if [ -n "${2:-}" ]; then
-  import -window root "$OUT/import.png"
-  # 첫 번째 보드 탭으로 바꿔서 한 장 더
-  xdotool mousemove 88 99 click 1
-  sleep 2
-  import -window root "$OUT/import-first-board.png"
-  exit 0
-fi
 import -window root "$OUT/board.png"
 # 슬라이더 카드 머리를 끌어서 옮기는 중
 xdotool mousemove 150 435 mousedown 1 mousemove 300 470 sleep 0.3 mousemove 420 520
@@ -58,19 +47,19 @@ if command -v xclip >/dev/null; then
 fi
 import -window root "$OUT/tools.png"
 # 위젯 추가 목록
-xdotool mousemove 899 55 click 1
+xdotool mousemove 1039 55 click 1
 sleep 1
 import -window root "$OUT/add-menu.png"
-xdotool mousemove 899 55 click 1
+xdotool mousemove 1039 55 click 1
 sleep 1
 # 빠른 실행 바
-xdotool mousemove 985 55 click 1
+xdotool mousemove 1121 55 click 1
 sleep 3
 import -window root "$OUT/quick-bar.png"
 xdotool key Escape
 sleep 1
 # 설정창 (창 자리, 빠른 실행 바 버튼)
-xdotool mousemove 1064 55 click 1
+xdotool mousemove 1197 55 click 1
 sleep 3
 import -window root "$OUT/settings.png"
 xdotool key Escape
@@ -94,7 +83,7 @@ import -window root "$OUT/multi-move.png"
 xdotool mouseup 1
 sleep 1
 # 고른 두 카드를 맨 앞으로 보내고, 레이어 창을 열어 메모를 잠그고 슬라이더를 숨긴다
-xdotool mousemove 790 101 click 1
+xdotool mousemove 642 101 click 1
 sleep 0.5
 xdotool mousemove 1191 101 click 1
 sleep 1
@@ -115,5 +104,18 @@ sleep 1
 xdotool mousemove 100 620 mousedown 1 mousemove 200 500 sleep 0.3 mousemove 700 260 sleep 0.3 mousemove 720 250
 sleep 1
 import -window root "$OUT/marquee.png"
+xdotool mouseup 1
+sleep 1
+# 맞춤선: 새로 켜서 슬라이더를 할 일 카드 왼쪽 끝 근처로 끈다
+kill "$APP" 2>/dev/null || true
+sleep 1
+GUIDE_HOME="$HOME_DIR/guides"
+mkdir -p "$GUIDE_HOME"
+CORATHING_HOME="$GUIDE_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app &
+APP=$!
+sleep 12
+xdotool mousemove 150 435 mousedown 1 mousemove 300 440 sleep 0.3 mousemove 500 445 sleep 0.3 mousemove 529 448
+sleep 1
+import -window root "$OUT/guides.png"
 xdotool mouseup 1
 echo "saved to $OUT"

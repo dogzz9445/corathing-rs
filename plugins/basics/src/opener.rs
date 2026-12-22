@@ -1,5 +1,5 @@
 //! 열기 위젯: 파일·폴더·링크·실행 앱을 모아 두고 한 번에 또는 하나씩 연다.
-//! C# 판 OpenerWidget 과 같은 역할이다 (C# 보드에서 가져오면 목록이 그대로 들어온다).
+//! C# 판 OpenerWidget 과 같은 역할이다.
 
 use corathing_sdk::{WidgetFactory, WidgetInstance};
 use gpui_kit::component::button::{Button, ButtonVariants as _};

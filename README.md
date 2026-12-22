@@ -13,6 +13,10 @@
   - 고른 카드는 함께 옮긴다. 끌 때 Shift 는 가로·세로로만, Ctrl 을 누른 채 놓으면 복제, Alt 는 맞춤 간격을 끈다.
   - 크기: Shift 는 비율 유지, Ctrl 은 가운데 기준, Alt 는 맞춤 간격 끔.
   - 방향키 1px (Shift 10px), Delete 삭제, Ctrl+D 복제, Ctrl+L 잠그기·풀기.
+  - **맞춤선**: 끄는 카드의 가장자리·가운데가 다른 카드의 가장자리·가운데와 6px 안이면 붙고 노란 안내선이 보인다.
+    크기를 바꿀 때는 오른쪽·아래 끝이 붙는다. Alt 를 누르면 붙지 않는다.
+  - **되돌리기**: Ctrl+Z, 다시 하기 Ctrl+Y (또는 Ctrl+Shift+Z), 보드 탭 오른쪽 버튼. 옮기기·크기·추가·삭제·복제·순서·잠금·숨기기를
+    100번까지 기억한다. 위젯 안의 글은 되돌리지 않고 지금 내용을 그대로 둔다. 다른 보드로 바꾸면 기록이 지워진다.
 - **레이어**: 목록 순서가 앞뒤 순서다. 고르면 보드 탭 오른쪽에 맨 앞으로·앞으로·뒤로·맨 뒤로(Ctrl+Shift+] · Ctrl+] · Ctrl+[ · Ctrl+Shift+[),
   잠그기, 숨기기, 복제, 삭제가 뜬다. "레이어" 버튼은 위에 있는 카드부터 보여 주는 창을 열고, 줄마다 보임·숨김과 잠김·풀림을 바꾼다.
   잠긴 카드는 옮기거나 크기를 바꿀 수 없고 안의 내용은 그대로 쓴다. 숨긴 카드는 레이어 창에만 남는다.
@@ -28,7 +32,6 @@
   창을 지금 옮기기와 항상 위는 윈도우에서만 된다 (GPUI 에 창 옮기기 API 가 없어 SetWindowPos 를 쓴다). 다른 OS 는 켤 때 적용.
 - 2초마다 바뀐 내용을 `workspace.json` 에 저장한다 (윈도우: `%APPDATA%\corathing-rs`, `CORATHING_HOME` 으로 바꿀 수 있음).
 - Neon 테마: 어두운 바탕, 청록 강조색, 둥근 카드.
-- **C# 판 보드 가져오기** (아래 절).
 
 ## 화면
 
@@ -41,32 +44,12 @@
 | ![크기 바꾸기](docs/screenshots/resize.png) | ![도구 보드](docs/screenshots/tools.png) |
 | **＋ 위젯 메뉴** | **빠른 실행 바 (Ctrl+Alt+Space)** |
 | ![위젯 메뉴](docs/screenshots/add-menu.png) | ![빠른 실행 바](docs/screenshots/quick-bar.png) |
-| **설정창** | **C# 판 보드 가져오기** |
-| ![설정창](docs/screenshots/settings.png) | ![C# 보드 가져오기](docs/screenshots/csharp-import.png) |
+| **설정창** | **맞춤선 (다른 카드 가장자리에 붙기)** |
+| ![설정창](docs/screenshots/settings.png) | ![맞춤선](docs/screenshots/guides.png) |
 | **여러 개 골라 함께 옮기기** | **레이어 창 (잠김·숨김)** |
 | ![여러 개 옮기기](docs/screenshots/multi-move.png) | ![레이어 창](docs/screenshots/layers.png) |
 | **Ctrl 을 누른 채 끌어 복제** | **빈 곳을 끌어 고르기** |
 | ![복제](docs/screenshots/ctrl-duplicate.png) | ![사각형 고르기](docs/screenshots/marquee.png) |
-
-## C# 판 보드 가져오기
-
-C# 판 상태 파일 `cora-organizer-settings.json` 을 읽어 프로젝트로 **붙인다** (지금 보드는 지우지 않고, 원본 파일은 읽기만 한다).
-같은 프로젝트는 두 번 가져오지 않는다. 변환은 `crates/corathing-core/src/csharp_import.rs`.
-
-- **위쪽 "C# 보드 가져오기" 버튼**으로 파일을 고른다.
-- 명령줄: `corathing --import-csharp <파일>` (창 없이 저장만: `--no-window` 추가)
-- 새 앱을 처음 켤 때 `%APPDATA%\Corathing\AppData\Current\cora-organizer-settings.json` 이 있으면 저절로 가져온다.
-  C# 판 기본 설정은 파일을 **C# 실행 파일 옆** `AppData\Current\` 에 두므로 그때는 버튼으로 고른다.
-
-| C# 위젯 | 새 위젯 | 옮기는 것 |
-| --- | --- | --- |
-| 열기(Opener) | 열기 | 파일·폴더·링크 목록, 실행 앱 데이터소스의 경로·인자 |
-| 할 일 | 할 일 | 할 일 데이터소스의 항목, 완료 여부(DONE 포함) |
-| 토글, 슬라이더 | 토글, 슬라이더 | 사용자 변수 데이터소스의 값, 이름, 최소·최대 |
-| 메모, 타이머 | 메모, 타이머 | 자리만 (C# 판이 내용을 저장하지 않음) |
-| 그 밖 | `csharp.<클래스>` 카드 | 원래 설정을 `state.csharp` 에 보관, 위젯을 만들면 거기서 읽는다 |
-
-위치는 C# 판 64px 칸 격자를 80px 칸으로 바꾼다 (카드 머리줄 때문에 64px 로는 작은 위젯이 잘린다). 비율은 같다.
 
 ## 0단계에서 확인하는 것
 
@@ -82,14 +65,13 @@ C# 판 상태 파일 `cora-organizer-settings.json` 을 읽어 프로젝트로 *
 
 ## 나중에 할 것
 
-- 맞춤선(다른 카드 가장자리·가운데에 붙는 안내선), 그룹 묶기, 되돌리기
+- 그룹 묶기, 같은 간격으로 늘어놓기
 - 데이터소스(할 일·변수·소켓 …)
 
 ## 화면 찍기
 
 `scripts/screenshot.sh [폴더]` 가 가상 화면에서 앱을 띄우고 처음 화면, 카드 끌기, 크기 바꾸기, 도구 보드, 위젯 메뉴, 빠른 실행 바, 설정창,
-여러 개 옮기기, 레이어 창, Ctrl 복제, 사각형 고르기를 찍는다.
-`scripts/screenshot.sh [폴더] [C# 상태 파일]` 은 그 파일을 가져온 화면을 찍는다.
+여러 개 옮기기, 레이어 창, Ctrl 복제, 사각형 고르기, 맞춤선을 찍는다.
 CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots` 아티팩트로 올린다.
 
 ## 구조
@@ -133,7 +115,7 @@ cargo test --workspace
 3. 확인할 것:
    - 메모 칸에 한글을 입력할 때 조합이 제자리에 보이고, 후보창(한자 등)이 커서 근처에 뜨는지
    - 카드를 끌어 옮기고 크기를 바꿀 수 있는지, 껐다 켜도 그대로인지
-   - Shift·Ctrl·Alt 를 누르고 끌기, 여러 개 골라 옮기기, 방향키, 레이어 창의 잠김·숨김이 되는지
+   - Shift·Ctrl·Alt 를 누르고 끌기, 여러 개 골라 옮기기, 방향키, 레이어 창의 잠김·숨김, 맞춤선, Ctrl+Z 가 되는지
    - 토글을 누르면 바뀌는지, "없는 위젯" 카드가 보이는지
    - 트레이에 파란 원 아이콘이 생기고, 메뉴의 "끝내기"로 꺼지는지
    - 다른 창을 앞에 둔 채 Ctrl+Alt+C 를 누르면 Corathing 창이 앞으로 오는지

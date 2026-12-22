@@ -2,7 +2,6 @@
 //!
 //! - 위치와 크기는 1픽셀 단위다. `snap` 이 1보다 크면 놓을 때 그 간격에 맞춘다.
 //! - 위젯끼리 겹쳐도 된다. 목록 순서가 레이어 순서다 (뒤가 위). 위젯마다 잠금·숨기기가 있다.
-//! - 나중에 C# 판의 상태 파일(cora-organizer-settings.json)을 읽는 변환기를 여기에 둔다.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -267,7 +266,7 @@ impl Board {
             .fold((0, 0), |(w, h), p| (w.max(p.rect.right()), h.max(p.rect.bottom())))
     }
 
-    /// 등록되지 않은 위젯은 건너뛰되 상태는 지우지 않는다 (C# 판과 같은 규칙).
+    /// 등록되지 않은 위젯은 건너뛰되 상태는 지우지 않는다 (플러그인이 빠져도 배치를 잃지 않게).
     pub fn known_widgets<'a>(
         &'a self,
         is_known: impl Fn(&str) -> bool + 'a,

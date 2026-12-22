@@ -47,13 +47,6 @@ jobs:
         run: cargo test --release -p corathing-core -p corathing-sdk -p corathing-app
       - name: Load plugins (no window)
         run: cargo run --release -p corathing-app -- --check-plugins
-      - name: Import a C# state file (no window)
-        shell: pwsh
-        run: |
-          $env:CORATHING_HOME = Join-Path $env:RUNNER_TEMP "cora-import"
-          cargo run --release -p corathing-app -- --import-csharp crates/corathing-core/tests/data/cora-organizer-settings.sample.json --no-window
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path (Join-Path $env:CORATHING_HOME "workspace.json"))) { throw "workspace.json was not written" }
       - name: Open window for 2 seconds
         # 러너에서 DirectX 11 창이 안 뜰 수도 있어서 실패해도 넘어간다. 결과는 로그로 본다.
         continue-on-error: true
