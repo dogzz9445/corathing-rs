@@ -4,7 +4,8 @@
 #   C# 상태 파일을 주면 먼저 가져온 뒤 그 보드를 찍는다 (import.png).
 # 필요: xvfb, imagemagick(import), xdotool, xclip, mesa-vulkan-drivers, 그리고 README 의 빌드 패키지.
 # 만드는 파일: board.png(처음 화면), drag.png(카드를 끄는 중), resize.png(크기 바꾸는 중),
-#   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바), settings.png(설정창)
+#   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바), settings.png(설정창),
+#   multi-move.png(두 개 골라 옮기는 중), layers.png(레이어 창), ctrl-duplicate.png(Ctrl 로 복제하는 중), marquee.png(사각형 고르기)
 set -euo pipefail
 OUT="${1:-target/screenshots}"
 mkdir -p "$OUT"
@@ -72,4 +73,47 @@ sleep 1
 xdotool mousemove 1064 55 click 1
 sleep 3
 import -window root "$OUT/settings.png"
+xdotool key Escape
+sleep 1
+# 설정창을 닫고 새로 켜서 PPT 식 조작을 찍는다 (위의 끌기로 순서가 바뀌었으니 처음 보드로).
+kill "$APP" 2>/dev/null || true
+sleep 1
+PPT_HOME="$HOME_DIR/ppt"
+mkdir -p "$PPT_HOME"
+CORATHING_HOME="$PPT_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app &
+APP=$!
+sleep 12
+# 메모를 고르고 Shift 로 할 일을 더한 뒤 함께 끈다
+xdotool mousemove 200 158 click 1
+sleep 0.5
+xdotool keydown shift mousemove 560 158 click 1 keyup shift
+sleep 0.5
+xdotool mousemove 200 158 mousedown 1 mousemove 230 200 sleep 0.3 mousemove 260 250 sleep 0.3 mousemove 280 300
+sleep 1
+import -window root "$OUT/multi-move.png"
+xdotool mouseup 1
+sleep 1
+# 고른 두 카드를 맨 앞으로 보내고, 레이어 창을 열어 메모를 잠그고 슬라이더를 숨긴다
+xdotool mousemove 790 101 click 1
+sleep 0.5
+xdotool mousemove 1191 101 click 1
+sleep 1
+xdotool mousemove 1208 201 click 1
+sleep 0.5
+xdotool mousemove 1170 267 click 1
+sleep 1
+import -window root "$OUT/layers.png"
+# 할 일을 Ctrl 로 끌어 복제하는 중
+xdotool mousemove 600 301 click 1
+sleep 0.3
+xdotool keydown ctrl mousedown 1 mousemove 620 320 sleep 0.3 mousemove 650 380 sleep 0.3 mousemove 680 430
+sleep 1
+import -window root "$OUT/ctrl-duplicate.png"
+xdotool mouseup 1 keyup ctrl
+sleep 1
+# 빈 곳에서 끌어 사각형으로 고르기
+xdotool mousemove 100 620 mousedown 1 mousemove 200 500 sleep 0.3 mousemove 700 260 sleep 0.3 mousemove 720 250
+sleep 1
+import -window root "$OUT/marquee.png"
+xdotool mouseup 1
 echo "saved to $OUT"

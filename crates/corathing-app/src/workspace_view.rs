@@ -1,26 +1,38 @@
 //! 작업 공간 화면: 프로젝트 탭 → 보드 탭 → 캔버스 위 위젯.
 //!
 //! - 위젯은 1픽셀 단위로 놓인다. 카드 머리를 끌면 옮기고, 오른쪽 아래 모서리를 끌면 크기가 바뀐다.
-//! - 보드의 `snap` 이 1보다 크면 놓을 때 그 간격에 맞춘다. 위젯끼리 겹쳐도 된다 (레이어는 나중에).
+//! - 파워포인트처럼 다룬다.
+//!   - 클릭으로 고르고, Shift 나 Ctrl 을 누르고 클릭하면 더하거나 뺀다. 빈 곳을 끌면 사각형 안의 카드를 고른다.
+//!   - 고른 카드는 함께 옮긴다. Shift 로 끌면 가로·세로로만, Ctrl 을 누른 채 놓으면 복제, Alt 는 맞춤 간격을 무시한다.
+//!   - 크기: Shift 는 비율 유지, Ctrl 은 가운데 기준, Alt 는 맞춤 간격 무시.
+//!   - 방향키 1px (Shift 10px), Delete 삭제, Ctrl+A 모두, Ctrl+D 복제, Ctrl+] / Ctrl+[ 한 칸 앞뒤,
+//!     Ctrl+Shift+] / Ctrl+Shift+[ 맨 앞뒤, Ctrl+L 잠금, Esc 고르기 풀기.
+//! - 목록 순서가 레이어 순서다 (뒤가 위). "레이어" 창에서 순서·잠금·숨기기를 바꾼다.
+//! - 보드의 `snap` 이 1보다 크면 놓을 때 그 간격에 맞춘다.
 //! - 2초마다 바뀐 게 있으면 workspace.json 에 저장한다.
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use corathing_sdk::corathing_core::board::Rect;
+use corathing_sdk::corathing_core::board::{Arrange, Rect};
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::{Registry, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    Window, div, px,
+    AnyElement, Bounds, Context, FocusHandle, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, Window, canvas, div, px,
 };
 
 /// 새 위젯을 둘 때 다른 위젯과 띄울 간격 (px).
 const GAP: u32 = 16;
+/// 이만큼 움직여야 끌기로 본다 (그 전에는 클릭).
+const DRAG_THRESHOLD: f32 = 3.0;
+/// 복제할 때 비켜 놓는 거리 (px).
+const DUPLICATE_OFFSET: i32 = 16;
 
 enum Card {
     Widget { title: SharedString, instance: WidgetInstance },
@@ -29,35 +41,94 @@ enum Card {
     Failed { key: SharedString },
 }
 
-#[derive(Clone, Copy, PartialEq)]
 enum DragKind {
-    Move,
-    Resize,
+    /// 고른 카드들을 함께 옮긴다. `anchor` 는 잡은 카드.
+    Move { anchor: usize, indices: Vec<usize>, origins: Vec<Rect> },
+    Resize { index: usize, origin: Rect },
+    /// 빈 곳을 끌어 고르는 사각형. `start` 는 캔버스 좌표.
+    Marquee { start: (i32, i32), additive: bool, base: Vec<usize> },
 }
 
 struct Drag {
-    index: usize,
     kind: DragKind,
     start: Point<Pixels>,
-    origin: Rect,
     delta: Point<Pixels>,
+    modifiers: Modifiers,
+    /// 문턱을 넘게 움직였는지. 넘지 않으면 클릭으로 본다.
+    moved: bool,
+    /// 끌지 않고 놓았을 때 할 일: 고른 것에서 빼기(Some(index)) 또는 이것만 고르기.
+    click: ClickAction,
+}
+
+#[derive(Clone, Copy)]
+enum ClickAction {
+    Nothing,
+    SelectOnly(usize),
+    Deselect(usize),
+}
+
+fn round(v: Pixels) -> i32 {
+    f32::from(v).round() as i32
 }
 
 impl Drag {
-    /// 끌고 있는 만큼 바뀐 사각형 (아직 snap 전).
-    fn raw(&self) -> Rect {
-        let dx = f32::from(self.delta.x).round() as i32;
-        let dy = f32::from(self.delta.y).round() as i32;
-        let o = self.origin;
-        match self.kind {
-            DragKind::Move => Rect { x: o.x + dx, y: o.y + dy, ..o },
-            DragKind::Resize => Rect {
-                width: (o.width as i32 + dx).max(1) as u32,
-                height: (o.height as i32 + dy).max(1) as u32,
-                ..o
-            },
+    fn delta(&self) -> (i32, i32) {
+        (round(self.delta.x), round(self.delta.y))
+    }
+
+    /// 옮길 때 실제로 쓸 거리. Shift 면 많이 움직인 쪽으로만, Alt 가 아니면 잡은 카드를 snap 에 맞춘다.
+    fn move_delta(&self, anchor_origin: Rect, snap: u32) -> (i32, i32) {
+        let (mut dx, mut dy) = self.delta();
+        if self.modifiers.shift {
+            if dx.abs() >= dy.abs() { dy = 0 } else { dx = 0 }
+        }
+        let snap = if self.modifiers.alt { 1 } else { snap };
+        let target = Rect { x: anchor_origin.x + dx, y: anchor_origin.y + dy, ..anchor_origin }.normalized(snap);
+        (target.x - anchor_origin.x, target.y - anchor_origin.y)
+    }
+
+    /// 크기를 바꿀 때의 사각형. Shift 는 비율 유지, Ctrl 은 가운데 기준.
+    fn resized(&self, origin: Rect, snap: u32) -> Rect {
+        let (mut dx, mut dy) = self.delta();
+        if self.modifiers.shift && origin.height > 0 {
+            let ratio = origin.width as f32 / origin.height as f32;
+            // 많이 움직인 쪽을 따라간다.
+            if (dx as f32).abs() >= (dy as f32 * ratio).abs() {
+                dy = (dx as f32 / ratio).round() as i32;
+            } else {
+                dx = (dy as f32 * ratio).round() as i32;
+            }
+        }
+        let grow = if self.modifiers.control { 2 } else { 1 };
+        let width = (origin.width as i32 + dx * grow).max(1) as u32;
+        let height = (origin.height as i32 + dy * grow).max(1) as u32;
+        let (x, y) = if self.modifiers.control {
+            (origin.x - (width as i32 - origin.width as i32) / 2, origin.y - (height as i32 - origin.height as i32) / 2)
+        } else {
+            (origin.x, origin.y)
+        };
+        let snap = if self.modifiers.alt { 1 } else { snap };
+        Rect { x, y, width, height }.normalized(snap)
+    }
+
+    fn marquee(&self) -> Option<Rect> {
+        match &self.kind {
+            DragKind::Marquee { start, .. } => {
+                let (dx, dy) = self.delta();
+                Some(Rect::from_points(*start, (start.0 + dx, start.1 + dy)))
+            }
+            _ => None,
         }
     }
+}
+
+/// `order[새 자리] = 옛 자리` 대로 목록을 섞는다.
+fn permute<T>(items: &mut Vec<T>, order: &[usize]) {
+    if order.len() != items.len() {
+        return;
+    }
+    let mut old: Vec<Option<T>> = items.drain(..).map(Some).collect();
+    items.extend(order.iter().filter_map(|&i| old.get_mut(i).and_then(Option::take)));
 }
 
 pub struct WorkspaceView {
@@ -65,6 +136,13 @@ pub struct WorkspaceView {
     registry: Rc<Registry>,
     cards: Vec<Card>,
     drag: Option<Drag>,
+    /// 고른 카드 (보드 목록의 자리).
+    selected: Vec<usize>,
+    /// 캔버스가 화면에 그려진 자리 (끌어 고르기에서 캔버스 좌표로 바꿀 때 쓴다).
+    canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// 방향키·Delete 등을 받는다. 카드 안 입력칸에 커서가 있을 때는 받지 않는다.
+    focus: FocusHandle,
+    layers_open: bool,
     store: Option<PathBuf>,
     last_saved: String,
     notice: Option<SharedString>,
@@ -88,6 +166,10 @@ impl WorkspaceView {
             registry,
             cards: Vec::new(),
             drag: None,
+            selected: Vec::new(),
+            canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            focus: cx.focus_handle(),
+            layers_open: false,
             store,
             last_saved,
             notice: notice.map(Into::into),
@@ -132,6 +214,8 @@ impl WorkspaceView {
                 None => Card::Missing { key: placement.widget.clone().into() },
             })
             .collect();
+        let count = self.cards.len();
+        self.selected.retain(|&i| i < count);
     }
 
     /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다.
@@ -179,6 +263,7 @@ impl WorkspaceView {
         }
         self.sync_states(cx);
         self.ws.selected_project = index;
+        self.selected.clear();
         self.ws.fix_selection();
         self.rebuild_cards(window, cx);
         cx.notify();
@@ -191,6 +276,7 @@ impl WorkspaceView {
             return;
         }
         project.selected_workflow = index;
+        self.selected.clear();
         self.ws.fix_selection();
         self.rebuild_cards(window, cx);
         cx.notify();
@@ -198,6 +284,7 @@ impl WorkspaceView {
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_states(cx);
+        self.selected.clear();
         self.ws.add_project();
         self.rebuild_cards(window, cx);
         cx.notify();
@@ -205,6 +292,7 @@ impl WorkspaceView {
 
     fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_states(cx);
+        self.selected.clear();
         self.ws.add_workflow();
         self.rebuild_cards(window, cx);
         cx.notify();
@@ -224,13 +312,122 @@ impl WorkspaceView {
     }
 
     fn remove_widget(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.remove_many(&[index], cx);
+    }
+
+    fn remove_many(&mut self, indices: &[usize], cx: &mut Context<Self>) {
         self.sync_states(cx);
+        let mut i = 0;
+        self.cards.retain(|_| {
+            let keep = !indices.contains(&i);
+            i += 1;
+            keep
+        });
+        self.ws.current_board_mut().remove_many(indices);
+        self.selected.clear();
+        cx.notify();
+    }
+
+    fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        let picked = self.selected.clone();
+        if !picked.is_empty() {
+            self.remove_many(&picked, cx);
+        }
+    }
+
+    /// 레이어 순서를 바꾸고, 카드와 고른 것도 같이 맞춘다.
+    fn arrange(&mut self, how: Arrange, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let picked = self.selected.clone();
+        let order = self.ws.current_board_mut().arrange(&picked, how);
+        permute(&mut self.cards, &order);
+        self.selected = order.iter().enumerate().filter(|(_, old)| picked.contains(old)).map(|(new, _)| new).collect();
+        cx.notify();
+    }
+
+    /// 고른 카드를 복제해 맨 위에 둔다. 복제본을 고른다.
+    fn duplicate(&mut self, indices: &[usize], dx: i32, dy: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if indices.is_empty() {
+            return;
+        }
+        self.sync_states(cx);
+        let new = self.ws.current_board_mut().duplicate(indices, dx, dy);
+        self.rebuild_cards(window, cx);
+        self.selected = new;
+        cx.notify();
+    }
+
+    fn nudge(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
+        let picked = self.selected.clone();
+        if self.ws.current_board_mut().move_many(&picked, dx, dy) > 0 {
+            cx.notify();
+        }
+    }
+
+    /// 고른 카드가 하나라도 풀려 있으면 모두 잠그고, 모두 잠겨 있으면 푼다.
+    fn toggle_lock(&mut self, cx: &mut Context<Self>) {
+        let picked = self.selected.clone();
         let board = self.ws.current_board_mut();
-        if index < board.widgets.len() {
-            board.widgets.remove(index);
-            self.cards.remove(index);
+        let lock = picked.iter().any(|&i| board.widgets.get(i).is_some_and(|w| !w.locked));
+        for &i in &picked {
+            if let Some(w) = board.widgets.get_mut(i) {
+                w.locked = lock;
+            }
         }
         cx.notify();
+    }
+
+    fn set_locked(&mut self, index: usize, locked: bool, cx: &mut Context<Self>) {
+        if let Some(w) = self.ws.current_board_mut().widgets.get_mut(index) {
+            w.locked = locked;
+            cx.notify();
+        }
+    }
+
+    /// 숨기면 고른 것에서도 뺀다 (보이지 않는 카드를 방향키로 옮기지 않게).
+    fn set_hidden(&mut self, index: usize, hidden: bool, cx: &mut Context<Self>) {
+        if let Some(w) = self.ws.current_board_mut().widgets.get_mut(index) {
+            w.hidden = hidden;
+            if hidden {
+                self.selected.retain(|&i| i != index);
+            }
+            cx.notify();
+        }
+    }
+
+    fn hide_selected(&mut self, cx: &mut Context<Self>) {
+        for index in self.selected.clone() {
+            self.set_hidden(index, true, cx);
+        }
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let board = self.ws.current_board();
+        self.selected = (0..board.widgets.len()).filter(|&i| !board.widgets[i].hidden).collect();
+        cx.notify();
+    }
+
+    /// 레이어 목록에서 한 줄을 눌렀을 때. Shift·Ctrl 이면 더하거나 뺀다.
+    fn select_from_list(&mut self, index: usize, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        if modifiers.shift || modifiers.control {
+            if let Some(pos) = self.selected.iter().position(|&i| i == index) {
+                self.selected.remove(pos);
+            } else {
+                self.selected.push(index);
+            }
+        } else {
+            self.selected = vec![index];
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// 창 좌표를 캔버스 좌표로.
+    fn to_canvas(&self, position: Point<Pixels>) -> (i32, i32) {
+        let origin = self.canvas_bounds.get().origin;
+        (round(position.x - origin.x), round(position.y - origin.y))
     }
 
     /// C# 판 상태 파일을 가져와 프로젝트로 붙인다.
@@ -273,35 +470,199 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn start_drag(&mut self, index: usize, kind: DragKind, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let origin = self.ws.current_board().widgets[index].rect;
-        self.drag = Some(Drag { index, kind, start: position, origin, delta: Point::default() });
+    /// 카드 머리를 눌렀을 때: 고르고, 옮기기를 준비한다.
+    fn press_card(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        self.add_menu_open = false;
+        window.focus(&self.focus, cx);
+        let toggle = event.modifiers.shift || event.modifiers.control;
+        let was_selected = self.selected.contains(&index);
+        let click = match (toggle, was_selected) {
+            (true, true) => ClickAction::Deselect(index),
+            (true, false) => {
+                self.selected.push(index);
+                ClickAction::Nothing
+            }
+            (false, true) => ClickAction::SelectOnly(index),
+            (false, false) => {
+                self.selected = vec![index];
+                ClickAction::Nothing
+            }
+        };
+        let board = self.ws.current_board();
+        let mut indices: Vec<usize> = self.selected.iter().copied().filter(|&i| !board.widgets[i].locked).collect();
+        // 잠긴 카드를 잡으면 아무것도 옮기지 않는다 (끌어도 문턱을 넘지 않는다).
+        if board.widgets[index].locked {
+            indices.clear();
+        }
+        let origins = indices.iter().map(|&i| board.widgets[i].rect).collect();
+        self.drag = Some(Drag {
+            kind: DragKind::Move { anchor: index, indices, origins },
+            start: event.position,
+            delta: Point::default(),
+            modifiers: event.modifiers,
+            moved: false,
+            click,
+        });
+        cx.notify();
+    }
+
+    fn press_grip(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        let placement = &self.ws.current_board().widgets[index];
+        if placement.locked {
+            return;
+        }
+        self.selected = vec![index];
+        self.drag = Some(Drag {
+            kind: DragKind::Resize { index, origin: placement.rect },
+            start: event.position,
+            delta: Point::default(),
+            modifiers: event.modifiers,
+            moved: false,
+            click: ClickAction::Nothing,
+        });
+        cx.notify();
+    }
+
+    /// 카드 안(머리가 아닌 곳)을 눌렀을 때: 입력칸은 그대로 쓰게 두고 고르기만 한다.
+    fn press_card_body(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.add_menu_open {
+            self.add_menu_open = false;
+        }
+        if event.modifiers.shift || event.modifiers.control {
+            if !self.selected.contains(&index) {
+                self.selected.push(index);
+            }
+        } else if self.selected != [index] {
+            self.selected = vec![index];
+        }
+        cx.notify();
+    }
+
+    /// 빈 곳을 눌렀을 때: 고르기를 풀고(Shift·Ctrl 이면 그대로) 사각형으로 고르기를 시작한다.
+    fn press_canvas(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let additive = event.modifiers.shift || event.modifiers.control;
+        if !additive {
+            self.selected.clear();
+        }
+        self.drag = Some(Drag {
+            kind: DragKind::Marquee { start: self.to_canvas(event.position), additive, base: self.selected.clone() },
+            start: event.position,
+            delta: Point::default(),
+            modifiers: event.modifiers,
+            moved: false,
+            click: ClickAction::Nothing,
+        });
         cx.notify();
     }
 
     fn on_drag_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(drag) = &mut self.drag {
             drag.delta = event.position - drag.start;
-            cx.notify();
+            drag.modifiers = event.modifiers;
+            if !drag.moved {
+                let (dx, dy) = (f32::from(drag.delta.x), f32::from(drag.delta.y));
+                let locked = matches!(&drag.kind, DragKind::Move { indices, .. } if indices.is_empty());
+                drag.moved = !locked && dx.hypot(dy) >= DRAG_THRESHOLD;
+            }
+            if drag.moved {
+                cx.notify();
+            }
         }
     }
 
-    fn on_drag_end(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(drag) = self.drag.take() {
-            let board = self.ws.current_board_mut();
-            board.place(drag.index, drag.raw());
-            // 마지막으로 만진 위젯을 맨 위로 (목록 뒤가 위).
-            if drag.index + 1 < board.widgets.len() {
-                let placement = board.widgets.remove(drag.index);
-                board.widgets.push(placement);
-                let card = self.cards.remove(drag.index);
-                self.cards.push(card);
+    fn on_drag_end(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut drag) = self.drag.take() else { return };
+        drag.modifiers = event.modifiers;
+        if !drag.moved {
+            match drag.click {
+                ClickAction::SelectOnly(i) => self.selected = vec![i],
+                ClickAction::Deselect(i) => self.selected.retain(|&s| s != i),
+                ClickAction::Nothing => {}
             }
             cx.notify();
+            return;
         }
+        let snap = self.ws.current_board().snap;
+        match &drag.kind {
+            DragKind::Move { anchor, indices, origins } => {
+                let anchor_origin = indices
+                    .iter()
+                    .position(|i| i == anchor)
+                    .map(|p| origins[p])
+                    .unwrap_or(origins[0]);
+                let (dx, dy) = drag.move_delta(anchor_origin, snap);
+                if drag.modifiers.control {
+                    // Ctrl 을 누른 채 놓으면 원본은 두고 복제본을 그 자리에 놓는다.
+                    let indices = indices.clone();
+                    self.duplicate(&indices, dx, dy, window, cx);
+                } else {
+                    self.ws.current_board_mut().move_many(indices, dx, dy);
+                }
+            }
+            DragKind::Resize { index, origin } => {
+                let rect = drag.resized(*origin, snap);
+                if let Some(w) = self.ws.current_board_mut().widgets.get_mut(*index) {
+                    w.rect = rect;
+                }
+            }
+            DragKind::Marquee { additive, base, .. } => {
+                if let Some(area) = drag.marquee() {
+                    let hit = self.ws.current_board().hit(&area);
+                    let mut picked = if *additive { base.clone() } else { Vec::new() };
+                    for i in hit {
+                        if !picked.contains(&i) {
+                            picked.push(i);
+                        }
+                    }
+                    self.selected = picked;
+                }
+            }
+        }
+        cx.notify();
     }
 
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 카드 안의 입력칸이 키를 받고 있으면 건드리지 않는다.
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let ctrl = m.control || m.platform;
+        if key == "escape" {
+            if self.drag.take().is_none() {
+                self.selected.clear();
+            }
+            cx.notify();
+            return;
+        }
+        if self.drag.is_some() {
+            return;
+        }
+        let step = if m.shift { 10 } else { 1 };
+        match (ctrl, key) {
+            (false, "left") => self.nudge(-step, 0, cx),
+            (false, "right") => self.nudge(step, 0, cx),
+            (false, "up") => self.nudge(0, -step, cx),
+            (false, "down") => self.nudge(0, step, cx),
+            (false, "delete" | "backspace") => self.remove_selected(cx),
+            (true, "a") => self.select_all(cx),
+            (true, "d") => {
+                let picked = self.selected.clone();
+                self.duplicate(&picked, DUPLICATE_OFFSET, DUPLICATE_OFFSET, window, cx);
+            }
+            (true, "l") => self.toggle_lock(cx),
+            (true, "]" | "}") => self.arrange(if m.shift { Arrange::ToFront } else { Arrange::Forward }, cx),
+            (true, "[" | "{") => self.arrange(if m.shift { Arrange::ToBack } else { Arrange::Backward }, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
 }
 
 fn rect_px(rect: Rect) -> (Pixels, Pixels, Pixels, Pixels) {
@@ -465,16 +826,43 @@ impl Render for WorkspaceView {
         // 카드
         let board = self.ws.current_board();
         let snap = board.snap;
-        let drag_index = self.drag.as_ref().map(|d| d.index);
         let (mut extent_w, mut extent_h) = board.extent();
+        // 끄는 중이면 카드마다 보일 자리를 정한다.
+        let moving: Option<(Vec<usize>, (i32, i32), bool)> = self.drag.as_ref().filter(|d| d.moved).and_then(|d| match &d.kind {
+            DragKind::Move { anchor, indices, origins } if !indices.is_empty() => {
+                let anchor_origin = indices.iter().position(|i| i == anchor).map(|p| origins[p]).unwrap_or(origins[0]);
+                Some((indices.clone(), d.move_delta(anchor_origin, snap), d.modifiers.control))
+            }
+            _ => None,
+        });
+        let resizing: Option<(usize, Rect)> = self.drag.as_ref().filter(|d| d.moved).and_then(|d| match &d.kind {
+            DragKind::Resize { index, origin } => Some((*index, d.resized(*origin, snap))),
+            _ => None,
+        });
         let mut cards: Vec<AnyElement> = Vec::new();
-        let mut dragged_card: Option<AnyElement> = None;
+        let mut lifted: Vec<AnyElement> = Vec::new();
         for (index, (placement, card)) in board.widgets.iter().zip(&self.cards).enumerate() {
-            let dragging = drag_index == Some(index);
-            let shown = match (&self.drag, dragging) {
-                (Some(drag), true) => drag.raw(),
-                _ => placement.rect,
-            };
+            if placement.hidden {
+                continue;
+            }
+            let selected = self.selected.contains(&index);
+            let locked = placement.locked;
+            let mut dragging = false;
+            let mut shown = placement.rect;
+            if let Some((indices, (dx, dy), copy)) = &moving
+                && indices.contains(&index)
+            {
+                dragging = true;
+                if !copy {
+                    shown = Rect { x: shown.x + dx, y: shown.y + dy, ..shown };
+                }
+            }
+            if let Some((i, rect)) = resizing
+                && i == index
+            {
+                dragging = true;
+                shown = rect;
+            }
             let (left, top, width, height) = rect_px(shown);
             let (kind_title, body): (SharedString, AnyElement) = match card {
                 Card::Widget { title, instance } => (title.clone(), instance.view.clone().into_any_element()),
@@ -512,16 +900,22 @@ impl Render for WorkspaceView {
                 .pr_2()
                 .text_xs()
                 .text_color(muted)
-                .cursor_move()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, e: &MouseDownEvent, _w, cx| this.start_drag(index, DragKind::Move, e.position, cx)),
+                .when(!locked, |d| d.cursor_move())
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, w, cx| this.press_card(index, e, w, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().size(px(6.0)).rounded_full().bg(if locked { muted } else { accent }))
+                        .child(title)
+                        .when(locked, |d| d.child(div().px_1p5().rounded_md().bg(pill_bg).child("잠김"))),
                 )
-                .child(div().flex().items_center().gap_2().child(div().size(px(6.0)).rounded_full().bg(accent)).child(title))
                 .child(
                     div()
                         .invisible()
                         .group_hover(group.clone(), |d| d.visible())
+                        .when(locked, |d| d.hidden())
                         .size(px(20.0))
                         .flex()
                         .items_center()
@@ -544,55 +938,46 @@ impl Render for WorkspaceView {
                 .bottom(px(4.0))
                 .size(px(12.0))
                 .cursor_nwse_resize()
-                .invisible()
-                .group_hover(group.clone(), |d| d.visible())
+                .when(!selected, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
                 .border_r_2()
                 .border_b_2()
                 .rounded_br(px(6.0))
-                .border_color(muted)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, e: &MouseDownEvent, _w, cx| this.start_drag(index, DragKind::Resize, e.position, cx)),
-                );
+                .border_color(if selected { accent } else { muted })
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, w, cx| this.press_grip(index, e, w, cx)));
             let element = div()
-                    .group(group)
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .w(width)
-                    .h(height)
-                    .flex()
-                    .flex_col()
-                    .bg(card_bg)
-                    .border_1()
-                    .border_color(if dragging { accent } else { border })
-                    .rounded(radius)
-                    .shadow_md()
-                    .when(dragging, |d| d.opacity(0.9).shadow_lg())
-                    .overflow_hidden()
-                    .child(header)
-                    .child(div().flex_1().px_3().pb_3().child(body))
-                    .child(grip)
-                    .into_any_element();
-            // 끄는 카드는 다른 카드 위에 그린다.
+                .group(group)
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .h(height)
+                .flex()
+                .flex_col()
+                .bg(card_bg)
+                .when(selected, |d| d.border_2().border_color(accent))
+                .when(!selected, |d| d.border_1().border_color(if dragging { accent } else { border }))
+                .rounded(radius)
+                .shadow_md()
+                .when(dragging, |d| d.opacity(0.9).shadow_lg())
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _w, cx| this.press_card_body(index, e, cx)))
+                .child(header)
+                .child(div().flex_1().px_3().pb_3().child(body))
+                .when(!locked, |d| d.child(grip))
+                .into_any_element();
+            // 끄는 카드는 다른 카드 위에 그린다 (놓으면 레이어 순서는 그대로).
             if dragging {
-                dragged_card = Some(element);
+                lifted.push(element);
             } else {
                 cards.push(element);
             }
         }
-        cards.extend(dragged_card);
+        cards.extend(lifted);
 
         // 끄는 중이면 놓일 자리와 좌표를 보여 준다.
-        let preview = self.drag.as_ref().map(|drag| {
-            let target = drag.raw().normalized(snap);
-            extent_w = extent_w.max(target.right());
-            extent_h = extent_h.max(target.bottom());
-            let (left, top, width, height) = rect_px(target);
-            let label = match drag.kind {
-                DragKind::Move => format!("x {}  y {}", target.x, target.y),
-                DragKind::Resize => format!("{} × {}", target.width, target.height),
-            };
+        let mut previews: Vec<AnyElement> = Vec::new();
+        let outline = |rect: Rect, label: Option<String>| {
+            let (left, top, width, height) = rect_px(rect);
             div()
                 .absolute()
                 .left(left)
@@ -603,7 +988,7 @@ impl Render for WorkspaceView {
                 .border_2()
                 .border_dashed()
                 .border_color(accent)
-                .child(
+                .children(label.map(|label| {
                     div()
                         .absolute()
                         .top(px(-26.0))
@@ -614,9 +999,244 @@ impl Render for WorkspaceView {
                         .bg(accent)
                         .text_xs()
                         .text_color(theme.primary_foreground)
-                        .child(label),
-                )
+                        .whitespace_nowrap()
+                        .child(label)
+                }))
+                .into_any_element()
+        };
+        if let (Some((indices, (dx, dy), copy)), Some(drag)) = (&moving, &self.drag) {
+            let anchor = match &drag.kind {
+                DragKind::Move { anchor, .. } => *anchor,
+                _ => indices[0],
+            };
+            for &i in indices {
+                let r = board.widgets[i].rect;
+                let target = Rect { x: (r.x + dx).max(0), y: (r.y + dy).max(0), ..r };
+                extent_w = extent_w.max(target.right());
+                extent_h = extent_h.max(target.bottom());
+                let label = (i == anchor).then(|| {
+                    let mut text = format!("x {}  y {}", target.x, target.y);
+                    if indices.len() > 1 {
+                        text.push_str(&format!("  ·  {}개", indices.len()));
+                    }
+                    if *copy {
+                        text.push_str("  ·  복제");
+                    }
+                    if drag.modifiers.shift {
+                        text.push_str("  ·  한 방향");
+                    }
+                    if drag.modifiers.alt {
+                        text.push_str("  ·  맞춤 끔");
+                    }
+                    text
+                });
+                previews.push(outline(target, label));
+            }
+        }
+        if let (Some((_, rect)), Some(drag)) = (resizing, &self.drag) {
+            extent_w = extent_w.max(rect.right());
+            extent_h = extent_h.max(rect.bottom());
+            let mut text = format!("{} × {}", rect.width, rect.height);
+            if drag.modifiers.shift {
+                text.push_str("  ·  비율 유지");
+            }
+            if drag.modifiers.control {
+                text.push_str("  ·  가운데 기준");
+            }
+            if drag.modifiers.alt {
+                text.push_str("  ·  맞춤 끔");
+            }
+            previews.push(outline(rect, Some(text)));
+        }
+        if let Some(area) = self.drag.as_ref().filter(|d| d.moved).and_then(Drag::marquee) {
+            let (left, top, width, height) = rect_px(area);
+            previews.push(
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(width)
+                    .h(height)
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(accent)
+                    .bg(accent.opacity(0.12))
+                    .into_any_element(),
+            );
+        }
+
+        // 고른 카드가 있으면 정렬 도구를 보여 준다.
+        let tool = |label: &'static str, hint: &'static str| {
+            div()
+                .id(label)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(foreground)
+                .hover(|d| d.bg(theme.secondary_hover))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx))
+                .child(label)
+        };
+        let any_unlocked = self.selected.iter().any(|&i| board.widgets.get(i).is_some_and(|w| !w.locked));
+        let mut tools: Vec<AnyElement> = Vec::new();
+        if !self.selected.is_empty() {
+            tools.push(div().px_2().text_xs().text_color(accent).child(format!("{}개 고름", self.selected.len())).into_any_element());
+            let arrange_tool = |label: &'static str, hint: &'static str, how: Arrange| {
+                tool(label, hint)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.arrange(how, cx);
+                    }))
+                    .into_any_element()
+            };
+            tools.push(arrange_tool("맨 앞으로", "Ctrl+Shift+]", Arrange::ToFront));
+            tools.push(arrange_tool("앞으로", "Ctrl+]", Arrange::Forward));
+            tools.push(arrange_tool("뒤로", "Ctrl+[", Arrange::Backward));
+            tools.push(arrange_tool("맨 뒤로", "Ctrl+Shift+[", Arrange::ToBack));
+            tools.push(
+                tool(if any_unlocked { "잠그기" } else { "잠금 풀기" }, "Ctrl+L")
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.toggle_lock(cx);
+                    }))
+                    .into_any_element(),
+            );
+            tools.push(
+                tool("숨기기", "레이어 창에서 다시 보이게 해요")
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.hide_selected(cx);
+                    }))
+                    .into_any_element(),
+            );
+            tools.push(
+                tool("복제", "Ctrl+D, 또는 Ctrl 을 누른 채 끌어 놓기")
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        let picked = this.selected.clone();
+                        this.duplicate(&picked, DUPLICATE_OFFSET, DUPLICATE_OFFSET, w, cx);
+                    }))
+                    .into_any_element(),
+            );
+            tools.push(
+                tool("삭제", "Delete")
+                    .text_color(danger)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.remove_selected(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let layers_open = self.layers_open;
+        tools.push(
+            div()
+                .ml_2()
+                .px_3()
+                .py_0p5()
+                .rounded_full()
+                .border_1()
+                .border_color(if layers_open { accent } else { border })
+                .when(layers_open, |d| d.text_color(accent))
+                .cursor_pointer()
+                .text_xs()
+                .hover(|d| d.bg(theme.secondary_hover))
+                .child("레이어")
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                    cx.stop_propagation();
+                    this.layers_open = !this.layers_open;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+
+        // 레이어 창: 위에 있는 카드가 먼저 나온다.
+        let layer_panel = self.layers_open.then(|| {
+            let rows: Vec<AnyElement> = board
+                .widgets
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(index, placement)| {
+                    let name: SharedString = placement.title.clone().map(Into::into).unwrap_or_else(|| {
+                        match self.cards.get(index) {
+                            Some(Card::Widget { title, .. }) => title.clone(),
+                            Some(Card::Missing { key }) | Some(Card::Failed { key }) => key.clone(),
+                            None => placement.widget.clone().into(),
+                        }
+                    });
+                    let selected = self.selected.contains(&index);
+                    let (hidden, locked) = (placement.hidden, placement.locked);
+                    let switch = |id: String, label: &'static str, on: bool| {
+                        div()
+                            .id(SharedString::from(id))
+                            .px_1p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_xs()
+                            .when(on, |d| d.bg(pill_bg).text_color(foreground))
+                            .when(!on, |d| d.text_color(muted))
+                            .hover(|d| d.bg(theme.secondary_hover))
+                            .child(label)
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_sm()
+                        .when(selected, |d| d.bg(theme.secondary_hover).text_color(accent))
+                        .when(hidden, |d| d.text_color(muted))
+                        .hover(|d| d.bg(theme.secondary_hover))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                            this.select_from_list(index, e.modifiers, w, cx)
+                        }))
+                        .child(div().flex_1().truncate().child(name))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_0p5()
+                                .child(switch(format!("hide-{index}"), if hidden { "숨김" } else { "보임" }, hidden).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                                        cx.stop_propagation();
+                                        this.set_hidden(index, !hidden, cx);
+                                    }),
+                                ))
+                                .child(switch(format!("lock-{index}"), if locked { "잠김" } else { "풀림" }, locked).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                                        cx.stop_propagation();
+                                        this.set_locked(index, !locked, cx);
+                                    }),
+                                )),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .w(px(250.0))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .p_2()
+                .bg(chrome_bg)
+                .border_l_1()
+                .border_color(border)
+                .child(div().px_2().pb_1().text_xs().text_color(muted).child("레이어 (위에 있는 것부터)"))
+                .when(rows.is_empty(), |d| d.child(div().px_2().text_sm().text_color(muted).child("위젯이 없어요")))
+                .children(rows)
         });
+
+        let bounds_cell = self.canvas_bounds.clone();
+        let bounds_probe = canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {}).absolute().size_full();
 
         let viewport = window.viewport_size();
         let canvas_w = px((extent_w + 40) as f32).max(viewport.width - px(48.0));
@@ -637,6 +1257,8 @@ impl Render for WorkspaceView {
                     }
                 }),
             )
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_drag_end))
             .child(
@@ -716,22 +1338,44 @@ impl Render for WorkspaceView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_end()
+                    .justify_between()
                     .gap_1()
                     .px_5()
                     .bg(chrome_bg)
                     .border_b_1()
                     .border_color(border)
                     .text_sm()
-                    .children(board_tabs),
+                    .child(div().flex().items_end().gap_1().children(board_tabs))
+                    .child(div().flex().items_center().gap_0p5().pb_1().children(tools)),
             )
             .child(
                 div()
-                    .id("board-scroll")
                     .flex_1()
-                    .overflow_scroll()
-                    .p_6()
-                    .child(div().relative().w(canvas_w).h(canvas_h).children(cards).children(preview)),
+                    .flex()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("board-scroll")
+                            .flex_1()
+                            .overflow_scroll()
+                            .p_6()
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(canvas_w)
+                                    .h(canvas_h)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, e: &MouseDownEvent, w, cx| this.press_canvas(e, w, cx)),
+                                    )
+                                    .child(bounds_probe)
+                                    .children(cards)
+                                    .children(previews),
+                            ),
+                    )
+                    .children(layer_panel),
             )
             .child(
                 div()

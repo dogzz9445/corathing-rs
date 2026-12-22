@@ -272,6 +272,8 @@ pub fn import(text: &str) -> Result<(Vec<Project>, ImportReport), String> {
                     rect: rect.normalized(1),
                     title: non_empty(str_of(&core, "Title")),
                     state,
+                    locked: false,
+                    hidden: false,
                 });
                 report.widgets += 1;
             }

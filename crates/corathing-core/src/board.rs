@@ -1,7 +1,7 @@
 //! 보드(워크플로우 하나) 상태: 위젯을 픽셀 단위로 놓는다.
 //!
 //! - 위치와 크기는 1픽셀 단위다. `snap` 이 1보다 크면 놓을 때 그 간격에 맞춘다.
-//! - 위젯끼리 겹쳐도 된다. 목록 순서가 그리는 순서(뒤가 위)다. 레이어는 나중에.
+//! - 위젯끼리 겹쳐도 된다. 목록 순서가 레이어 순서다 (뒤가 위). 위젯마다 잠금·숨기기가 있다.
 //! - 나중에 C# 판의 상태 파일(cora-organizer-settings.json)을 읽는 변환기를 여기에 둔다.
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,29 @@ pub struct WidgetPlacement {
     /// 위젯마다 다른 옵션. 위젯이 직접 해석한다.
     #[serde(default)]
     pub state: Value,
+    /// 잠그면 옮기거나 크기를 바꿀 수 없다 (안의 내용은 그대로 쓴다).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    /// 숨기면 보드에 그리지 않는다. 레이어 목록에는 남는다.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// 레이어 순서를 바꾸는 방법 (파워포인트의 정렬 메뉴와 같다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrange {
+    /// 맨 앞으로 가져오기
+    ToFront,
+    /// 앞으로 가져오기 (한 칸)
+    Forward,
+    /// 뒤로 보내기 (한 칸)
+    Backward,
+    /// 맨 뒤로 보내기
+    ToBack,
 }
 
 /// 픽셀 단위 사각형.
@@ -80,6 +103,21 @@ impl Rect {
     }
 }
 
+impl WidgetPlacement {
+    pub fn new(widget: &str, rect: Rect, state: Value) -> Self {
+        WidgetPlacement { widget: widget.into(), rect, title: None, state, locked: false, hidden: false }
+    }
+}
+
+impl Rect {
+    /// 두 점으로 만드는 사각형 (끌어서 고르는 영역).
+    pub fn from_points(a: (i32, i32), b: (i32, i32)) -> Rect {
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        Rect::new(x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32)
+    }
+}
+
 impl Board {
     pub fn empty(name: impl Into<String>) -> Self {
         Board { name: name.into(), snap: 1, widgets: Vec::new() }
@@ -114,8 +152,112 @@ impl Board {
     }
 
     pub fn add_widget(&mut self, widget: &str, rect: Rect, state: Value) -> usize {
-        self.widgets.push(WidgetPlacement { widget: widget.into(), rect: rect.normalized(self.snap), title: None, state });
+        self.widgets.push(WidgetPlacement::new(widget, rect.normalized(self.snap), state));
         self.widgets.len() - 1
+    }
+
+    /// 여러 위젯을 같이 옮긴다. 잠긴 위젯은 그대로 둔다.
+    /// 묶음 전체가 보드 밖(음수)으로 나가지 않게 맞춘다. 옮긴 위젯 수를 돌려준다.
+    pub fn move_many(&mut self, indices: &[usize], dx: i32, dy: i32) -> usize {
+        let movable: Vec<usize> =
+            indices.iter().copied().filter(|&i| self.widgets.get(i).is_some_and(|w| !w.locked)).collect();
+        if movable.is_empty() {
+            return 0;
+        }
+        let min_x = movable.iter().map(|&i| self.widgets[i].rect.x).min().unwrap_or(0);
+        let min_y = movable.iter().map(|&i| self.widgets[i].rect.y).min().unwrap_or(0);
+        let dx = dx.max(-min_x);
+        let dy = dy.max(-min_y);
+        for &i in &movable {
+            let r = &mut self.widgets[i].rect;
+            r.x += dx;
+            r.y += dy;
+        }
+        movable.len()
+    }
+
+    /// 레이어 순서를 바꾼다. 고른 위젯끼리의 순서는 그대로 둔다.
+    /// 돌려주는 값 `order[새 자리] = 옛 자리` 로 다른 목록(화면 카드 등)도 같이 맞출 수 있다.
+    pub fn arrange(&mut self, indices: &[usize], how: Arrange) -> Vec<usize> {
+        let n = self.widgets.len();
+        let picked = |i: usize| indices.contains(&i);
+        let mut order: Vec<usize> = (0..n).collect();
+        match how {
+            Arrange::ToFront => {
+                order.sort_by_key(|&i| picked(i));
+            }
+            Arrange::ToBack => {
+                order.sort_by_key(|&i| !picked(i));
+            }
+            Arrange::Forward => {
+                // 위(뒤쪽)부터 보면서, 고른 위젯을 바로 위의 고르지 않은 위젯과 바꾼다.
+                for pos in (0..n.saturating_sub(1)).rev() {
+                    if picked(order[pos]) && !picked(order[pos + 1]) {
+                        order.swap(pos, pos + 1);
+                    }
+                }
+            }
+            Arrange::Backward => {
+                for pos in 1..n {
+                    if picked(order[pos]) && !picked(order[pos - 1]) {
+                        order.swap(pos, pos - 1);
+                    }
+                }
+            }
+        }
+        self.reorder(&order);
+        order
+    }
+
+    /// `order[새 자리] = 옛 자리` 대로 위젯 순서를 바꾼다.
+    pub fn reorder(&mut self, order: &[usize]) {
+        if order.len() != self.widgets.len() {
+            return;
+        }
+        let mut old: Vec<Option<WidgetPlacement>> = self.widgets.drain(..).map(Some).collect();
+        self.widgets = order.iter().filter_map(|&i| old.get_mut(i).and_then(Option::take)).collect();
+    }
+
+    /// 위젯을 복제해 맨 위에 붙인다. 위치는 `dx`, `dy` 만큼 비킨다. 새 위젯의 자리를 돌려준다.
+    /// 복제본은 잠금·숨기기를 물려받지 않는다.
+    pub fn duplicate(&mut self, indices: &[usize], dx: i32, dy: i32) -> Vec<usize> {
+        let copies: Vec<WidgetPlacement> = indices
+            .iter()
+            .filter_map(|&i| self.widgets.get(i))
+            .map(|w| {
+                let mut copy = w.clone();
+                copy.rect.x = (copy.rect.x + dx).max(0);
+                copy.rect.y = (copy.rect.y + dy).max(0);
+                copy.locked = false;
+                copy.hidden = false;
+                copy
+            })
+            .collect();
+        let start = self.widgets.len();
+        self.widgets.extend(copies);
+        (start..self.widgets.len()).collect()
+    }
+
+    /// 여러 위젯을 지운다. 지운 수를 돌려준다.
+    pub fn remove_many(&mut self, indices: &[usize]) -> usize {
+        let before = self.widgets.len();
+        let mut i = 0;
+        self.widgets.retain(|_| {
+            let keep = !indices.contains(&i);
+            i += 1;
+            keep
+        });
+        before - self.widgets.len()
+    }
+
+    /// `area` 와 겹치는, 보이는 위젯들 (끌어서 여러 개 고르기용).
+    pub fn hit(&self, area: &Rect) -> Vec<usize> {
+        self.widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.hidden && w.rect.overlaps(area))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// 위젯이 차지하는 전체 크기 (스크롤 영역용).
@@ -135,7 +277,7 @@ impl Board {
 
     /// 처음 실행할 때 들어 있는 두 번째 보드: 도구 위젯 모음.
     pub fn tools() -> Self {
-        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement { widget: widget.into(), rect, title: None, state };
+        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement::new(widget, rect, state);
         Board {
             name: "도구".into(),
             snap: 1,
@@ -157,7 +299,7 @@ impl Board {
 
     /// 처음 실행할 때 보이는 예제 보드.
     pub fn sample() -> Self {
-        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement { widget: widget.into(), rect, title: None, state };
+        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement::new(widget, rect, state);
         Board {
             name: "일상".into(),
             snap: 1,
@@ -216,6 +358,84 @@ mod tests {
         let a = Rect::new(0, 0, 100, 100);
         assert!(a.overlaps(&Rect::new(99, 99, 10, 10)));
         assert!(!a.overlaps(&Rect::new(100, 0, 10, 10)));
+    }
+
+    fn keys(board: &Board) -> Vec<&str> {
+        board.widgets.iter().map(|w| w.widget.as_str()).collect()
+    }
+
+    fn abc() -> Board {
+        let mut b = Board::empty("t");
+        for k in ["a", "b", "c", "d"] {
+            b.add_widget(k, Rect::new(100, 100, 100, 100), Value::Null);
+        }
+        b
+    }
+
+    #[test]
+    fn arrange_to_front_and_back_keeps_relative_order() {
+        let mut b = abc();
+        let order = b.arrange(&[0, 2], Arrange::ToFront);
+        assert_eq!(keys(&b), ["b", "d", "a", "c"]);
+        assert_eq!(order, [1, 3, 0, 2]);
+        b.arrange(&[2, 3], Arrange::ToBack);
+        assert_eq!(keys(&b), ["a", "c", "b", "d"]);
+    }
+
+    #[test]
+    fn arrange_one_step() {
+        let mut b = abc();
+        b.arrange(&[1], Arrange::Forward);
+        assert_eq!(keys(&b), ["a", "c", "b", "d"]);
+        b.arrange(&[3], Arrange::Forward);
+        assert_eq!(keys(&b), ["a", "c", "b", "d"], "맨 위는 그대로");
+        b.arrange(&[2, 3], Arrange::Backward);
+        assert_eq!(keys(&b), ["a", "b", "d", "c"]);
+        b.arrange(&[0], Arrange::Backward);
+        assert_eq!(keys(&b), ["a", "b", "d", "c"], "맨 아래는 그대로");
+    }
+
+    #[test]
+    fn move_many_skips_locked_and_stays_on_board() {
+        let mut b = abc();
+        b.widgets[1].locked = true;
+        b.widgets[2].rect.x = 30;
+        assert_eq!(b.move_many(&[0, 1, 2], -50, 5), 2);
+        assert_eq!(b.widgets[0].rect, Rect::new(70, 105, 100, 100));
+        assert_eq!(b.widgets[1].rect, Rect::new(100, 100, 100, 100));
+        assert_eq!(b.widgets[2].rect, Rect::new(0, 105, 100, 100), "묶음이 0 에서 멈춤");
+    }
+
+    #[test]
+    fn duplicate_and_remove_many() {
+        let mut b = abc();
+        b.widgets[0].locked = true;
+        let new = b.duplicate(&[0, 2], 16, 16);
+        assert_eq!(new, [4, 5]);
+        assert_eq!(keys(&b), ["a", "b", "c", "d", "a", "c"]);
+        assert!(!b.widgets[4].locked);
+        assert_eq!(b.widgets[4].rect.x, 116);
+        assert_eq!(b.remove_many(&[1, 4]), 2);
+        assert_eq!(keys(&b), ["a", "c", "d", "c"]);
+    }
+
+    #[test]
+    fn hit_ignores_hidden() {
+        let mut b = Board::sample();
+        b.widgets[0].hidden = true;
+        let found = b.hit(&Rect::from_points((10, 10), (400, 20)));
+        assert_eq!(found, [1]);
+    }
+
+    #[test]
+    fn lock_and_hide_are_saved_only_when_set() {
+        let mut b = abc();
+        let plain = serde_json::to_string(&b).unwrap();
+        assert!(!plain.contains("locked") && !plain.contains("hidden"));
+        b.widgets[0].locked = true;
+        b.widgets[1].hidden = true;
+        let text = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
     }
 
     #[test]
