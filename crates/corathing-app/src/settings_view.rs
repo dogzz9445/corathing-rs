@@ -3,7 +3,6 @@
 
 use corathing_sdk::corathing_core::quick::{QuickAction, QuickKind};
 use corathing_sdk::corathing_core::settings::{BarPosition, Placement};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -15,6 +14,7 @@ use gpui_kit::{
 
 use crate::app_settings;
 use crate::quick_bar::QuickActions;
+use crate::ui::{Palette, panel, pill, quick_kind_label};
 
 /// 쉽게 고를 수 있게 버튼 수를 묶어 둔다 (한 줄 10개 × 2줄).
 const MAX_ACTIONS: usize = 20;
@@ -55,16 +55,6 @@ pub struct SettingsView {
     height: Entity<InputState>,
     rows: Vec<Row>,
     message: Option<SharedString>,
-}
-
-fn kind_label(kind: QuickKind) -> &'static str {
-    match kind {
-        QuickKind::Link => "링크",
-        QuickKind::File => "파일",
-        QuickKind::Folder => "폴더",
-        QuickKind::App => "앱",
-        QuickKind::Copy => "복사",
-    }
 }
 
 fn next_kind(kind: QuickKind) -> QuickKind {
@@ -204,12 +194,6 @@ impl SettingsView {
     }
 }
 
-/// 둥근 알약 모양 고르기 버튼.
-fn pill(label: &'static str, on: bool, accent: Hsla, fg_on: Hsla, border: Hsla) -> gpui_kit::Div {
-    let d = div().px_3().py_1().rounded_full().text_xs().cursor_pointer().child(label);
-    if on { d.bg(accent).text_color(fg_on) } else { d.border_1().border_color(border) }
-}
-
 fn small_button(label: &'static str, border: Hsla) -> gpui_kit::Div {
     div()
         .w(px(26.0))
@@ -228,45 +212,30 @@ fn small_button(label: &'static str, border: Hsla) -> gpui_kit::Div {
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = app_settings::get(cx);
-        let theme = cx.theme();
-        let accent = theme.primary;
-        let on_accent = theme.primary_foreground;
-        let muted = theme.muted_foreground;
-        let border = theme.border;
-        let card = theme.popover;
-        let background = theme.background;
-        let foreground = theme.foreground;
+        let p = Palette::of(cx);
+        let (accent, on_accent, muted, border) = (p.accent, p.on_accent, p.muted, p.border);
 
         let section = |title: &'static str, hint: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .p_4()
-                .rounded(px(14.0))
-                .bg(card)
-                .border_1()
-                .border_color(border)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_xs().text_color(muted).child(hint)),
-                )
+            panel(&p).gap_3().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_xs().text_color(muted).child(hint)),
+            )
         };
         let field = |label: &'static str| div().w(px(84.0)).text_xs().text_color(muted).child(label);
 
-        let placements = Placement::ALL.map(|p| {
-            pill(p.label(), settings.window.placement == p, accent, on_accent, border)
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.set_placement(p, cx)))
+        let placements = Placement::ALL.map(|place| {
+            pill(place.label(), settings.window.placement == place, border, &p)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.set_placement(place, cx)))
         });
-        let bar_positions = BarPosition::ALL.map(|p| {
-            pill(p.label(), settings.quick_bar_position == p, accent, on_accent, border).on_mouse_down(
+        let bar_positions = BarPosition::ALL.map(|place| {
+            pill(place.label(), settings.quick_bar_position == place, border, &p).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
-                    app_settings::update(cx, |s| s.quick_bar_position = p);
+                    app_settings::update(cx, |s| s.quick_bar_position = place);
                     cx.notify();
                 }),
             )
@@ -295,7 +264,7 @@ impl Render for SettingsView {
                             .text_xs()
                             .text_color(accent)
                             .cursor_pointer()
-                            .child(kind_label(row.action.kind))
+                            .child(quick_kind_label(row.action.kind))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.cycle_kind(i, w, cx))),
                     )
                     .child(div().w(px(120.0)).child(Input::new(&row.label).small()))
@@ -372,11 +341,11 @@ impl Render for SettingsView {
                         div()
                             .flex()
                             .gap_2()
-                            .child(pill("＋ 버튼 추가", false, accent, on_accent, border).on_mouse_down(
+                            .child(pill("＋ 버튼 추가", false, border, &p).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, w, cx| this.add_row(w, cx)),
                             ))
-                            .child(pill("바 열어 보기", true, accent, on_accent, border).on_mouse_down(
+                            .child(pill("바 열어 보기", true, border, &p).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
                             )),
@@ -387,8 +356,8 @@ impl Render for SettingsView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(background)
-            .text_color(foreground)
+            .bg(p.background)
+            .text_color(p.foreground)
             .child(crate::chrome::sub_window_bar("설정", self.message.clone(), cx))
             .child(content)
     }

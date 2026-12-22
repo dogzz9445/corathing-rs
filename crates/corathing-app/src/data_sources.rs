@@ -93,12 +93,17 @@ pub fn rename(id: &str, name: &str, cx: &mut App) {
     if let Some(r) = cx.default_global::<Sources>().0.iter_mut().find(|r| r.id == id) {
         r.name = name.to_string();
     }
-
 }
 
 /// 지금 설정 (데이터소스가 내는 것 우선).
 pub fn config(id: &str, cx: &App) -> Json {
     collect(cx).into_iter().find(|d| d.id == id).map(|d| d.config).unwrap_or(Json::Null)
+}
+
+/// 설정 창에 보일 칸들. 종류를 모르면(플러그인이 없으면) 비어 있다.
+pub fn config_fields(id: &str, cx: &App) -> Vec<live::ConfigField> {
+    let kind = live::list(cx).into_iter().find(|(i, _, _)| i == id).map(|(_, _, kind)| kind);
+    kind.and_then(|kind| registry(cx)?.find_source(&kind).map(|f| f.config_fields())).unwrap_or_default()
 }
 
 /// 설정 한 칸을 바꾸고 데이터소스에 알린다.
