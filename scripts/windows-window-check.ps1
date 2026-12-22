@@ -144,6 +144,9 @@ try {
   Check "최소화한 창도 다시 열린다" (Wait-For { -not [W]::IsIconic($main) } 5)
   Start-Sleep 1
 
+  # 좁은 창에서는 윗줄 버튼이 다음 줄로 넘어가므로 다시 넓힌다.
+  [W]::SetWindowPos($main, [IntPtr]::Zero, 20, 40, 960, 600, 0x14) | Out-Null
+  Start-Sleep 1
   $c = Client $main
   Click ($c.Right - 155) ($c.Top + 35)
   $ok = Wait-For { $script:settings = [W]::FindWindowW([NullString]::Value, "Corathing 설정"); $settings -ne [IntPtr]::Zero } 10
