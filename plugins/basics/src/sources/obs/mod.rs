@@ -101,6 +101,7 @@ impl DataSourceFactory for ObsFactory {
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source = ObsSource {
             config: parse_or_default(config),
+            inputs: Rc::default(),
             commands: Rc::new(RefCell::new(None)),
             wanted: Rc::new(Cell::new(true)),
             next_id: Rc::new(Cell::new(1)),
@@ -120,6 +121,8 @@ type Commands = Rc<RefCell<Option<mpsc::Sender<Cmd>>>>;
 
 struct ObsSource {
     config: ObsConfig,
+    /// 연결 작업이 보는 지금의 오디오 입력. 연결 중에 더하거나 고친 것도 바로 알아본다 ([`ObsSource::apply`] 가 맞춘다).
+    inputs: Rc<RefCell<Vec<AudioInput>>>,
     commands: Commands,
     wanted: Rc<Cell<bool>>,
     next_id: Rc<Cell<u64>>,
@@ -212,6 +215,7 @@ fn on_event(event: &Json, inputs: &[AudioInput]) -> Vec<(String, Value)> {
 
 impl ObsSource {
     fn apply(&mut self, hub: &Entity<Hub>, cx: &mut App) {
+        self.inputs.replace(self.config.audio_inputs.clone());
         let mut points = vec![
             PointInfo::new(CONNECTED, "연결됨", ValueKind::Boolean).writable(),
             PointInfo::new(STATUS, "상태", ValueKind::Text),
@@ -266,8 +270,8 @@ impl ObsSource {
     fn connect(&mut self, hub: &Entity<Hub>, cx: &mut App) {
         *self.commands.borrow_mut() = None;
         self.wanted.set(true);
-        let (config, commands, wanted, next_id, hub_entity) =
-            (self.config.clone(), self.commands.clone(), self.wanted.clone(), self.next_id.clone(), hub.clone());
+        let (config, inputs, commands, wanted, next_id, hub_entity) =
+            (self.config.clone(), self.inputs.clone(), self.commands.clone(), self.wanted.clone(), self.next_id.clone(), hub.clone());
         self.task = Some(cx.spawn(async move |cx| {
             loop {
                 let target = format!("{}:{}", config.host, config.port);
@@ -281,10 +285,10 @@ impl ObsSource {
                     match events.recv().await {
                         Ok(Event::Connected) => {
                             cx.update(|cx| publish_connection(&hub_entity, true, &format!("OBS ({target}) 에 연결됨"), cx));
-                            refresh_all(&commands, &next_id, &config.audio_inputs);
+                            refresh_all(&commands, &next_id, &inputs.borrow());
                         }
                         Ok(Event::Event(e)) => {
-                            let updates = on_event(&e, &config.audio_inputs);
+                            let updates = on_event(&e, &inputs.borrow());
                             if e.get("eventType").and_then(Json::as_str) == Some("ExitStarted") {
                                 *commands.borrow_mut() = None;
                             }
@@ -294,7 +298,7 @@ impl ObsSource {
                         }
                         Ok(Event::Response { kind, tag, result }) => {
                             let updates = match result {
-                                Ok(data) => on_response(&kind, &tag, &data, &config.audio_inputs),
+                                Ok(data) => on_response(&kind, &tag, &data, &inputs.borrow()),
                                 Err(e) => vec![(STATUS.to_string(), Value::Text(e))],
                             };
                             if !updates.is_empty() {
@@ -476,8 +480,7 @@ impl DataSource for ObsSource {
             return match result {
                 Ok(()) => {
                     self.apply(hub, cx);
-                    let inputs = self.config.audio_inputs.clone();
-                    refresh_all(&self.commands, &self.next_id, &inputs);
+                    refresh_all(&self.commands, &self.next_id, &self.config.audio_inputs);
                     ActionResult::ok()
                 }
                 Err(e) => ActionResult::fail(e),
