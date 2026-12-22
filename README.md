@@ -14,7 +14,10 @@
   - QR 만들기: 글을 넣으면 바로 QR 을 그린다.
 - **빠른 실행 바**: Ctrl+Alt+Space, 트레이 메뉴, 위쪽 "빠른 실행 바" 버튼으로 연다. 화면 위쪽 가운데에 버튼 10개가 뜨고,
   숫자키 1~0 이나 클릭으로 실행, Esc 나 다른 곳을 누르면 닫힌다. 버튼은 폴더·파일·링크·앱 열기, 글 복사.
-  목록은 `workspace.json` 의 `quick_bar` 에 있다 (편집 화면은 설정창에서 할 차례).
+  버튼과 띄울 자리(위·가운데·아래)는 설정창에서 고친다.
+- **설정창** (위쪽 "설정" 버튼, 트레이 메뉴): 켤 때 창 자리(지난 자리, 가운데, 위쪽 가운데, 왼쪽·오른쪽 절반, 화면 채우기),
+  크기, 항상 위, "지금 적용". 빠른 실행 바 버튼 이름·종류·대상 고치기, 순서 바꾸기, 추가·삭제 (20개까지).
+  창을 지금 옮기기와 항상 위는 윈도우에서만 된다 (GPUI 에 창 옮기기 API 가 없어 SetWindowPos 를 쓴다). 다른 OS 는 켤 때 적용.
 - 2초마다 바뀐 내용을 `workspace.json` 에 저장한다 (윈도우: `%APPDATA%\corathing-rs`, `CORATHING_HOME` 으로 바꿀 수 있음).
 - Neon 테마: 어두운 바탕, 청록 강조색, 둥근 카드.
 - **C# 판 보드 가져오기** (아래 절).
@@ -47,7 +50,7 @@ C# 판 상태 파일 `cora-organizer-settings.json` 을 읽어 프로젝트로 *
 | dylib 플러그인 불러오기 | `crates/corathing-app/src/plugins.rs` | 리눅스 확인, 윈도우는 CI |
 | 버전이 다른 플러그인 거절 | `corathing-core::abi` | 리눅스에서 SDK 버전만 바꾼 복사본이 거절됨 |
 | 한글 입력 (메모 위젯) | `plugins/basics/src/memo.rs` | **윈도우에서 직접 확인 필요** |
-| 트레이 아이콘, Ctrl+Alt+C·Ctrl+Alt+Space 핫키, 화면 색 고르기 | `crates/corathing-app/src/desktop.rs` | **윈도우에서 직접 확인 필요** |
+| 트레이 아이콘, Ctrl+Alt+C·Ctrl+Alt+Space 핫키, 화면 색 고르기, 창 옮기기·항상 위 | `crates/corathing-app/src/desktop.rs` | **윈도우에서 직접 확인 필요** |
 | Mica 배경 | — | 아직 없음 |
 | 웹 페이지 위젯 | — | 당분간 넣지 않음 |
 
@@ -55,12 +58,11 @@ C# 판 상태 파일 `cora-organizer-settings.json` 을 읽어 프로젝트로 *
 
 - PPT 처럼 Alt(맞춤 끄기)·Shift(비율 유지·한 방향)·Ctrl(복사) 끌기, 여러 개 선택
 - 레이어: 위로·아래로 보내기, 잠그기, 숨기기
-- 설정창: 창 위치(가운데, 위쪽 붙이기, 항상 위), 빠른 실행 바 버튼 편집
 - 데이터소스(할 일·변수·소켓 …)
 
 ## 화면 찍기
 
-`scripts/screenshot.sh [폴더]` 가 가상 화면에서 앱을 띄우고 처음 화면, 카드 끌기, 크기 바꾸기, 도구 보드, 위젯 메뉴, 빠른 실행 바를 찍는다.
+`scripts/screenshot.sh [폴더]` 가 가상 화면에서 앱을 띄우고 처음 화면, 카드 끌기, 크기 바꾸기, 도구 보드, 위젯 메뉴, 빠른 실행 바, 설정창을 찍는다.
 `scripts/screenshot.sh [폴더] [C# 상태 파일]` 은 그 파일을 가져온 화면을 찍는다.
 CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots` 아티팩트로 올린다.
 

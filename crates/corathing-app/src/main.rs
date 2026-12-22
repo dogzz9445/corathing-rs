@@ -7,11 +7,14 @@
 //! `corathing --import-csharp <파일>` 은 C# 판 상태 파일을 가져와 프로젝트로 붙인다.
 //!   `--no-window` 를 같이 주면 가져와서 저장만 하고 끝낸다.
 //! `corathing --show-quickbar` 는 켜자마자 빠른 실행 바를 연다 (화면 캡처용).
+//! `corathing --show-settings` 는 켜자마자 설정창을 연다 (화면 캡처용).
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
 
+mod app_settings;
 mod desktop;
 mod plugins;
 mod quick_bar;
+mod settings_view;
 mod theme;
 mod workspace_view;
 
@@ -97,6 +100,7 @@ fn main() {
     }
     let smoke = args.iter().any(|a| a == "--smoke");
     let show_quickbar = args.iter().any(|a| a == "--show-quickbar");
+    let show_settings = args.iter().any(|a| a == "--show-settings");
 
     let registry = Rc::new(loaded.registry);
     let (mut workspace, store, mut notice) = load_workspace();
@@ -134,8 +138,9 @@ fn main() {
         gpui_kit::init(cx);
         theme::apply_neon(cx);
         cx.set_global(quick_bar::QuickActions(workspace.quick_bar.clone()));
+        cx.set_global(app_settings::AppSettings(workspace.settings.clone()));
 
-        let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
+        let bounds = app_settings::startup_bounds(&workspace.settings, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
@@ -151,10 +156,15 @@ fn main() {
                 return;
             };
             let _ = cx.update(|cx| {
+                cx.set_global(settings_view::MainWindow(window));
+                let _ = window.update(cx, |_, w, cx| app_settings::apply_topmost(w, cx));
                 if let Err(reason) = desktop::install(window, cx) {
                     eprintln!("트레이·핫키: {reason}");
                 }
             });
+            if show_settings {
+                let _ = cx.update(settings_view::open);
+            }
             if show_quickbar {
                 let _ = cx.update(quick_bar::open_bar);
             }

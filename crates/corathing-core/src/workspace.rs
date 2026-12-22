@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
 use crate::quick::QuickAction;
+use crate::settings::Settings;
 
 /// 파일 형식 버전. 모양이 바뀌면 올리고 변환 코드를 넣는다.
 pub const WORKSPACE_FORMAT: u32 = 1;
@@ -21,6 +22,9 @@ pub struct Workspace {
     /// 빠른 실행 바 버튼. 비어 있으면 앱이 기본 버튼을 넣는다.
     #[serde(default)]
     pub quick_bar: Vec<QuickAction>,
+    /// 창 자리 같은 앱 설정.
+    #[serde(default)]
+    pub settings: Settings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,6 +72,7 @@ impl Workspace {
             ],
             selected_project: 0,
             quick_bar: Vec::new(),
+            settings: Settings::default(),
         }
     }
 

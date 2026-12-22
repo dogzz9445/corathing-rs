@@ -95,6 +95,14 @@ impl WorkspaceView {
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
         this.rebuild_cards(window, cx);
+        // 창을 옮기거나 크기를 바꾸면 "지난 자리" 로 기억한다.
+        cx.observe_window_bounds(window, |_, window, cx| {
+            if !window.is_maximized() && !window.is_fullscreen() {
+                let area = crate::app_settings::from_bounds(window.bounds());
+                crate::app_settings::update(cx, |s| s.window.last = Some(area));
+            }
+        })
+        .detach();
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -146,6 +154,11 @@ impl WorkspaceView {
 
     fn autosave(&mut self, cx: &mut Context<Self>) {
         self.sync_states(cx);
+        // 설정창에서 바꾼 것도 같이 저장한다.
+        self.ws.settings = crate::app_settings::get(cx);
+        if let Some(actions) = cx.try_global::<crate::quick_bar::QuickActions>() {
+            self.ws.quick_bar = actions.0.clone();
+        }
         let Some(path) = self.store.clone() else { return };
         let json = self.ws.to_json();
         if json == self.last_saved {
@@ -629,8 +642,10 @@ impl Render for WorkspaceView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .px_5()
                     .pt_4()
                     .pb_2()
@@ -661,6 +676,22 @@ impl Render for WorkspaceView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(border)
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .hover(|d| d.bg(theme.secondary_hover))
+                                    .child("설정")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::settings_view::open(cx)),
                                     ),
                             )
                             .child(

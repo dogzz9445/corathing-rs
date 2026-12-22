@@ -1,8 +1,9 @@
 //! 빠른 실행 바: 핫키(윈도우: Ctrl+Alt+Space)나 위쪽 버튼으로 화면 위 가운데에 뜨는 버튼 줄.
 //! 버튼을 누르면 그 일을 하고 바는 닫힌다. Esc 를 누르거나 다른 곳을 눌러도 닫힌다.
-//! 버튼 목록은 workspace.json 의 `quick_bar` 에 있다 (편집 화면은 설정창에서 만든다).
+//! 버튼 목록은 workspace.json 의 `quick_bar` 에 있고, 설정창에서 고친다. 띄울 자리(위·가운데·아래)도 설정창에서 고른다.
 
 use corathing_sdk::corathing_core::quick::{QUICK_BAR_COLUMNS, QuickAction, QuickKind};
+use corathing_sdk::corathing_core::settings::bar_origin;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -67,11 +68,10 @@ pub fn open_bar(cx: &mut App) {
     let width = px(PAD * 2.0 + columns as f32 * BUTTON + (columns - 1) as f32 * GAP + 6.0);
     let height = px(PAD * 2.0 + 22.0 + rows as f32 * BUTTON + (rows - 1) as f32 * GAP);
 
-    let area = cx.primary_display().map(|d| d.visible_bounds());
-    let origin = match area {
-        Some(area) => point(area.origin.x + (area.size.width - width) / 2.0, area.origin.y + px(24.0)),
-        None => point(px(100.0), px(24.0)),
-    };
+    let screen = crate::app_settings::screen_area(cx);
+    let position = crate::app_settings::get(cx).quick_bar_position;
+    let (x, y) = bar_origin(position, f32::from(width), f32::from(height), screen);
+    let origin = point(px(x), px(y));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size: size(width, height) })),
         titlebar: None,

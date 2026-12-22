@@ -17,10 +17,12 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
 
     let show = MenuItem::new("보이기", true, None);
     let bar = MenuItem::new("빠른 실행 바", true, None);
+    let settings = MenuItem::new("설정", true, None);
     let quit = MenuItem::new("끝내기", true, None);
     let menu = Menu::new();
     menu.append(&show).map_err(|e| e.to_string())?;
     menu.append(&bar).map_err(|e| e.to_string())?;
+    menu.append(&settings).map_err(|e| e.to_string())?;
     menu.append(&quit).map_err(|e| e.to_string())?;
 
     let icon = Icon::from_rgba(neon_icon(32), 32, 32).map_err(|e| e.to_string())?;
@@ -41,6 +43,7 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
     let quit_id = quit.id().clone();
     let hotkey_id = hotkey.id();
     let bar_id = bar.id().clone();
+    let settings_id = settings.id().clone();
     let bar_hotkey_id = bar_hotkey.id();
 
     cx.spawn(async move |cx| {
@@ -51,6 +54,7 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
             let mut bring_front = false;
             let mut quit_now = false;
             let mut toggle_bar = false;
+            let mut open_settings = false;
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 if event.id == quit_id {
                     quit_now = true;
@@ -58,6 +62,8 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
                     bring_front = true;
                 } else if event.id == bar_id {
                     toggle_bar = true;
+                } else if event.id == settings_id {
+                    open_settings = true;
                 }
             }
             while let Ok(event) = TrayIconEvent::receiver().try_recv() {
@@ -77,6 +83,9 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
             if quit_now {
                 let _ = cx.update(|cx| cx.quit());
                 return;
+            }
+            if open_settings {
+                let _ = cx.update(crate::settings_view::open);
             }
             if toggle_bar {
                 let _ = cx.update(crate::quick_bar::toggle);

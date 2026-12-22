@@ -1063,8 +1063,10 @@ dependencies = [
  "gpui-kit",
  "libloading 0.9.1",
  "open",
+ "raw-window-handle",
  "serde_json",
  "tray-icon",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
