@@ -1,6 +1,6 @@
 [package]
 name = "corathing-plugin-basics"
-description = "Corathing 기본 위젯 (0단계: 메모, 토글)"
+description = "Corathing 기본 위젯과 데이터소스"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ gpui-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 open = "5"
+async-channel = "2"
 qrcode = { version = "0.15", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

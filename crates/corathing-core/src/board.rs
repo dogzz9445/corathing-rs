@@ -292,6 +292,12 @@ impl Board {
                         { "kind": "link", "target": "https://corathing.com" }
                     ] }),
                 ),
+                w("basics.calendar", Rect::new(0, 316, 320, 250), Value::Null),
+                w(
+                    "basics.web_query",
+                    Rect::new(652, 316, 248, 150),
+                    serde_json::json!({ "urls": "https://www.google.com/search?q={query} | https://search.naver.com/search.naver?query={query}" }),
+                ),
             ],
         }
     }

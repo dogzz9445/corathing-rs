@@ -5,7 +5,8 @@
 # 만드는 파일: board.png(처음 화면), drag.png(카드를 끄는 중), resize.png(크기 바꾸는 중),
 #   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바), settings.png(설정창),
 #   multi-move.png(두 개 골라 옮기는 중), layers.png(레이어 창), ctrl-duplicate.png(Ctrl 로 복제하는 중), marquee.png(사각형 고르기),
-#   guides.png(맞춤선), linked.png(데이터소스에 붙은 위젯), card-options.png(카드 설정), sources.png(데이터소스 창)
+#   guides.png(맞춤선), linked.png(데이터소스에 붙은 위젯), card-options.png(카드 설정), sources.png(데이터소스 창),
+#   devices.png(소켓·HTTP 장치·지표에 붙은 위젯, 가짜 장치 scripts/sim 사용), sources-socket.png(소켓 데이터소스 설정)
 set -euo pipefail
 OUT="${1:-target/screenshots}"
 mkdir -p "$OUT"
@@ -13,7 +14,8 @@ DISP=":97"
 Xvfb "$DISP" -screen 0 1280x800x24 >/dev/null 2>&1 &
 XVFB=$!
 HOME_DIR="$(mktemp -d)"
-cleanup() { kill "$APP" "$XVFB" 2>/dev/null || true; rm -rf "$HOME_DIR"; }
+SIMS=()
+cleanup() { kill "$APP" "$XVFB" "${SIMS[@]}" 2>/dev/null || true; rm -rf "$HOME_DIR"; }
 trap cleanup EXIT
 sleep 1
 cargo build -q --workspace
@@ -143,4 +145,34 @@ CORATHING_HOME="$LIVE_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app -- --s
 APP=$!
 sleep 12
 import -window root "$OUT/sources.png"
+# 2차 데이터소스: 가짜 TCP·HTTP 장치를 켜고 '장치' 보드를 더한 작업 공간으로
+kill "$APP" 2>/dev/null || true
+sleep 1
+python3 scripts/sim/tcp_device.py &
+SIMS+=($!)
+python3 scripts/sim/http_device.py &
+SIMS+=($!)
+DEV_HOME="$HOME_DIR/devices"
+mkdir -p "$DEV_HOME"
+CORATHING_HOME="$DEV_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app &
+APP=$!
+sleep 10
+kill "$APP" 2>/dev/null || true
+sleep 1
+python3 scripts/sim/make_ws.py "$DEV_HOME/workspace.json"
+CORATHING_HOME="$DEV_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app &
+APP=$!
+sleep 12
+# 거실 전원을 켜고 플러그를 켠다
+xdotool mousemove 143 195 click 1
+sleep 1
+xdotool mousemove 152 321 click 1
+sleep 4
+xdotool mousemove 900 680
+import -window root "$OUT/devices.png"
+xdotool mousemove 1123 55 click 1
+sleep 3
+xdotool mousemove 245 370 click 1
+sleep 2
+import -window root "$OUT/sources-socket.png"
 echo "saved to $OUT"

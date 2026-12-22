@@ -54,6 +54,11 @@ pub struct SourcesView {
     selected: Option<String>,
     name: Option<Entity<InputState>>,
     config: Vec<(&'static str, Entity<InputState>)>,
+    /// 값 하나를 받는 액션(보내기 등)의 입력칸.
+    action_inputs: Vec<(String, Entity<InputState>)>,
+    /// 설정 글자를 고치면 잠깐 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
+    pending: Option<gpui_kit::Task<()>>,
+    scroll: gpui_kit::ScrollHandle,
     rows: Vec<ItemRow>,
     add_open: bool,
     message: Option<SharedString>,
@@ -73,7 +78,18 @@ impl SourcesView {
     fn new(select: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Corathing 데이터소스");
         let mut this =
-            Self { selected: None, name: None, config: Vec::new(), rows: Vec::new(), add_open: false, message: None, watch: None };
+            Self {
+            selected: None,
+            name: None,
+            config: Vec::new(),
+            action_inputs: Vec::new(),
+            pending: None,
+            scroll: gpui_kit::ScrollHandle::new(),
+            rows: Vec::new(),
+            add_open: false,
+            message: None,
+            watch: None,
+        };
         let first = select.or_else(|| live::list(cx).first().map(|(id, _, _)| id.clone()));
         if let Some(id) = first {
             this.select(id, window, cx);
@@ -82,6 +98,9 @@ impl SourcesView {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.as_deref() != Some(id.as_str()) {
+            self.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
+        }
         self.selected = Some(id.clone());
         self.message = None;
         let name = live::name(cx, &id).unwrap_or_default();
@@ -102,6 +121,10 @@ impl SourcesView {
         let fields = data_sources::registry(cx).and_then(|r| r.find_source(&kind).map(|f| f.config_fields())).unwrap_or_default();
         let config = data_sources::config(&id, cx);
         for field in fields {
+            // 고르는 칸과 참거짓은 칩으로 그린다.
+            if !field.choices.is_empty() || field.kind == ValueKind::Boolean {
+                continue;
+            }
             let value = match config.get(field.key) {
                 Some(Json::String(s)) => s.clone(),
                 Some(Json::Null) | None => String::new(),
@@ -109,10 +132,11 @@ impl SourcesView {
             };
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.hint.unwrap_or("")).default_value(value));
             let (sid, key, kind) = (id.clone(), field.key, field.kind);
-            cx.subscribe_in(&input, window, move |_, input, event: &InputEvent, _w, cx| {
+            cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
                 if let InputEvent::Change = event {
                     let text = input.read(cx).value().trim().to_string();
                     let value = match kind {
+                        ValueKind::Number if text.is_empty() => Json::Null,
                         ValueKind::Number => match text.parse::<f64>() {
                             Ok(n) if n.fract() == 0.0 => Json::from(n as i64),
                             Ok(n) => Json::from(n),
@@ -121,11 +145,33 @@ impl SourcesView {
                         ValueKind::Boolean => Json::Bool(matches!(text.as_str(), "true" | "1" | "on")),
                         ValueKind::Text => Json::String(text),
                     };
-                    data_sources::set_config_value(&sid, key, value, cx);
+                    let sid = sid.clone();
+                    this.pending = Some(cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                        cx.update(|cx| data_sources::set_config_value(&sid, key, value, cx));
+                    }));
                 }
             })
             .detach();
             self.config.push((field.key, input));
+        }
+
+        // 값 하나를 받는 액션 (보내기 같은 것)
+        self.action_inputs.clear();
+        for action in live::actions_of(cx, &id) {
+            if action.params != [actions::VALUE] {
+                continue;
+            }
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{} — 적고 Enter", action.name)));
+            let (sid, aid) = (id.clone(), action.id.clone());
+            cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let value = input.read(cx).value().to_string();
+                    this.run(&sid, &aid, live::args(&[(actions::VALUE, &value)]), cx);
+                }
+            })
+            .detach();
+            self.action_inputs.push((action.id, input));
         }
 
         self.watch = live::hub(cx, &id).map(|hub| {
@@ -207,6 +253,8 @@ impl SourcesView {
         let Some(id) = self.selected.take() else { return };
         data_sources::remove(&id, cx);
         self.name = None;
+        self.pending = None;
+        self.action_inputs.clear();
         self.config.clear();
         self.rows.clear();
         self.watch = None;
@@ -332,6 +380,35 @@ impl Render for SourcesView {
                     .unwrap_or(key);
                 head = head.child(div().flex().items_center().gap_2().child(div().w(px(140.0)).text_xs().text_color(muted).child(label)).child(div().flex_1().child(Input::new(input).small())));
             }
+            let fields = live::list(cx)
+                .into_iter()
+                .find(|(i, _, _)| *i == id)
+                .and_then(|(_, _, kind)| data_sources::registry(cx)?.find_source(&kind).map(|f| f.config_fields()))
+                .unwrap_or_default();
+            let config = data_sources::config(&id, cx);
+            for field in fields.into_iter().filter(|f| !f.choices.is_empty() || f.kind == ValueKind::Boolean) {
+                let current = config.get(field.key).cloned().unwrap_or(Json::Null);
+                let mut chips = div().flex().flex_wrap().gap_1();
+                let options: Vec<(String, Json)> = if field.choices.is_empty() {
+                    vec![("예".into(), Json::Bool(true)), ("아니요".into(), Json::Bool(false))]
+                } else {
+                    field.choices.iter().map(|c| (c.to_string(), Json::String(c.to_string()))).collect()
+                };
+                for (label, value) in options {
+                    let on = current == value || (value == Json::Bool(false) && current.is_null());
+                    let (sid, key) = (id.clone(), field.key);
+                    chips = chips.child(pill(label, on, accent, on_accent, border).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
+                            data_sources::set_config_value(&sid, key, value.clone(), cx);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                head = head.child(
+                    div().flex().items_center().gap_2().child(div().w(px(140.0)).text_xs().text_color(muted).child(field.label)).child(div().flex_1().child(chips)),
+                );
+            }
             if let Some(status) = state.status.clone() {
                 head = head.child(div().text_xs().text_color(theme.warning).child(status));
             }
@@ -346,23 +423,61 @@ impl Render for SourcesView {
             );
             right.push(head.into_any_element());
 
+            // 할 수 있는 일: 인자가 없는 것은 버튼, 값 하나를 받는 것은 입력칸
+            let source_actions = live::actions_of(cx, &id);
+            let buttons: Vec<AnyElement> = source_actions
+                .iter()
+                .filter(|a| a.params.is_empty())
+                .map(|a| {
+                    let (sid, aid) = (id.clone(), a.id.clone());
+                    pill(a.name.clone(), false, accent, on_accent, accent)
+                        .text_color(accent)
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.run(&sid, &aid, Args::new(), cx)))
+                        .into_any_element()
+                })
+                .collect();
+            if !buttons.is_empty() || !self.action_inputs.is_empty() {
+                let mut block = section("할 수 있는 일".into()).child(div().flex().flex_wrap().gap_2().children(buttons));
+                for (aid, input) in &self.action_inputs {
+                    let name = source_actions.iter().find(|a| &a.id == aid).map(|a| a.name.clone()).unwrap_or_else(|| aid.clone());
+                    block = block.child(div().flex().items_center().gap_2().child(div().w(px(140.0)).text_xs().text_color(muted).child(name)).child(div().flex_1().child(Input::new(input).small())));
+                }
+                right.push(block.into_any_element());
+            }
+
             // 항목 목록
             for collection in state.collections().iter().filter(|c| c.editable) {
                 let mut block = section(format!("{} ({}개)", collection.name, state.items(&collection.id).len()).into());
+                // 필드가 많으면 한 줄에 다 넣지 않고 칸마다 이름을 붙여 줄바꿈한다.
+                let wide = collection.fields.len() > 5;
                 let header: Vec<AnyElement> = collection
                     .fields
                     .iter()
                     .map(|f| div().flex_1().text_xs().text_color(muted).child(f.name.clone()).into_any_element())
                     .collect();
-                block = block.child(div().flex().gap_2().children(header).child(div().w(px(60.0))));
+                if !wide {
+                    block = block.child(div().flex().gap_2().children(header).child(div().w(px(60.0))));
+                }
                 for (row_index, row) in self.rows.iter().enumerate().filter(|(_, r)| r.collection == collection.id) {
                     let item = state.items(&collection.id).iter().find(|i| i.id == row.item).cloned();
-                    let mut line = div().flex().items_center().gap_2();
+                    let mut line = div().flex().items_center().gap_2().when(wide, |d| d.flex_wrap().pb_2().border_b_1().border_color(border));
+                    let cell = |inner: AnyElement, name: &str| {
+                        if wide {
+                            div().w(px(150.0)).flex().flex_col().gap_0p5().child(div().text_xs().text_color(muted).child(name.to_string())).child(inner).into_any_element()
+                        } else {
+                            div().flex_1().child(inner).into_any_element()
+                        }
+                    };
+                    if let Some(item) = &item
+                        && item.active
+                    {
+                        line = line.child(div().text_xs().text_color(accent).child("●"));
+                    }
                     for field in &collection.fields {
                         if field.kind == ValueKind::Boolean {
                             let on = item.as_ref().and_then(|i| i.fields.get(&field.id)).is_some_and(|v| v == "true");
                             let (sid, item_id, fid) = (id.clone(), row.item.clone(), field.id.clone());
-                            line = line.child(div().flex_1().child(pill(if on { "예" } else { "아니요" }, on, accent, on_accent, border).on_mouse_down(
+                            let chip = pill(if on { "예" } else { "아니요" }, on, accent, on_accent, border).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
                                     let mut a = Args::new();
@@ -370,10 +485,21 @@ impl Render for SourcesView {
                                     a.insert(fid.clone(), (!on).to_string());
                                     this.run(&sid, actions::UPDATE, a, cx);
                                 }),
-                            )));
+                            );
+                            line = line.child(cell(div().flex().child(chip).into_any_element(), &field.name));
                         } else if let Some((_, input)) = row.inputs.iter().find(|(f, _)| *f == field.id) {
-                            line = line.child(div().flex_1().child(Input::new(input).small()));
+                            line = line.child(cell(Input::new(input).small().into_any_element(), &field.name));
                         }
+                    }
+                    for action in &collection.item_actions {
+                        let (sid, item_id, aid) = (id.clone(), row.item.clone(), action.clone());
+                        let label = source_actions.iter().find(|a| &a.id == action).map(|a| a.name.clone()).unwrap_or_else(|| action.clone());
+                        line = line.child(pill(label, false, accent, on_accent, accent).text_color(accent).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                                this.run(&sid, &aid, live::args(&[(actions::ITEM, &item_id)]), cx);
+                            }),
+                        ));
                     }
                     let (sid, item_id) = (id.clone(), row.item.clone());
                     line = line.child(
@@ -422,7 +548,18 @@ impl Render for SourcesView {
                             .child(div().w(px(150.0)).text_color(muted).child(point.id.clone()))
                             .child(div().flex_1().child(point.name.clone()))
                             .child(div().w(px(120.0)).text_color(accent).child(value))
-                            .child(div().w(px(50.0)).text_color(muted).child(if point.writable { "바꿀 수 있음" } else { "" })),
+                            .child(if point.writable && point.kind == ValueKind::Boolean {
+                                let (sid, pid) = (id.clone(), point.id.clone());
+                                div()
+                                    .w(px(80.0))
+                                    .child(pill("뒤집기", false, accent, on_accent, accent).text_color(accent).on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.run(&sid, actions::TOGGLE, live::args(&[(actions::POINT, &pid)]), cx)),
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div().w(px(80.0)).text_color(muted).child(if point.writable { "바꿀 수 있음" } else { "" }).into_any_element()
+                            }),
                     );
                 }
                 right.push(block.into_any_element());
@@ -432,7 +569,7 @@ impl Render for SourcesView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("왼쪽 아래 ＋ 로 데이터소스를 더하세요. 변수, 할 일 목록, 시스템 지표, 실행 앱이 있어요.")
+                    .child("왼쪽 아래 ＋ 로 데이터소스를 더하세요. 변수, 할 일, 시스템 지표, 실행 앱, 소켓, 시리얼, HTTP 장치, 지표, OBS, 네트워크 프로필이 있어요.")
                     .into_any_element(),
             );
         }
@@ -448,6 +585,7 @@ impl Render for SourcesView {
                     .id("source-detail")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .p_4()
                     .flex()
                     .flex_col()

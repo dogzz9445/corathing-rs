@@ -29,7 +29,6 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: scripts/screenshot.sh dist/screenshots
-      - run: scripts/screenshot.sh dist/screenshots crates/corathing-core/tests/data/cora-organizer-settings.sample.json
       - uses: actions/upload-artifact@v7
         with:
           name: corathing-screenshots

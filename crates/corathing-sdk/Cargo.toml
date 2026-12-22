@@ -18,3 +18,8 @@ corathing-core.workspace = true
 # 시스템 지표 데이터소스가 쓴다. 플러그인에 직접 넣으면 윈도우에서 플러그인 DLL 이 열리지 않아(os error 127)
 # SDK 안의 `system::Sampler` 로만 쓴다.
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
+# HTTP·웹소켓·시리얼도 운영체제 API 를 부르므로 SDK 안에 둔다 (위 sysinfo 와 같은 이유).
+ureq = "3"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+serialport = { version = "4", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

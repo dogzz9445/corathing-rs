@@ -38,15 +38,22 @@ pub struct ConfigField {
     pub label: &'static str,
     pub kind: ValueKind,
     pub hint: Option<&'static str>,
+    /// 고를 수 있는 값 (비면 자유 입력). 설정 창은 칩으로 보여 준다.
+    pub choices: &'static [&'static str],
 }
 
 impl ConfigField {
     pub const fn new(key: &'static str, label: &'static str, kind: ValueKind) -> Self {
-        ConfigField { key, label, kind, hint: None }
+        ConfigField { key, label, kind, hint: None, choices: &[] }
     }
 
     pub const fn hint(mut self, hint: &'static str) -> Self {
         self.hint = Some(hint);
+        self
+    }
+
+    pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
+        self.choices = choices;
         self
     }
 }

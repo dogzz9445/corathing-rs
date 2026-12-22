@@ -35,11 +35,24 @@
   - 할 일 목록: 여러 할 일 위젯이 같은 목록을 본다. `add`, `toggle`, `update`, `remove`, `clear_done`.
   - 시스템 지표: CPU, 메모리, 디스크, 네트워크를 정한 간격으로 잰다 (sysinfo). `refresh`.
   - 실행 앱: 경로·인자·작업 폴더를 모아 두고 `run` 으로 켠다.
-  - 데이터소스 창에서 추가·이름 바꾸기·지우기, 설정 칸, 항목(변수·할 일·앱) 고치기, 지금 값 보기를 한다.
+  - 소켓 (TCP·UDP), 시리얼 포트: 장치와 글자(또는 16진수)를 주고받는다. 줄 끝(LF·CRLF·CR·없음)으로 메시지를 나눈다.
+    `connected` 를 바꾸면 연결·끊기, 끊기면 정한 초 뒤에 다시 연결. `send`, `set`, `toggle`, `refresh`.
+  - 장치 포인트 (소켓·시리얼·HTTP 장치 공통): "전원" 같은 값을 보낼 글자(`POWER {value}`), 묻는 글자(`POWER?`),
+    받은 글자에서 값을 찾는 정규식(`POWER=(?P<value>\w+)`), 켬·끔 글자로 정한다. 정한 간격마다 물어본다.
+  - HTTP 장치: 요청 한 줄 `[메서드] 경로 [본문]` 으로 장치를 읽고 바꾼다 (Tasmota, Shelly, Home Assistant REST).
+    `{value}` 는 경로에서는 URL 인코딩, JSON 본문에서는 JSON 이스케이프. 헤더는 `이름: 값 | 이름: 값`.
+  - 지표: HTTP 주소나 명령의 출력에서 값 하나를 읽는다. JSON 이면 `data.items[0].value` 같은 경로로 고른다.
+  - OBS: obs-websocket 5 (OBS 28 이상)로 장면 전환, 방송·녹화 시작/정지, 오디오 입력 음소거. 아무 요청이나 보내는 `request` 도 있다.
+  - 네트워크 프로필: 고정 IP·DHCP·DNS 묶음을 저장해 두고 `apply` 로 바꾼다 (netsh, 관리자 확인 창). 윈도우에서만 된다.
+    지금 설정과 맞는 프로필에 표시가 붙고, `capture` 로 지금 설정을 새 프로필로 저장한다.
+  - 데이터소스 창에서 추가·이름 바꾸기·지우기, 설정 칸(고르는 칸은 칩), 항목(변수·할 일·앱·장치 포인트·프로필) 고치기,
+    인자 없는 일은 버튼, 값 하나를 받는 일(보내기)은 입력칸, 참거짓 포인트는 "뒤집기", 지금 값 보기를 한다.
+    설정 글자를 고치면 0.7초 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
 - **카드 설정** (카드 머리의 ⚙, 또는 카드를 고르고 "카드 설정"): 제목, 위젯 옵션, 데이터소스·값·할 일·목록 고르기.
 - 데이터소스에 붙는 위젯: 값 타일(주의·위험 색, 작은 그래프), 글 입력(Enter 로 set), 실행 버튼(액션과 인자),
   시스템 모니터(CPU·메모리·디스크·네트워크), 항목 목록(누르면 기본 동작, 추가·삭제). 토글·슬라이더·할 일도 붙일 수 있다.
   처음 켜면 "연결" 보드에 예제가 있다.
+- 달력 (한 주의 시작: 일·월요일, 오늘 표시), 웹 열기 (주소 여러 개를 한 번에, `{query}` 가 있으면 적은 글로 채워 연다). "도구" 보드에 있다.
 - 2초마다 바뀐 내용을 `workspace.json` 에 저장한다 (윈도우: `%APPDATA%\corathing-rs`, `CORATHING_HOME` 으로 바꿀 수 있음).
 - Neon 테마: 어두운 바탕, 청록 강조색, 둥근 카드.
 
@@ -62,8 +75,10 @@
 | ![복제](docs/screenshots/ctrl-duplicate.png) | ![사각형 고르기](docs/screenshots/marquee.png) |
 | **"연결" 보드: 데이터소스에 붙은 위젯** | **카드 설정 (데이터소스·값 고르기)** |
 | ![연결 보드](docs/screenshots/linked.png) | ![카드 설정](docs/screenshots/card-options.png) |
-| **데이터소스 창** | |
-| ![데이터소스 창](docs/screenshots/sources.png) | |
+| **데이터소스 창** | **소켓 데이터소스 설정 (고르는 칸은 칩)** |
+| ![데이터소스 창](docs/screenshots/sources.png) | ![소켓 설정](docs/screenshots/sources-socket.png) |
+| **"장치" 보드: 소켓·HTTP 장치·지표·IP 프로필, 달력, 웹 열기** | |
+| ![장치 보드](docs/screenshots/devices.png) | |
 
 ## 0단계에서 확인하는 것
 
@@ -80,14 +95,15 @@
 ## 나중에 할 것
 
 - 그룹 묶기, 같은 간격으로 늘어놓기
-- 남은 데이터소스: HTTP 장치, 소켓, 직렬 포트, OBS, 지표, 네트워크 프로파일, 웹 세션, 파일 저장소, 인쇄, Python·.NET 환경
-- 남은 위젯: 명령기(Commander), 달력, 웹 질의, 라이브
-- 데이터소스(할 일·변수·소켓 …)
+- 웹 세션, 파일 저장소, 인쇄, Python·.NET 환경 데이터소스와 명령기(Commander) 위젯은 C# 판에서도 이름만 있고 비어 있어 옮기지 않았다.
+- C# 판은 위젯이 보고 있을 때만 소켓·OBS 에 연결했지만, 지금은 "처음부터 연결" 이면 켤 때 연결해 둔다.
+- 시리얼 포트 목록 고르기 (지금은 이름을 적는다. 리눅스 빌드는 libudev 없이 목록을 읽지 않는다).
 
 ## 화면 찍기
 
 `scripts/screenshot.sh [폴더]` 가 가상 화면에서 앱을 띄우고 처음 화면, 카드 끌기, 크기 바꾸기, 도구 보드, 위젯 메뉴, 빠른 실행 바, 설정창,
-여러 개 옮기기, 레이어 창, Ctrl 복제, 사각형 고르기, 맞춤선을 찍는다.
+여러 개 옮기기, 레이어 창, Ctrl 복제, 사각형 고르기, 맞춤선, 데이터소스 화면을 찍는다.
+"장치" 보드는 `scripts/sim` 의 가짜 TCP·HTTP 장치(파이썬)를 켜고 찍는다.
 CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots` 아티팩트로 올린다.
 
 ## 구조
@@ -96,8 +112,9 @@ CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots
 crates/corathing-core   UI 없는 부분: 보드 상태, ABI 정보 (리눅스 테스트)
 crates/corathing-sdk    플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
 crates/corathing-app    본체 (실행 파일 corathing)
-plugins/basics          기본 위젯 플러그인 (메모, 할 일, 타이머, 열기, 토글, 슬라이더)
+plugins/basics          기본 위젯·데이터소스 플러그인
 scripts/screenshot.sh   리눅스 가상 화면에서 화면 찍기
+scripts/sim             화면 확인용 가짜 장치 (TCP, HTTP)
 ```
 
 ## 플러그인 규약
@@ -107,9 +124,12 @@ scripts/screenshot.sh   리눅스 가상 화면에서 화면 찍기
 - 본체는 `corathing_abi_line` 을 먼저 불러 `플러그인 규약|rustc|SDK|gpui-kit` 버전이 하나라도 다르면 불러오지 않는다.
 - 플러그인 함수는 `catch_unwind` 안에서 부른다. 불러온 플러그인은 내리지 않는다(끄기·지우기는 재시작 후).
 - 위젯은 바뀌지 않는 key(`basics.memo`)로 보드 파일에 저장된다. 모르는 key 는 건너뛰고 상태는 지우지 않는다.
-- 규약 버전 2: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
+- 규약 버전 3: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
+  (3 에서 데이터소스 설정 칸에 `choices` 가 생겼다.)
   데이터소스는 `live::Hub` 엔티티에 값을 내고, 위젯은 `live::Binding::from_state` 로 붙어 `cx.observe` 로 지켜본다.
   바꾸는 일은 모두 액션(`live::invoke`)이다. 모르는 종류의 데이터소스는 띄우지 않고 설정을 그대로 둔다.
+- 운영체제 API 를 부르는 크레이트(sysinfo, ureq, tungstenite, serialport, chrono 의 지역 시각)는 플러그인이 직접 쓰지 않고
+  SDK 의 `system`, `net`, `clock` 모듈을 거친다. 플러그인 DLL 이 이것들을 직접 부르면 윈도우에서 열리지 않았다(os error 127).
 
 ## 빌드와 실행
 
