@@ -163,7 +163,7 @@ fn base_points() -> Vec<PointInfo> {
 
 impl LinkSource {
     fn new(parse: Parse, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Self {
-        let (transport, common, config) = parse(config);
+        let (transport, common, config) = parse(config, &Json::Null);
         let mut source = LinkSource {
             parse,
             config,
@@ -445,7 +445,7 @@ impl DataSource for LinkSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        let (transport, common, config) = (self.parse)(config);
+        let (transport, common, config) = (self.parse)(config, &self.config);
         let reconnect = transport != self.transport
             || common.format != self.common.format
             || common.line_ending != self.common.line_ending

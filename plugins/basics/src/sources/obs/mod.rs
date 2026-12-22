@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use self::worker::{Cmd, Event, worker};
-use super::common::{CONNECTED, STATUS, arg, fifty, five, parse_or_default, publish_connection, yes};
+use super::common::{CONNECTED, STATUS, arg, fifty, first_config, five, next_config, publish_connection, yes};
 
 const SCENE: &str = "scene";
 const SCENES: &str = "scenes";
@@ -100,7 +100,7 @@ impl DataSourceFactory for ObsFactory {
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source = ObsSource {
-            config: parse_or_default(config),
+            config: first_config(config),
             inputs: Rc::default(),
             commands: Rc::new(RefCell::new(None)),
             wanted: Rc::new(Cell::new(true)),
@@ -522,7 +522,7 @@ impl DataSource for ObsSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        let next: ObsConfig = parse_or_default(config);
+        let next: ObsConfig = next_config(config, &self.config);
         let reconnect = (next.host.clone(), next.port, next.password.clone(), next.poll_seconds, next.reconnect_seconds)
             != (self.config.host.clone(), self.config.port, self.config.password.clone(), self.config.poll_seconds, self.config.reconnect_seconds);
         let was = self.commands.borrow().is_some() || self.config.auto_connect;

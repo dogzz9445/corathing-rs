@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::command::split_args;
-use super::common::arg;
+use super::common::{arg, first_config, next_config};
 
 pub struct AppsFactory;
 
@@ -43,7 +43,7 @@ impl DataSourceFactory for AppsFactory {
         serde_json::to_value(AppsConfig::default()).unwrap_or_default()
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let config: AppsConfig = serde_json::from_value(config.clone()).unwrap_or_default();
+        let config: AppsConfig = first_config(config);
         let source = AppsSource { config };
         source.publish(&hub, cx);
         Box::new(source)
@@ -188,9 +188,7 @@ impl DataSource for AppsSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        if let Ok(c) = serde_json::from_value(config.clone()) {
-            self.config = c;
-        }
+        self.config = next_config(config, &self.config);
         self.publish(hub, cx);
     }
 }

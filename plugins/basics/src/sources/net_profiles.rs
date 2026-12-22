@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::command::run_command_raw;
-use super::common::{arg, new_item_fields};
+use super::common::{arg, first_config, new_item_fields, next_config};
 
 const PROFILES: &str = "profiles";
 const CAPTURE: &str = "capture";
@@ -67,7 +67,7 @@ impl DataSourceFactory for NetProfilesFactory {
         vec![ConfigField::new("default_adapter", "기본 어댑터", ValueKind::Text).hint("예: 이더넷, Wi-Fi. 비우면 인터넷에 연결된 어댑터")]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let config: Config = serde_json::from_value(config.clone()).unwrap_or_default();
+        let config: Config = first_config(config);
         let mut source = NetSource { config, adapters: Rc::new(RefCell::new(Vec::new())), watch: None };
         source.publish(&hub, cx);
         source.watch(&hub, cx);
@@ -304,11 +304,11 @@ impl DataSource for NetSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        let profiles = std::mem::take(&mut self.config.profiles);
-        self.config = serde_json::from_value(config.clone()).unwrap_or_default();
-        if self.config.profiles.is_empty() {
-            self.config.profiles = profiles;
+        let mut next: Config = next_config(config, &self.config);
+        if next.profiles.is_empty() {
+            next.profiles = std::mem::take(&mut self.config.profiles);
         }
+        self.config = next;
         self.publish(hub, cx);
         self.watch(hub, cx);
     }

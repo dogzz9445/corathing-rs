@@ -2,8 +2,9 @@
 
 use corathing_sdk::live::{Args, Hub, NEW_ITEM_NAME, Value, actions};
 use gpui_kit::{App, Entity};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 /// 연결하는 데이터소스가 같이 쓰는 포인트.
 pub const CONNECTED: &str = "connected";
@@ -23,10 +24,54 @@ pub fn new_item_fields(args: &Args) -> Args {
     fields
 }
 
-/// 설정 JSON 을 읽는다. 모양이 맞지 않으면 모두 기본값으로 둔다.
-pub fn parse_or_default<T: DeserializeOwned>(config: &Json) -> T {
-    serde_json::from_value(config.clone())
-        .unwrap_or_else(|_| serde_json::from_value(serde_json::json!({})).expect("설정 칸마다 기본값이 있다"))
+/// 설정 JSON 을 읽는다. 맞지 않는 칸이 있어도 나머지는 그대로 살린다.
+///
+/// - 빈 칸(null)이나 없는 칸은 그 칸의 기본값을 쓴다.
+/// - 맞지 않는 칸은 `previous` 에 있던 값을 쓴다 (처음 읽을 때는 `{}` 를 줘서 기본값이 된다).
+/// - 목록 칸은 맞지 않는 항목만 뺀다.
+pub fn read_config<T: DeserializeOwned>(config: &Json, previous: &Json) -> T {
+    let mut given = config.as_object().cloned().unwrap_or_default();
+    given.retain(|_, v| !v.is_null());
+    if let Ok(all) = serde_json::from_value(Json::Object(given.clone())) {
+        return all;
+    }
+    let read = |fields: &Map<String, Json>| serde_json::from_value::<T>(Json::Object(fields.clone()));
+    let mut good = previous.as_object().cloned().unwrap_or_default();
+    good.retain(|key, _| given.contains_key(key));
+    for (key, value) in given {
+        let mut with = |value: Json| {
+            let mut trial = good.clone();
+            trial.insert(key.clone(), value);
+            let ok = read(&trial).is_ok();
+            if ok {
+                good = trial;
+            }
+            ok
+        };
+        if with(value.clone()) {
+            continue;
+        }
+        if let Json::Array(items) = value {
+            let mut kept = Vec::new();
+            for item in items {
+                kept.push(item);
+                if !with(Json::Array(kept.clone())) {
+                    kept.pop();
+                }
+            }
+        }
+    }
+    read(&good).unwrap_or_else(|_| read(&Map::new()).expect("설정 칸마다 기본값이 있다"))
+}
+
+/// 처음 읽는 설정.
+pub fn first_config<T: DeserializeOwned>(config: &Json) -> T {
+    read_config(config, &Json::Null)
+}
+
+/// 설정을 바꿀 때. 맞지 않는 칸은 지금 값을 그대로 둔다.
+pub fn next_config<T: DeserializeOwned + Serialize>(config: &Json, now: &T) -> T {
+    read_config(config, &serde_json::to_value(now).unwrap_or_default())
 }
 
 /// 연결 상태를 포인트로 내고, 끊겨 있으면 데이터소스 창의 상태 줄에도 보인다.
@@ -58,4 +103,60 @@ pub fn thirty() -> u64 {
 }
 pub fn fifty() -> usize {
     50
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+    use serde_json::json;
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Point {
+        id: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Device {
+        #[serde(default)]
+        host: String,
+        #[serde(default)]
+        port: u16,
+        #[serde(default = "five")]
+        wait: u64,
+        #[serde(default)]
+        points: Vec<Point>,
+    }
+
+    fn device() -> Device {
+        Device { host: "10.0.0.5".into(), port: 5055, wait: 9, points: vec![Point { id: "power".into() }] }
+    }
+
+    fn with(key: &str, value: Json) -> Json {
+        let mut config = serde_json::to_value(device()).unwrap();
+        config[key] = value;
+        config
+    }
+
+    #[test]
+    fn a_wrong_field_keeps_its_value_and_the_others() {
+        for wrong in [json!(70000), json!(-1), json!(50.5), json!("abc")] {
+            assert_eq!(next_config(&with("port", wrong), &device()), device());
+        }
+        assert_eq!(next_config(&with("port", json!(80)), &device()), Device { port: 80, ..device() });
+    }
+
+    #[test]
+    fn an_emptied_field_goes_back_to_its_default() {
+        assert_eq!(next_config(&with("port", Json::Null), &device()), Device { port: 0, ..device() });
+        assert_eq!(next_config(&with("wait", Json::Null), &device()), Device { wait: 5, ..device() });
+    }
+
+    #[test]
+    fn a_wrong_file_loses_only_the_wrong_parts() {
+        let config = with("points", json!([{ "id": "a" }, { "name": "id 가 없음" }, { "id": "b" }]));
+        assert_eq!(first_config::<Device>(&config).points, vec![Point { id: "a".into() }, Point { id: "b".into() }]);
+        assert_eq!(first_config::<Device>(&with("port", json!("abc"))), Device { port: 0, ..device() });
+        assert_eq!(first_config::<Device>(&json!("설정이 아님")), Device { host: String::new(), port: 0, wait: 5, points: vec![] });
+    }
 }

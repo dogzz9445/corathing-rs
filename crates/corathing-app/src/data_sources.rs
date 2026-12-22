@@ -107,13 +107,13 @@ pub fn config_fields(id: &str, cx: &App) -> Vec<live::ConfigField> {
     kind.and_then(|kind| registry(cx)?.find_source(&kind).map(|f| f.config_fields())).unwrap_or_default()
 }
 
-/// 설정 한 칸을 바꾸고 데이터소스에 알린다.
-pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) {
+/// 설정 한 칸을 바꾸고 데이터소스에 알린다. 데이터소스가 그 숫자를 받지 않았으면 그렇다고 알려 준다.
+pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) -> Option<String> {
     let mut config = config(id, cx);
     if !config.is_object() {
         config = Json::Object(Default::default());
     }
-    config[key] = value;
+    config[key] = value.clone();
     let found = cx
         .try_global::<Sources>()
         .and_then(|s| s.0.iter().find(|r| r.id == id))
@@ -125,9 +125,11 @@ pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) {
             }
         }
         if let Some(r) = cx.default_global::<Sources>().0.iter_mut().find(|r| r.id == id) {
-            r.config = config.clone();
+            r.config = config;
         }
     }
+    let kept = self::config(id, cx).get(key).cloned().unwrap_or(Json::Null);
+    (value.is_number() && value.as_f64() != kept.as_f64()).then(|| format!("여기에 쓸 수 없는 값이에요: {value} (지금 쓰는 값: {kept})"))
 }
 
 /// (id, 이름, 종류 이름) — 종류 이름은 플러그인이 정한 한국어 이름.
