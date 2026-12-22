@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
+use crate::quick::QuickAction;
 
 /// 파일 형식 버전. 모양이 바뀌면 올리고 변환 코드를 넣는다.
 pub const WORKSPACE_FORMAT: u32 = 1;
@@ -17,6 +18,9 @@ pub struct Workspace {
     pub projects: Vec<Project>,
     #[serde(default)]
     pub selected_project: usize,
+    /// 빠른 실행 바 버튼. 비어 있으면 앱이 기본 버튼을 넣는다.
+    #[serde(default)]
+    pub quick_bar: Vec<QuickAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,7 +54,7 @@ impl std::fmt::Display for LoadError {
 impl Workspace {
     pub fn sample() -> Self {
         let daily = Board::sample();
-        let device = Board::empty("장치");
+        let device = Board::tools();
         Workspace {
             format: WORKSPACE_FORMAT,
             projects: vec![
@@ -63,6 +67,7 @@ impl Workspace {
                 },
             ],
             selected_project: 0,
+            quick_bar: Vec::new(),
         }
     }
 
@@ -200,7 +205,7 @@ mod tests {
         ws.add_workflow();
         ws.add_workflow();
         let names: Vec<_> = ws.projects[0].workflows.iter().map(|b| b.name.clone()).collect();
-        assert_eq!(names, vec!["일상", "장치", "보드 1", "보드 2"]);
+        assert_eq!(names, vec!["일상", "도구", "보드 1", "보드 2"]);
         assert_eq!(ws.projects[0].selected_workflow, 3);
     }
 

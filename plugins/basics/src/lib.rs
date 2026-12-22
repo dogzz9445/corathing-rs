@@ -1,7 +1,11 @@
-//! 기본 위젯 플러그인: 메모(한글 입력 시험), 할 일, 타이머, 열기, 토글, 슬라이더.
+//! 기본 위젯 플러그인: 메모(한글 입력 시험), 할 일, 타이머, 열기, 토글, 슬라이더,
+//! 클립보드 기록, 색 고르기, QR 만들기.
 
+mod clipboard;
+mod color;
 mod memo;
 mod opener;
+mod qr;
 mod slider;
 mod timer;
 mod todo;
@@ -23,6 +27,9 @@ impl Plugin for BasicsPlugin {
         registry.widget(opener::OpenerFactory);
         registry.widget(toggle::ToggleFactory);
         registry.widget(slider::SliderFactory);
+        registry.widget(clipboard::ClipboardFactory);
+        registry.widget(color::ColorFactory);
+        registry.widget(qr::QrFactory);
     }
 }
 

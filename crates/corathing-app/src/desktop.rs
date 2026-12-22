@@ -1,4 +1,6 @@
-//! 윈도우 전용: 트레이 아이콘과 전역 핫키 (Ctrl+Alt+C 로 창 앞으로).
+//! 윈도우 전용: 트레이 아이콘과 전역 핫키.
+//! - Ctrl+Alt+C: Corathing 창 앞으로
+//! - Ctrl+Alt+Space: 빠른 실행 바 열기·닫기
 //!
 //! tray-icon·global-hotkey 는 숨은 Win32 창으로 메시지를 받는다. GPUI 가 메인 스레드에서
 //! 메시지 루프를 돌리므로 이벤트가 채널로 온다. 0단계는 그 채널을 100ms 마다 확인한다.
@@ -14,9 +16,11 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
     use tray_icon::{Icon, MouseButton, TrayIconBuilder, TrayIconEvent};
 
     let show = MenuItem::new("보이기", true, None);
+    let bar = MenuItem::new("빠른 실행 바", true, None);
     let quit = MenuItem::new("끝내기", true, None);
     let menu = Menu::new();
     menu.append(&show).map_err(|e| e.to_string())?;
+    menu.append(&bar).map_err(|e| e.to_string())?;
     menu.append(&quit).map_err(|e| e.to_string())?;
 
     let icon = Icon::from_rgba(neon_icon(32), 32, 32).map_err(|e| e.to_string())?;
@@ -30,10 +34,14 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
     let manager = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
     let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyC);
     manager.register(hotkey).map_err(|e| e.to_string())?;
+    let bar_hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+    manager.register(bar_hotkey).map_err(|e| e.to_string())?;
 
     let show_id = show.id().clone();
     let quit_id = quit.id().clone();
     let hotkey_id = hotkey.id();
+    let bar_id = bar.id().clone();
+    let bar_hotkey_id = bar_hotkey.id();
 
     cx.spawn(async move |cx| {
         // 트레이와 핫키는 이 작업이 살아 있는 동안 유지된다.
@@ -42,11 +50,14 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let mut bring_front = false;
             let mut quit_now = false;
+            let mut toggle_bar = false;
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 if event.id == quit_id {
                     quit_now = true;
                 } else if event.id == show_id {
                     bring_front = true;
+                } else if event.id == bar_id {
+                    toggle_bar = true;
                 }
             }
             while let Ok(event) = TrayIconEvent::receiver().try_recv() {
@@ -55,13 +66,20 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) -> Result<(), String> {
                 }
             }
             while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-                if event.id == hotkey_id && event.state == HotKeyState::Pressed {
-                    bring_front = true;
+                if event.state == HotKeyState::Pressed {
+                    if event.id == hotkey_id {
+                        bring_front = true;
+                    } else if event.id == bar_hotkey_id {
+                        toggle_bar = true;
+                    }
                 }
             }
             if quit_now {
                 let _ = cx.update(|cx| cx.quit());
                 return;
+            }
+            if toggle_bar {
+                let _ = cx.update(crate::quick_bar::toggle);
             }
             if bring_front {
                 let _ = cx.update(|cx| {

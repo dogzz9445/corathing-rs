@@ -133,6 +133,28 @@ impl Board {
         self.widgets.iter().filter(move |w| is_known(&w.widget))
     }
 
+    /// 처음 실행할 때 들어 있는 두 번째 보드: 도구 위젯 모음.
+    pub fn tools() -> Self {
+        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement { widget: widget.into(), rect, title: None, state };
+        Board {
+            name: "도구".into(),
+            snap: 1,
+            widgets: vec![
+                w("basics.clipboard", Rect::new(0, 0, 320, 300), serde_json::json!({ "keep": false })),
+                w("basics.color", Rect::new(336, 0, 300, 196), Value::Null),
+                w("basics.qr", Rect::new(652, 0, 248, 300), serde_json::json!({ "text": "https://corathing.com" })),
+                w(
+                    "basics.opener",
+                    Rect::new(336, 212, 300, 188),
+                    serde_json::json!({ "entries": [
+                        { "kind": "link", "target": "https://github.com/dogzz9445/corathing-rs" },
+                        { "kind": "link", "target": "https://corathing.com" }
+                    ] }),
+                ),
+            ],
+        }
+    }
+
     /// 처음 실행할 때 보이는 예제 보드.
     pub fn sample() -> Self {
         let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement { widget: widget.into(), rect, title: None, state };

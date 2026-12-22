@@ -68,6 +68,7 @@ pub struct WorkspaceView {
     store: Option<PathBuf>,
     last_saved: String,
     notice: Option<SharedString>,
+    add_menu_open: bool,
     plugin_lines: Vec<SharedString>,
 }
 
@@ -90,6 +91,7 @@ impl WorkspaceView {
             store,
             last_saved,
             notice: notice.map(Into::into),
+            add_menu_open: false,
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
         this.rebuild_cards(window, cx);
@@ -376,12 +378,35 @@ impl Render for WorkspaceView {
                 .into_any_element(),
         );
 
-        // 위젯 추가 버튼
+        // 위젯 추가: "＋ 위젯" 을 누르면 목록이 펼쳐진다.
         let addable: Vec<(&'static str, &'static str)> =
             self.registry.widgets().iter().map(|w| (w.key(), w.display_name())).collect();
-        let add_buttons: Vec<AnyElement> = addable
+        let menu_items: Vec<AnyElement> = addable
             .into_iter()
             .map(|(key, name)| {
+                div()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(foreground)
+                    .hover(|d| d.bg(theme.secondary_hover))
+                    .child(name)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            this.add_menu_open = false;
+                            this.add_widget(key, w, cx);
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let add_menu = div()
+            .relative()
+            .child(
                 div()
                     .px_3()
                     .py_1()
@@ -391,11 +416,38 @@ impl Render for WorkspaceView {
                     .text_xs()
                     .text_color(foreground)
                     .hover(|d| d.bg(theme.secondary_hover))
-                    .child(format!("＋ {name}"))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.add_widget(key, w, cx)))
-                    .into_any_element()
-            })
-            .collect();
+                    .child("＋ 위젯")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.add_menu_open = !this.add_menu_open;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .when(self.add_menu_open, |d| {
+                d.child(
+                    gpui_kit::deferred(
+                        div()
+                            .absolute()
+                            .top(px(32.0))
+                            .right_0()
+                            .w(px(180.0))
+                            .p_1()
+                            .flex()
+                            .flex_col()
+                            .bg(card_bg)
+                            .border_1()
+                            .border_color(border)
+                            .rounded(px(12.0))
+                            .shadow_lg()
+                            .children(menu_items),
+                    )
+                    .with_priority(1),
+                )
+            });
+        let add_buttons = vec![add_menu.into_any_element()];
 
         // 카드
         let board = self.ws.current_board();
@@ -563,6 +615,15 @@ impl Render for WorkspaceView {
             .flex_col()
             .bg(background)
             .text_color(foreground)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                    if this.add_menu_open {
+                        this.add_menu_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(Self::on_drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_drag_end))
             .child(
@@ -587,6 +648,21 @@ impl Render for WorkspaceView {
                             .flex()
                             .gap_2()
                             .children(add_buttons)
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .bg(accent)
+                                    .text_color(theme.primary_foreground)
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .child("빠른 실행 바")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .px_3()

@@ -2,8 +2,9 @@
 # 리눅스에서 화면을 찍는다 (Xvfb 가상 화면). UI 를 바꿀 때 확인용.
 #   scripts/screenshot.sh [출력폴더] [C# 상태 파일]
 #   C# 상태 파일을 주면 먼저 가져온 뒤 그 보드를 찍는다 (import.png).
-# 필요: xvfb, imagemagick(import), xdotool, mesa-vulkan-drivers, 그리고 README 의 빌드 패키지.
-# 만드는 파일: board.png(처음 화면), drag.png(카드를 끄는 중), resize.png(크기 바꾸는 중)
+# 필요: xvfb, imagemagick(import), xdotool, xclip, mesa-vulkan-drivers, 그리고 README 의 빌드 패키지.
+# 만드는 파일: board.png(처음 화면), drag.png(카드를 끄는 중), resize.png(크기 바꾸는 중),
+#   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바)
 set -euo pipefail
 OUT="${1:-target/screenshots}"
 mkdir -p "$OUT"
@@ -44,4 +45,25 @@ import -window root "$OUT/resize.png"
 xdotool mouseup 1
 sleep 1
 import -window root "$OUT/after.png"
+# 도구 보드 (클립보드 기록·색 고르기·QR·열기)
+xdotool mousemove 144 99 click 1
+sleep 1
+if command -v xclip >/dev/null; then
+  for t in "회의실 예약 번호 4021" "https://github.com/dogzz9445/corathing-rs" "다음 주 화요일 3시"; do
+    printf '%s' "$t" | timeout 3 xclip -selection clipboard -loops 1 &
+    sleep 2.5
+  done
+  sleep 1
+fi
+import -window root "$OUT/tools.png"
+# 위젯 추가 목록
+xdotool mousemove 957 55 click 1
+sleep 1
+import -window root "$OUT/add-menu.png"
+xdotool mousemove 957 55 click 1
+sleep 1
+# 빠른 실행 바
+xdotool mousemove 1042 55 click 1
+sleep 3
+import -window root "$OUT/quick-bar.png"
 echo "saved to $OUT"

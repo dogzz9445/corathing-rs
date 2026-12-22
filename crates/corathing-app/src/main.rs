@@ -6,10 +6,12 @@
 //! `corathing --check-plugins` 는 창을 띄우지 않고 플러그인만 불러 보고 끝낸다 (CI 용).
 //! `corathing --import-csharp <파일>` 은 C# 판 상태 파일을 가져와 프로젝트로 붙인다.
 //!   `--no-window` 를 같이 주면 가져와서 저장만 하고 끝낸다.
+//! `corathing --show-quickbar` 는 켜자마자 빠른 실행 바를 연다 (화면 캡처용).
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
 
 mod desktop;
 mod plugins;
+mod quick_bar;
 mod theme;
 mod workspace_view;
 
@@ -94,9 +96,13 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     let smoke = args.iter().any(|a| a == "--smoke");
+    let show_quickbar = args.iter().any(|a| a == "--show-quickbar");
 
     let registry = Rc::new(loaded.registry);
     let (mut workspace, store, mut notice) = load_workspace();
+    if workspace.quick_bar.is_empty() {
+        workspace.quick_bar = corathing_sdk::corathing_core::quick::default_actions(dirs::home_dir().as_deref());
+    }
 
     if let Some(pos) = args.iter().position(|a| a == "--import-csharp") {
         let Some(file) = args.get(pos + 1) else {
@@ -127,6 +133,7 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::apply_neon(cx);
+        cx.set_global(quick_bar::QuickActions(workspace.quick_bar.clone()));
 
         let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
         let options = WindowOptions {
@@ -148,6 +155,9 @@ fn main() {
                     eprintln!("트레이·핫키: {reason}");
                 }
             });
+            if show_quickbar {
+                let _ = cx.update(quick_bar::open_bar);
+            }
             if smoke {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 let _ = cx.update(|cx| cx.quit());
