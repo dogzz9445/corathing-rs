@@ -12,6 +12,12 @@ pub fn next<'a>(prefix: &str, used: impl IntoIterator<Item = &'a str>) -> String
     (1..).map(|n| format!("{prefix}{n}")).find(|id| !used.contains(&id.as_str())).expect("안 쓴 번호가 있다")
 }
 
+/// `prefix` 뒤의 번호. 그 모양이 아니면 None (예: "ds12" → 12).
+pub fn number(prefix: &str, id: &str) -> Option<u64> {
+    let digits = id.strip_prefix(prefix)?;
+    if digits.starts_with('+') { None } else { digits.parse().ok() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

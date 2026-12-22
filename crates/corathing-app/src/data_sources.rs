@@ -7,8 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use corathing_sdk::Registry;
-use corathing_sdk::corathing_core::datasource::DataSourceDef;
-use corathing_sdk::corathing_core::ids;
+use corathing_sdk::corathing_core::datasource::{DataSourceDef, SOURCE_PREFIX};
+use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live::{self, Hub, Running, Sources};
 use gpui_kit::{App, Global};
 use serde_json::Value as Json;
@@ -16,6 +16,11 @@ use serde_json::Value as Json;
 /// 본체가 불러온 플러그인 목록. 데이터소스 창이 종류를 고를 때 쓴다.
 pub struct AppRegistry(pub Rc<Registry>);
 impl Global for AppRegistry {}
+
+/// 마지막으로 쓴 데이터소스 번호. 지운 번호를 다시 쓰면 옛 카드가 새 데이터소스에 붙으므로 늘 늘어나기만 한다.
+#[derive(Default)]
+struct LastNumber(u64);
+impl Global for LastNumber {}
 
 pub fn registry(cx: &App) -> Option<Rc<Registry>> {
     cx.try_global::<AppRegistry>().map(|r| r.0.clone())
@@ -42,8 +47,9 @@ fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
 }
 
 /// 처음 켤 때: 작업 공간의 데이터소스를 모두 띄운다.
-pub fn start_all(defs: &[DataSourceDef], registry: Rc<Registry>, cx: &mut App) {
-    let running: Vec<Running> = defs.iter().map(|d| start(d, &registry, cx)).collect();
+pub fn start_all(ws: &Workspace, registry: Rc<Registry>, cx: &mut App) {
+    cx.set_global(LastNumber(ws.last_source_number()));
+    let running: Vec<Running> = ws.data_sources.iter().map(|d| start(d, &registry, cx)).collect();
     cx.set_global(Sources(running));
     cx.set_global(AppRegistry(registry));
     live::bump_generation(cx);
@@ -66,8 +72,9 @@ pub fn collect(cx: &App) -> Vec<DataSourceDef> {
 pub fn add(kind: &str, cx: &mut App) -> Option<String> {
     let registry = registry(cx)?;
     let factory = registry.find_source(kind)?;
-    let existing = list_ids(cx);
-    let id = ids::next("ds", existing.iter().map(String::as_str));
+    let last = cx.default_global::<LastNumber>();
+    last.0 += 1;
+    let id = format!("{SOURCE_PREFIX}{}", last.0);
     let names = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
     let base = factory.default_name();
     let name = std::iter::once(base.to_string())
@@ -79,10 +86,6 @@ pub fn add(kind: &str, cx: &mut App) -> Option<String> {
     cx.default_global::<Sources>().0.push(running);
     live::bump_generation(cx);
     Some(id)
-}
-
-fn list_ids(cx: &App) -> Vec<String> {
-    cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.id.clone()).collect()).unwrap_or_default()
 }
 
 pub fn remove(id: &str, cx: &mut App) {

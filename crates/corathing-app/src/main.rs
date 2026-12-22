@@ -95,7 +95,7 @@ fn main() {
         theme::apply_neon(cx);
         cx.set_global(quick_bar::QuickActions(workspace.quick_bar.clone()));
         cx.set_global(app_settings::AppSettings(workspace.settings.clone()));
-        data_sources::start_all(&workspace.data_sources, registry.clone(), cx);
+        data_sources::start_all(&workspace, registry.clone(), cx);
 
         let bounds = app_settings::startup_bounds(&workspace.settings, cx);
         let options = chrome::window_options(bounds, "Corathing");
