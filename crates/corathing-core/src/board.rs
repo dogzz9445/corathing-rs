@@ -146,6 +146,25 @@ impl Rect {
     }
 }
 
+/// `order[새 자리] = 옛 자리` 대로 목록을 섞는다. 개수가 다르면 그대로 둔다.
+pub fn permute<T>(items: &mut Vec<T>, order: &[usize]) {
+    if order.len() != items.len() {
+        return;
+    }
+    let mut old: Vec<Option<T>> = items.drain(..).map(Some).collect();
+    items.extend(order.iter().filter_map(|&i| old.get_mut(i).and_then(Option::take)));
+}
+
+/// `indices` 자리의 것을 목록에서 뺀다.
+pub fn remove_indices<T>(items: &mut Vec<T>, indices: &[usize]) {
+    let mut i = 0;
+    items.retain(|_| {
+        let keep = !indices.contains(&i);
+        i += 1;
+        keep
+    });
+}
+
 impl Board {
     pub fn empty(name: impl Into<String>) -> Self {
         Board { name: name.into(), snap: 1, widgets: Vec::new() }
@@ -239,11 +258,7 @@ impl Board {
 
     /// `order[새 자리] = 옛 자리` 대로 위젯 순서를 바꾼다.
     pub fn reorder(&mut self, order: &[usize]) {
-        if order.len() != self.widgets.len() {
-            return;
-        }
-        let mut old: Vec<Option<WidgetPlacement>> = self.widgets.drain(..).map(Some).collect();
-        self.widgets = order.iter().filter_map(|&i| old.get_mut(i).and_then(Option::take)).collect();
+        permute(&mut self.widgets, order);
     }
 
     /// 위젯을 복제해 맨 위에 붙인다. 위치는 `dx`, `dy` 만큼 비킨다. 새 위젯의 자리를 돌려준다.
@@ -296,12 +311,7 @@ impl Board {
     /// 여러 위젯을 지운다. 지운 수를 돌려준다.
     pub fn remove_many(&mut self, indices: &[usize]) -> usize {
         let before = self.widgets.len();
-        let mut i = 0;
-        self.widgets.retain(|_| {
-            let keep = !indices.contains(&i);
-            i += 1;
-            keep
-        });
+        remove_indices(&mut self.widgets, indices);
         before - self.widgets.len()
     }
 

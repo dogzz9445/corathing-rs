@@ -14,7 +14,7 @@ use crate::ui::Palette;
 impl WorkspaceView {
     /// 카드 설정 창을 연다 (레이어 창은 닫는다).
     pub(super) fn open_options(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(&id) = self.ids.get(index) else { return };
+        let Some(id) = self.slots.get(index).map(|s| s.id) else { return };
         self.sync_states(cx);
         self.options_for = Some(id);
         self.layers_open = false;
@@ -72,7 +72,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn set_title(&mut self, id: u64, title: String, cx: &mut Context<Self>) {
-        let Some(index) = self.ids.iter().position(|&i| i == id) else { return };
+        let Some(index) = self.index_of(id) else { return };
         if self.last_option_key != Some((id, "title")) {
             self.record(cx);
             self.last_option_key = Some((id, "title"));
@@ -83,7 +83,7 @@ impl WorkspaceView {
 
     /// 카드 설정 한 칸을 바꾸고 위젯을 새로 만든다.
     pub(super) fn set_option(&mut self, id: u64, key: &'static str, value: Json, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.ids.iter().position(|&i| i == id) else { return };
+        let Some(index) = self.index_of(id) else { return };
         if self.last_option_key != Some((id, key)) {
             self.record(cx);
             self.last_option_key = Some((id, key));
@@ -112,7 +112,7 @@ impl WorkspaceView {
             }
         }
         let placement = self.ws.current_board().widgets[index].clone();
-        self.cards[index] = self.make_card(&placement, window, cx);
+        self.slots[index].card = self.make_card(&placement, window, cx);
         cx.notify();
     }
 }
@@ -150,7 +150,7 @@ fn matches_filter(filter: &PointFilter, kind: ValueKind, writable: bool) -> bool
 
 /// 설정 창이 보여 주는 카드의 지금 값.
 struct CardOptions<'a> {
-    /// 카드 번호 (자리가 아니라 `ids` 의 값).
+    /// 카드 번호 (자리가 아니라 `Slot::id`).
     id: u64,
     state: &'a Json,
     /// 고른 데이터소스 id. 없으면 빈 글자.
@@ -245,7 +245,7 @@ impl WorkspaceView {
     /// 열려 있으면 그린다. 보여 주던 카드가 지워졌으면 그리지 않는다.
     pub(super) fn options_panel(&self, p: &Palette, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let id = self.options_for?;
-        let index = self.ids.iter().position(|&i| i == id)?;
+        let index = self.index_of(id)?;
         let placement = &self.ws.current_board().widgets[index];
         let factory = self.registry.find(&placement.widget);
         let kind_name = factory.map(|f| f.display_name()).unwrap_or(&placement.widget);

@@ -52,10 +52,18 @@ enum Card {
     Failed { key: SharedString },
 }
 
+/// 보드 목록의 같은 자리에 있는 위젯의 화면 쪽.
+struct Slot {
+    /// 앱을 켠 동안만 쓰는 번호. 순서가 바뀌거나 되돌려도 같은 카드를 찾으려고 붙인다.
+    id: u64,
+    card: Card,
+}
+
 pub struct WorkspaceView {
     ws: Workspace,
     registry: Rc<Registry>,
-    cards: Vec<Card>,
+    /// 지금 보드의 `widgets` 와 같은 순서, 같은 개수.
+    slots: Vec<Slot>,
     drag: Option<Drag>,
     /// 고른 카드 (보드 목록의 자리).
     selected: Vec<usize>,
@@ -64,8 +72,6 @@ pub struct WorkspaceView {
     /// 방향키·Delete 등을 받는다. 카드 안 입력칸에 커서가 있을 때는 받지 않는다.
     focus: FocusHandle,
     layers_open: bool,
-    /// 카드마다 붙인 번호 (cards 와 같은 순서). 되돌릴 때 같은 카드를 다시 쓰려고.
-    ids: Vec<u64>,
     next_id: u64,
     history: History<Snapshot>,
     /// 방향키로 잇달아 옮기는 중이면 한 번으로 기록한다.
@@ -98,13 +104,12 @@ impl WorkspaceView {
         let mut this = Self {
             ws,
             registry,
-            cards: Vec::new(),
+            slots: Vec::new(),
             drag: None,
             selected: Vec::new(),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
             layers_open: false,
-            ids: Vec::new(),
             next_id: 1,
             history: History::default(),
             nudging: false,
@@ -157,19 +162,23 @@ impl WorkspaceView {
         }
     }
 
-    fn new_id(&mut self) -> u64 {
+    fn new_slot(&mut self, placement: &WidgetPlacement, window: &mut Window, cx: &mut Context<Self>) -> Slot {
         self.next_id += 1;
-        self.next_id
+        Slot { id: self.next_id, card: self.make_card(placement, window, cx) }
+    }
+
+    /// 번호로 카드의 지금 자리를 찾는다.
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.slots.iter().position(|s| s.id == id)
     }
 
     /// 보드를 바꾸거나 새로 읽었을 때: 카드를 모두 새로 만들고 되돌리기 기록을 지운다.
     fn rebuild_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let placements = self.ws.current_board().widgets.clone();
-        self.cards = placements.iter().map(|p| self.make_card(p, window, cx)).collect();
-        self.ids = (0..self.cards.len()).map(|_| self.new_id()).collect();
+        self.slots = placements.iter().map(|p| self.new_slot(p, window, cx)).collect();
         self.history.clear();
         self.nudging = false;
-        let count = self.cards.len();
+        let count = self.slots.len();
         self.selected.retain(|&i| i < count);
     }
 
@@ -178,8 +187,8 @@ impl WorkspaceView {
         self.sync_states(cx);
         let placements = self.ws.current_board().widgets.clone();
         for (index, placement) in placements.iter().enumerate() {
-            if placement.state.get("source").is_some() && index < self.cards.len() {
-                self.cards[index] = self.make_card(placement, window, cx);
+            if placement.state.get("source").is_some() && index < self.slots.len() {
+                self.slots[index].card = self.make_card(placement, window, cx);
             }
         }
         cx.notify();
@@ -189,9 +198,9 @@ impl WorkspaceView {
     /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다.
     fn sync_states(&mut self, cx: &Context<Self>) {
         let states: Vec<Option<serde_json::Value>> = self
-            .cards
+            .slots
             .iter()
-            .map(|card| match card {
+            .map(|slot| match &slot.card {
                 Card::Widget { instance, .. } => catch_unwind(AssertUnwindSafe(|| instance.save(cx))).ok().flatten(),
                 _ => None,
             })

@@ -1,22 +1,13 @@
 //! 보드 고치기: 위젯 추가·삭제·복제, 순서, 그룹, 맞춤, 잠금·숨기기와 고르기.
 //! 바꾸기 바로 전에 `record` 로 되돌리기 기록을 남긴다.
 
-use corathing_sdk::corathing_core::board::{Align, Arrange, Distribute};
+use corathing_sdk::corathing_core::board::{Align, Arrange, Board, Distribute, permute, remove_indices};
 use gpui_kit::{Context, Modifiers, Window};
 
 use super::WorkspaceView;
 
 /// 새 위젯을 둘 때 다른 위젯과 띄울 간격 (px).
 const GAP: u32 = 16;
-
-/// `order[새 자리] = 옛 자리` 대로 목록을 섞는다.
-fn permute<T>(items: &mut Vec<T>, order: &[usize]) {
-    if order.len() != items.len() {
-        return;
-    }
-    let mut old: Vec<Option<T>> = items.drain(..).map(Some).collect();
-    items.extend(order.iter().filter_map(|&i| old.get_mut(i).and_then(Option::take)));
-}
 
 impl WorkspaceView {
     pub(super) fn add_widget(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -29,28 +20,15 @@ impl WorkspaceView {
         let rect = board.free_rect(w, h, area, GAP);
         let index = board.add_widget(key, rect, state);
         let placement = board.widgets[index].clone();
-        let card = self.make_card(&placement, window, cx);
-        self.cards.push(card);
-        let id = self.new_id();
-        self.ids.push(id);
+        let slot = self.new_slot(&placement, window, cx);
+        self.slots.push(slot);
         self.selected = vec![index];
         cx.notify();
     }
 
     pub(super) fn remove_many(&mut self, indices: &[usize], cx: &mut Context<Self>) {
         self.record(cx);
-        let mut i = 0;
-        self.cards.retain(|_| {
-            let keep = !indices.contains(&i);
-            i += 1;
-            keep
-        });
-        let mut i = 0;
-        self.ids.retain(|_| {
-            let keep = !indices.contains(&i);
-            i += 1;
-            keep
-        });
+        remove_indices(&mut self.slots, indices);
         self.ws.current_board_mut().remove_many(indices);
         self.selected.clear();
         cx.notify();
@@ -71,8 +49,7 @@ impl WorkspaceView {
         self.record(cx);
         let picked = self.selected.clone();
         let order = self.ws.current_board_mut().arrange(&picked, how);
-        permute(&mut self.cards, &order);
-        permute(&mut self.ids, &order);
+        permute(&mut self.slots, &order);
         self.selected = order.iter().enumerate().filter(|(_, old)| picked.contains(old)).map(|(new, _)| new).collect();
         cx.notify();
     }
@@ -106,33 +83,28 @@ impl WorkspaceView {
 
     /// 맞추기 (두 덩어리 이상, 그룹은 한 덩어리).
     pub(super) fn align(&mut self, how: Align, cx: &mut Context<Self>) {
-        self.tool_menu = None;
-        let picked = self.selected.clone();
-        let mut trial = self.ws.current_board().clone();
-        if trial.align(&picked, how) == 0 {
-            self.notice = Some("맞출 것이 없어요. 잠기지 않은 카드나 그룹을 두 개 이상 골라 주세요".into());
-            cx.notify();
-            return;
-        }
-        self.notice = None;
-        self.record(cx);
-        self.ws.current_board_mut().align(&picked, how);
-        cx.notify();
+        self.tidy("맞출 것이 없어요. 잠기지 않은 카드나 그룹을 두 개 이상 골라 주세요", |board, picked| board.align(picked, how), cx);
     }
 
     /// 같은 간격으로 늘어놓기 (세 덩어리 이상).
     pub(super) fn distribute(&mut self, how: Distribute, cx: &mut Context<Self>) {
+        self.tidy(
+            "간격을 맞추려면 잠기지 않은 카드나 그룹을 세 개 이상 골라 주세요 (이미 같은 간격이면 그대로예요)",
+            |board, picked| board.distribute(picked, how),
+            cx,
+        );
+    }
+
+    /// `change` 가 움직인 것이 있을 때만 되돌리기 기록을 남기고 보드에 넣는다. 없으면 `nothing` 을 알린다.
+    fn tidy(&mut self, nothing: &'static str, change: impl Fn(&mut Board, &[usize]) -> usize, cx: &mut Context<Self>) {
         self.tool_menu = None;
-        let picked = self.selected.clone();
-        let mut trial = self.ws.current_board().clone();
-        if trial.distribute(&picked, how) == 0 {
-            self.notice = Some("간격을 맞추려면 잠기지 않은 카드나 그룹을 세 개 이상 골라 주세요 (이미 같은 간격이면 그대로예요)".into());
-            cx.notify();
-            return;
+        if change(&mut self.ws.current_board().clone(), &self.selected) == 0 {
+            self.notice = Some(nothing.into());
+        } else {
+            self.notice = None;
+            self.record(cx);
+            change(self.ws.current_board_mut(), &self.selected);
         }
-        self.notice = None;
-        self.record(cx);
-        self.ws.current_board_mut().distribute(&picked, how);
         cx.notify();
     }
 
@@ -145,10 +117,8 @@ impl WorkspaceView {
         let new = self.ws.current_board_mut().duplicate(indices, dx, dy);
         for &i in &new {
             let placement = self.ws.current_board().widgets[i].clone();
-            let card = self.make_card(&placement, window, cx);
-            self.cards.push(card);
-            let id = self.new_id();
-            self.ids.push(id);
+            let slot = self.new_slot(&placement, window, cx);
+            self.slots.push(slot);
         }
         self.selected = new;
         cx.notify();

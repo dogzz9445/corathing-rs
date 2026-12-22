@@ -69,12 +69,12 @@ impl WorkspaceView {
 
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut lifted: Vec<AnyElement> = Vec::new();
-        for (index, (placement, card)) in board.widgets.iter().zip(&self.cards).enumerate() {
+        for (index, (placement, slot)) in board.widgets.iter().zip(&self.slots).enumerate() {
             if placement.hidden {
                 continue;
             }
             let (shown, dragging) = plan.shown(index, placement.rect);
-            let element = self.card(index, placement, card, shown, dragging, p, cx);
+            let element = self.card(index, placement, &slot.card, shown, dragging, p, cx);
             // 끄는 카드는 다른 카드 위에 그린다 (놓으면 레이어 순서는 그대로).
             if dragging { lifted.push(element) } else { cards.push(element) }
         }

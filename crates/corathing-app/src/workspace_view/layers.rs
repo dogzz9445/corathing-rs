@@ -46,7 +46,7 @@ impl WorkspaceView {
         if let Some(title) = &placement.title {
             return title.clone().into();
         }
-        match self.cards.get(index) {
+        match self.slots.get(index).map(|s| &s.card) {
             Some(Card::Widget { title, .. }) => title.clone(),
             Some(Card::Missing { key } | Card::Failed { key }) => key.clone(),
             None => placement.widget.clone().into(),

@@ -213,3 +213,84 @@ fn others(widgets: &[WidgetPlacement], moving: &[usize]) -> Vec<Rect> {
         .map(|(_, w)| w.rect)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{point, px};
+    use serde_json::Value;
+
+    const FREE: Modifiers = Modifiers { control: false, alt: false, shift: false, platform: false, function: false };
+
+    fn board(rects: &[(i32, i32, u32, u32)]) -> Vec<WidgetPlacement> {
+        rects.iter().map(|&(x, y, w, h)| WidgetPlacement::new("t", Rect::new(x, y, w, h), Value::Null)).collect()
+    }
+
+    fn drag(kind: DragKind, delta: (f32, f32), modifiers: Modifiers) -> Drag {
+        let delta = point(px(delta.0), px(delta.1));
+        Drag { kind, start: Point::default(), delta, modifiers, moved: true, click: ClickAction::Nothing }
+    }
+
+    fn move_all(widgets: &[WidgetPlacement], delta: (f32, f32), modifiers: Modifiers) -> Drag {
+        let origins = widgets.iter().map(|w| w.rect).collect();
+        drag(DragKind::Move { anchor: 0, indices: (0..widgets.len()).collect(), origins }, delta, modifiers)
+    }
+
+    #[test]
+    fn shift_moves_along_the_longer_side_only() {
+        let w = board(&[(100, 100, 100, 100)]);
+        let plan = move_all(&w, (30.0, 12.0), Modifiers { shift: true, ..FREE }).plan(&w, 1);
+        assert_eq!(plan.moving.unwrap().delta, (30, 0));
+        let plan = move_all(&w, (12.0, -30.0), Modifiers { shift: true, ..FREE }).plan(&w, 1);
+        assert_eq!(plan.moving.unwrap().delta, (0, -30));
+    }
+
+    #[test]
+    fn alt_turns_off_grid_and_guides() {
+        let mut w = board(&[(0, 0, 100, 100)]);
+        let grid = move_all(&w, (13.0, 0.0), FREE).plan(&w, 8);
+        assert_eq!(grid.moving.unwrap().delta, (16, 0));
+        let free = move_all(&w, (13.0, 0.0), Modifiers { alt: true, ..FREE }).plan(&w, 8);
+        assert_eq!(free.moving.unwrap().delta, (13, 0));
+
+        // 옆 카드 왼쪽 끝(300)까지 4px 남기고 놓는다.
+        w.push(WidgetPlacement::new("t", Rect::new(300, 300, 100, 100), Value::Null));
+        let one = |modifiers| drag(DragKind::Move { anchor: 0, indices: vec![0], origins: vec![w[0].rect] }, (296.0, 0.0), modifiers);
+        let snapped = one(FREE).plan(&w, 1);
+        assert_eq!(snapped.moving.unwrap().delta, (300, 0));
+        assert!(!snapped.guides.is_empty());
+        let free = one(Modifiers { alt: true, ..FREE }).plan(&w, 1);
+        assert_eq!(free.moving.unwrap().delta, (296, 0));
+        assert!(free.guides.is_empty());
+    }
+
+    #[test]
+    fn copying_leaves_the_original_in_place() {
+        let w = board(&[(0, 0, 100, 100), (400, 400, 100, 100)]);
+        let kind = || DragKind::Move { anchor: 0, indices: vec![0], origins: vec![w[0].rect] };
+        let copy = drag(kind(), (150.0, 40.0), Modifiers { control: true, alt: true, ..FREE }).plan(&w, 1);
+        assert_eq!(copy.shown(0, w[0].rect), (w[0].rect, true));
+        assert_eq!(copy.moving.unwrap().delta, (150, 40));
+        let moved = drag(kind(), (150.0, 40.0), Modifiers { alt: true, ..FREE }).plan(&w, 1);
+        assert_eq!(moved.shown(0, w[0].rect), (Rect::new(150, 40, 100, 100), true));
+        assert_eq!(moved.shown(1, w[1].rect), (w[1].rect, false));
+    }
+
+    #[test]
+    fn resize_keeps_ratio_or_center() {
+        let w = board(&[(100, 100, 200, 100)]);
+        let resize = |modifiers| drag(DragKind::Resize { index: 0, origin: w[0].rect }, (40.0, 0.0), modifiers).plan(&w, 1).resizing.unwrap().1;
+        assert_eq!(resize(FREE), Rect::new(100, 100, 240, 100));
+        assert_eq!(resize(Modifiers { shift: true, ..FREE }), Rect::new(100, 100, 240, 120));
+        assert_eq!(resize(Modifiers { control: true, ..FREE }), Rect::new(60, 100, 280, 100));
+    }
+
+    #[test]
+    fn labels_say_which_keys_are_held() {
+        let w = board(&[(0, 0, 100, 100), (400, 400, 100, 100)]);
+        let d = move_all(&w, (10.0, 20.0), Modifiers { control: true, alt: true, ..FREE });
+        let moving = d.plan(&w, 1).moving.unwrap();
+        assert_eq!(d.move_label(Rect::new(10, 20, 100, 100), &moving), "x 10  y 20  ·  2개  ·  복제  ·  맞춤 끔");
+        assert_eq!(d.resize_label(Rect::new(0, 0, 30, 40)), "30 × 40  ·  가운데 기준  ·  맞춤 끔");
+    }
+}
