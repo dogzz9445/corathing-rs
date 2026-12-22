@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// 데이터소스 id 의 앞부분: `ds1`, `ds2` …
+pub const SOURCE_PREFIX: &str = "ds";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DataSourceDef {
     /// 바뀌지 않는 id. 위젯 설정의 `source` 에 이 값이 들어간다.

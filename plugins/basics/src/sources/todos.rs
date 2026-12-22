@@ -5,7 +5,7 @@ use corathing_sdk::live::{ActionInfo, ActionResult, Args, DataSource, DataSource
 use gpui_kit::{App, Entity};
 use serde_json::Value as Json;
 
-use super::common::arg;
+use super::common::{arg, first_config, next_config};
 
 const CLEAR_DONE: &str = "clear_done";
 
@@ -25,7 +25,7 @@ impl DataSourceFactory for TodosFactory {
         serde_json::to_value(Todos::default()).unwrap_or_default()
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let data: Todos = serde_json::from_value(config.clone()).unwrap_or_default();
+        let data: Todos = first_config(config);
         let source = TodosSource { data };
         source.publish(&hub, cx);
         Box::new(source)
@@ -87,9 +87,7 @@ impl DataSource for TodosSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        if let Ok(data) = serde_json::from_value(config.clone()) {
-            self.data = data;
-        }
+        self.data = next_config(config, &self.data);
         self.publish(hub, cx);
     }
 }

@@ -26,19 +26,19 @@ mod options;
 mod toolbar;
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use corathing_sdk::corathing_core::board::WidgetPlacement;
+use corathing_sdk::corathing_core::board::{Board, WidgetPlacement};
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live;
-use corathing_sdk::{Registry, WidgetInstance};
+use corathing_sdk::{Registry, WidgetInstance, guard};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div};
+use gpui_kit::{App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div};
 
 use self::drag::Drag;
 use self::history::Snapshot;
@@ -49,7 +49,8 @@ enum Card {
     Widget { title: SharedString, instance: WidgetInstance },
     /// 등록되지 않은 위젯. 상태는 파일에 그대로 둔다.
     Missing { key: SharedString },
-    Failed { key: SharedString },
+    /// 만들다가 panic 이 난 위젯.
+    Failed { key: SharedString, error: SharedString },
 }
 
 /// 보드 목록의 같은 자리에 있는 위젯의 화면 쪽.
@@ -64,6 +65,9 @@ pub struct WorkspaceView {
     registry: Rc<Registry>,
     /// 지금 보드의 `widgets` 와 같은 순서, 같은 개수.
     slots: Vec<Slot>,
+    /// 한 번 열었던 다른 보드들의 카드. 살려 두어야 타이머가 계속 가고 쓰던 글이 남는다.
+    /// 열쇠는 (프로젝트, 보드) 자리다. 보드는 뒤에 더하기만 하므로 자리가 바뀌지 않는다.
+    parked: HashMap<(usize, usize), Vec<Slot>>,
     drag: Option<Drag>,
     /// 고른 카드 (보드 목록의 자리).
     selected: Vec<usize>,
@@ -105,6 +109,7 @@ impl WorkspaceView {
             ws,
             registry,
             slots: Vec::new(),
+            parked: HashMap::new(),
             drag: None,
             selected: Vec::new(),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -124,7 +129,7 @@ impl WorkspaceView {
             tool_menu: None,
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
-        this.rebuild_cards(window, cx);
+        this.slots = this.cards_of_board(window, cx);
         // 데이터소스를 더하거나 지우면, 데이터소스에 붙은 카드를 새로 만든다.
         cx.observe_global_in::<live::SourcesGeneration>(window, |this, window, cx| this.refresh_bound_cards(window, cx)).detach();
         // 창을 옮기거나 크기를 바꾸면 "지난 자리" 로 기억한다.
@@ -152,10 +157,9 @@ impl WorkspaceView {
     fn make_card(&self, placement: &WidgetPlacement, window: &mut Window, cx: &mut Context<Self>) -> Card {
         match self.registry.find(&placement.widget) {
             Some(factory) => {
-                let made = catch_unwind(AssertUnwindSafe(|| factory.create(&placement.state, window, cx)));
-                match made {
+                match guard::run(cx, |cx| factory.create(&placement.state, window, cx)) {
                     Ok(instance) => Card::Widget { title: factory.display_name().into(), instance },
-                    Err(_) => Card::Failed { key: placement.widget.clone().into() },
+                    Err(error) => Card::Failed { key: placement.widget.clone().into(), error: error.into() },
                 }
             }
             None => Card::Missing { key: placement.widget.clone().into() },
@@ -172,44 +176,70 @@ impl WorkspaceView {
         self.slots.iter().position(|s| s.id == id)
     }
 
-    /// 보드를 바꾸거나 새로 읽었을 때: 카드를 모두 새로 만들고 되돌리기 기록을 지운다.
-    fn rebuild_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placements = self.ws.current_board().widgets.clone();
-        self.slots = placements.iter().map(|p| self.new_slot(p, window, cx)).collect();
-        self.history.clear();
-        self.nudging = false;
-        let count = self.slots.len();
-        self.selected.retain(|&i| i < count);
+    /// 지금 보드의 자리.
+    fn board_key(&self) -> (usize, usize) {
+        let project = self.ws.selected_project;
+        (project, self.ws.projects[project].selected_workflow)
     }
 
-    /// 데이터소스에 붙은 카드만 새로 만든다 (자리·번호·되돌리기 기록은 그대로).
+    /// 지금 보드의 카드. 전에 열었으면 그때 카드를 그대로 쓴다.
+    fn cards_of_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Slot> {
+        if let Some(slots) = self.parked.remove(&self.board_key()) {
+            return slots;
+        }
+        let placements = self.ws.current_board().widgets.clone();
+        placements.iter().map(|p| self.new_slot(p, window, cx)).collect()
+    }
+
+    /// `change` 로 다른 보드를 고르고 그 카드를 보인다. 떠나는 보드의 카드는 살려 두고, 되돌리기 기록은 지운다.
+    fn switch_board(&mut self, change: impl FnOnce(&mut Workspace), window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_states(cx);
+        self.close_options(cx);
+        let left = self.board_key();
+        let slots = std::mem::take(&mut self.slots);
+        self.parked.insert(left, slots);
+        change(&mut self.ws);
+        self.ws.fix_selection();
+        self.slots = self.cards_of_board(window, cx);
+        self.selected.clear();
+        self.history.clear();
+        self.nudging = false;
+        cx.notify();
+    }
+
+    /// 데이터소스에 붙은 카드만 새로 만든다 (자리·번호·되돌리기 기록은 그대로). 보이지 않는 보드의 카드도 같이 한다.
     fn refresh_bound_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_states(cx);
-        let placements = self.ws.current_board().widgets.clone();
-        for (index, placement) in placements.iter().enumerate() {
-            if placement.state.get("source").is_some() && index < self.slots.len() {
-                self.slots[index].card = self.make_card(placement, window, cx);
-            }
+        let slots = std::mem::take(&mut self.slots);
+        self.slots = self.rebind(slots, self.board_key(), window, cx);
+        for (key, slots) in std::mem::take(&mut self.parked) {
+            let slots = self.rebind(slots, key, window, cx);
+            self.parked.insert(key, slots);
         }
         cx.notify();
     }
 
-
-    /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다.
-    fn sync_states(&mut self, cx: &Context<Self>) {
-        let states: Vec<Option<serde_json::Value>> = self
-            .slots
-            .iter()
-            .map(|slot| match &slot.card {
-                Card::Widget { instance, .. } => catch_unwind(AssertUnwindSafe(|| instance.save(cx))).ok().flatten(),
-                _ => None,
-            })
-            .collect();
-        let board = self.ws.current_board_mut();
-        for (placement, state) in board.widgets.iter_mut().zip(states) {
-            if let Some(state) = state {
-                placement.state = state;
+    fn rebind(&self, mut slots: Vec<Slot>, (project, board): (usize, usize), window: &mut Window, cx: &mut Context<Self>) -> Vec<Slot> {
+        for (slot, placement) in slots.iter_mut().zip(&self.ws.projects[project].workflows[board].widgets) {
+            if placement.state.get("source").is_some() {
+                slot.card = self.make_card(placement, window, cx);
             }
+        }
+        slots
+    }
+
+    /// 멈춘 위젯을 저장된 상태로 새로 만든다.
+    fn restart_card(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(placement) = self.ws.current_board().widgets.get(index).cloned() else { return };
+        self.slots[index].card = self.make_card(&placement, window, cx);
+        cx.notify();
+    }
+
+    /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다. 보이지 않는 보드의 카드도 같이 한다.
+    fn sync_states(&mut self, cx: &Context<Self>) {
+        save_cards(&self.slots, self.ws.current_board_mut(), cx);
+        for (&(project, board), slots) in &self.parked {
+            save_cards(slots, &mut self.ws.projects[project].workflows[board], cx);
         }
     }
 
@@ -238,44 +268,24 @@ impl WorkspaceView {
     }
 
     fn select_project(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index == self.ws.selected_project {
-            return;
+        if index != self.ws.selected_project {
+            self.switch_board(|ws| ws.selected_project = index, window, cx);
         }
-        self.sync_states(cx);
-        self.ws.selected_project = index;
-        self.selected.clear();
-        self.ws.fix_selection();
-        self.rebuild_cards(window, cx);
-        cx.notify();
     }
 
     fn select_workflow(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_states(cx);
-        let project = &mut self.ws.projects[self.ws.selected_project];
-        if index == project.selected_workflow {
-            return;
+        let (project, board) = self.board_key();
+        if index != board {
+            self.switch_board(|ws| ws.projects[project].selected_workflow = index, window, cx);
         }
-        project.selected_workflow = index;
-        self.selected.clear();
-        self.ws.fix_selection();
-        self.rebuild_cards(window, cx);
-        cx.notify();
     }
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_states(cx);
-        self.selected.clear();
-        self.ws.add_project();
-        self.rebuild_cards(window, cx);
-        cx.notify();
+        self.switch_board(Workspace::add_project, window, cx);
     }
 
     fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_states(cx);
-        self.selected.clear();
-        self.ws.add_workflow();
-        self.rebuild_cards(window, cx);
-        cx.notify();
+        self.switch_board(Workspace::add_workflow, window, cx);
     }
 }
 
@@ -326,5 +336,18 @@ impl Render for WorkspaceView {
                     .children(self.notice.clone().map(|n| div().text_color(p.accent).child(n)))
                     .children(self.plugin_lines.iter().cloned()),
             )
+    }
+}
+
+/// 카드마다 지금 상태를 `board` 의 같은 자리에 적는다. 멈춘 위젯은 마지막으로 저장한 상태를 그대로 둔다.
+fn save_cards(slots: &[Slot], board: &mut Board, cx: &App) {
+    for (placement, slot) in board.widgets.iter_mut().zip(slots) {
+        let Card::Widget { instance, .. } = &slot.card else { continue };
+        if instance.failed().is_some() {
+            continue;
+        }
+        if let Ok(Some(state)) = guard::catch(|| instance.save(cx)) {
+            placement.state = state;
+        }
     }
 }

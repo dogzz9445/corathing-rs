@@ -6,9 +6,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use corathing_sdk::Registry;
-use corathing_sdk::corathing_core::datasource::DataSourceDef;
-use corathing_sdk::corathing_core::ids;
+use corathing_sdk::{Registry, guard};
+use corathing_sdk::corathing_core::datasource::{DataSourceDef, SOURCE_PREFIX};
+use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live::{self, Hub, Running, Sources};
 use gpui_kit::{App, Global};
 use serde_json::Value as Json;
@@ -17,6 +17,11 @@ use serde_json::Value as Json;
 pub struct AppRegistry(pub Rc<Registry>);
 impl Global for AppRegistry {}
 
+/// 마지막으로 쓴 데이터소스 번호. 지운 번호를 다시 쓰면 옛 카드가 새 데이터소스에 붙으므로 늘 늘어나기만 한다.
+#[derive(Default)]
+struct LastNumber(u64);
+impl Global for LastNumber {}
+
 pub fn registry(cx: &App) -> Option<Rc<Registry>> {
     cx.try_global::<AppRegistry>().map(|r| r.0.clone())
 }
@@ -24,8 +29,7 @@ pub fn registry(cx: &App) -> Option<Rc<Registry>> {
 fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
     let hub = Hub::new(cx);
     let source = registry.find_source(&def.kind).map(|factory| {
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory.create(&def.config, hub.clone(), cx)));
-        made.ok()
+        guard::run(cx, |cx| factory.create(&def.config, hub.clone(), cx)).ok()
     });
     let source = match source {
         Some(Some(s)) => Some(Rc::new(RefCell::new(s))),
@@ -42,22 +46,28 @@ fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
 }
 
 /// 처음 켤 때: 작업 공간의 데이터소스를 모두 띄운다.
-pub fn start_all(defs: &[DataSourceDef], registry: Rc<Registry>, cx: &mut App) {
-    let running: Vec<Running> = defs.iter().map(|d| start(d, &registry, cx)).collect();
+pub fn start_all(ws: &Workspace, registry: Rc<Registry>, cx: &mut App) {
+    cx.set_global(LastNumber(ws.last_source_number()));
+    let running: Vec<Running> = ws.data_sources.iter().map(|d| start(d, &registry, cx)).collect();
     cx.set_global(Sources(running));
     cx.set_global(AppRegistry(registry));
     live::bump_generation(cx);
 }
 
-/// 저장할 목록. 데이터소스가 내는 설정(바뀐 값 포함)을 쓴다.
-pub fn collect(cx: &App) -> Vec<DataSourceDef> {
-    let Some(sources) = cx.try_global::<Sources>() else { return Vec::new() };
+/// 데이터소스가 내는 지금 설정(바뀐 값 포함). 내지 못하면 마지막으로 받은 것.
+fn current_config(r: &Running) -> Json {
+    let given = r.source.as_ref().and_then(|s| guard::catch(|| s.try_borrow().ok()?.config()).ok().flatten());
+    given.unwrap_or_else(|| r.config.clone())
+}
+
+/// 저장할 목록.
+pub fn collect(cx: &mut App) -> Vec<DataSourceDef> {
+    let sources = &mut cx.default_global::<Sources>().0;
     sources
-        .0
-        .iter()
+        .iter_mut()
         .map(|r| {
-            let config = r.source.as_ref().and_then(|s| s.try_borrow().ok().and_then(|s| s.config())).unwrap_or_else(|| r.config.clone());
-            DataSourceDef { id: r.id.clone(), kind: r.kind.clone(), name: r.name.clone(), config }
+            r.config = current_config(r);
+            DataSourceDef { id: r.id.clone(), kind: r.kind.clone(), name: r.name.clone(), config: r.config.clone() }
         })
         .collect()
 }
@@ -66,8 +76,9 @@ pub fn collect(cx: &App) -> Vec<DataSourceDef> {
 pub fn add(kind: &str, cx: &mut App) -> Option<String> {
     let registry = registry(cx)?;
     let factory = registry.find_source(kind)?;
-    let existing = list_ids(cx);
-    let id = ids::next("ds", existing.iter().map(String::as_str));
+    let last = cx.default_global::<LastNumber>();
+    last.0 += 1;
+    let id = format!("{SOURCE_PREFIX}{}", last.0);
     let names = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
     let base = factory.default_name();
     let name = std::iter::once(base.to_string())
@@ -79,10 +90,6 @@ pub fn add(kind: &str, cx: &mut App) -> Option<String> {
     cx.default_global::<Sources>().0.push(running);
     live::bump_generation(cx);
     Some(id)
-}
-
-fn list_ids(cx: &App) -> Vec<String> {
-    cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.id.clone()).collect()).unwrap_or_default()
 }
 
 pub fn remove(id: &str, cx: &mut App) {
@@ -98,7 +105,7 @@ pub fn rename(id: &str, name: &str, cx: &mut App) {
 
 /// 지금 설정 (데이터소스가 내는 것 우선).
 pub fn config(id: &str, cx: &App) -> Json {
-    collect(cx).into_iter().find(|d| d.id == id).map(|d| d.config).unwrap_or(Json::Null)
+    cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)).map(current_config).unwrap_or(Json::Null)
 }
 
 /// 설정 창에 보일 칸들. 종류를 모르면(플러그인이 없으면) 비어 있다.
@@ -107,13 +114,13 @@ pub fn config_fields(id: &str, cx: &App) -> Vec<live::ConfigField> {
     kind.and_then(|kind| registry(cx)?.find_source(&kind).map(|f| f.config_fields())).unwrap_or_default()
 }
 
-/// 설정 한 칸을 바꾸고 데이터소스에 알린다.
-pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) {
+/// 설정 한 칸을 바꾸고 데이터소스에 알린다. 데이터소스가 그 숫자를 받지 않았으면 그렇다고 알려 준다.
+pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) -> Option<String> {
     let mut config = config(id, cx);
     if !config.is_object() {
         config = Json::Object(Default::default());
     }
-    config[key] = value;
+    config[key] = value.clone();
     let found = cx
         .try_global::<Sources>()
         .and_then(|s| s.0.iter().find(|r| r.id == id))
@@ -121,13 +128,17 @@ pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) {
     if let Some((hub, source)) = found {
         if let Some(source) = source {
             if let Ok(mut s) = source.try_borrow_mut() {
-                s.reconfigure(&config, &hub, cx);
+                if let Err(error) = guard::run(cx, |cx| s.reconfigure(&config, &hub, cx)) {
+                    return Some(format!("플러그인 오류로 설정을 바꾸지 못했어요: {error}"));
+                }
             }
         }
         if let Some(r) = cx.default_global::<Sources>().0.iter_mut().find(|r| r.id == id) {
-            r.config = config.clone();
+            r.config = config;
         }
     }
+    let kept = self::config(id, cx).get(key).cloned().unwrap_or(Json::Null);
+    (value.is_number() && value.as_f64() != kept.as_f64()).then(|| format!("여기에 쓸 수 없는 값이에요: {value} (지금 쓰는 값: {kept})"))
 }
 
 /// (id, 이름, 종류 이름) — 종류 이름은 플러그인이 정한 한국어 이름.

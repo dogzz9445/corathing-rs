@@ -11,23 +11,29 @@ pub use gpui_kit;
 pub use serde_json;
 
 pub mod clock;
+pub mod guard;
 pub mod live;
 pub mod net;
 pub mod system;
 
-use gpui_kit::{AnyView, App, Window};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Empty, Entity, EntityId, Render, View, ViewElement, Window};
 
 /// 플러그인 규약 버전. `corathing_core::abi::PLUGIN_API_VERSION` 과 같아야 한다 (테스트가 확인).
 #[cfg(test)]
 const PLUGIN_API: &str = "3";
 
-/// `plugin_api|rustc|sdk|gpui_kit`. 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
+/// `plugin_api|rustc|sdk|gpui_kit`. sdk 는 버전 번호에 소스 지문을 붙인 것이다 (`0.0.1+…`).
+/// 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
 pub const ABI_LINE: &str = concat!(
     "3",
     "|",
     env!("CORATHING_RUSTC"),
     "|",
-    env!("CARGO_PKG_VERSION"),
+    env!("CORATHING_SDK"),
     "|",
     env!("CORATHING_GPUI_KIT")
 );
@@ -38,7 +44,7 @@ pub const ABI_LINE_NUL: &str = concat!(
     "|",
     env!("CORATHING_RUSTC"),
     "|",
-    env!("CARGO_PKG_VERSION"),
+    env!("CORATHING_SDK"),
     "|",
     env!("CORATHING_GPUI_KIT"),
     "\0"
@@ -51,13 +57,26 @@ pub fn host_abi() -> corathing_core::abi::AbiInfo {
 
 /// 보드에 놓인 위젯 하나. 화면과, 지금 상태를 보드 파일용 JSON 으로 돌려주는 함수.
 pub struct WidgetInstance {
-    pub view: AnyView,
+    draw: Box<dyn Fn() -> AnyElement>,
+    failed: Failure,
     save: Option<Box<dyn Fn(&App) -> serde_json::Value>>,
 }
 
 impl WidgetInstance {
-    pub fn new(view: impl Into<AnyView>) -> Self {
-        Self { view: view.into(), save: None }
+    pub fn new<V: Render>(view: Entity<V>) -> Self {
+        let failed = Failure::default();
+        let guarded = Guarded { view, failed: failed.clone() };
+        Self { draw: Box::new(move || ViewElement::new(guarded.clone()).into_any_element()), failed, save: None }
+    }
+
+    /// 보드에 그릴 요소.
+    pub fn element(&self) -> AnyElement {
+        (self.draw)()
+    }
+
+    /// 그리다가 panic 이 났으면 그 글. 이때부터는 이 위젯을 다시 그리지 않는다.
+    pub fn failed(&self) -> Option<String> {
+        self.failed.borrow().clone()
     }
 
     /// 저장할 상태가 있는 위젯은 이걸로 상태를 읽는 함수를 단다.
@@ -69,6 +88,46 @@ impl WidgetInstance {
     /// 저장할 상태. 저장 함수가 없으면 None (보드 파일의 원래 값을 그대로 둔다).
     pub fn save(&self, cx: &App) -> Option<serde_json::Value> {
         self.save.as_ref().map(|f| f(cx))
+    }
+}
+
+type Failure = Rc<RefCell<Option<String>>>;
+
+/// 위젯 화면을 그대로 그리되, 그리다가 panic 이 나면 앱 대신 이 위젯만 멈춘다.
+struct Guarded<V> {
+    view: Entity<V>,
+    failed: Failure,
+}
+
+impl<V> Clone for Guarded<V> {
+    fn clone(&self) -> Self {
+        Guarded { view: self.view.clone(), failed: self.failed.clone() }
+    }
+}
+
+impl<V: Render> View for Guarded<V> {
+    fn entity_id(&self) -> Option<EntityId> {
+        Some(self.view.entity_id())
+    }
+
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.failed.borrow().is_some() {
+            return Empty.into_any_element();
+        }
+        // 엔티티를 고치는 중(`update` 안쪽)에 잡아야 GPUI 상태가 어긋나지 않는다.
+        self.view.update(cx, |view, cx| {
+            let drawn = guard::catch(|| view.render(window, cx).into_any_element());
+            drawn.unwrap_or_else(|error| {
+                *self.failed.borrow_mut() = Some(error);
+                guard::quit_if_stuck(cx);
+                // 본체가 카드에 오류를 보여 주도록 다시 그린다.
+                let window = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, _| window.refresh());
+                });
+                Empty.into_any_element()
+            })
+        })
     }
 }
 
@@ -234,5 +293,9 @@ mod tests {
         assert_eq!(info.plugin_api, corathing_core::abi::PLUGIN_API_VERSION);
         assert_eq!(format!("{ABI_LINE}\0"), ABI_LINE_NUL);
         assert!(info.rustc.starts_with("rustc "));
+        // 버전 번호가 같아도 소스가 다르면 구별되어야 한다.
+        let (version, fingerprint) = info.sdk.split_once('+').expect("version+fingerprint");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(fingerprint.len(), 16);
     }
 }

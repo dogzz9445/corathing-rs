@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
-use crate::datasource::DataSourceDef;
+use crate::datasource::{DataSourceDef, SOURCE_PREFIX};
 use crate::ids;
 use crate::quick::QuickAction;
 use crate::settings::Settings;
@@ -58,6 +58,22 @@ impl std::fmt::Display for LoadError {
 }
 
 impl Workspace {
+    /// 지금까지 쓴 데이터소스 번호 중 가장 큰 것. 지워진 데이터소스를 아직 가리키는 카드의 번호도 센다.
+    /// 새 데이터소스는 이보다 큰 번호를 받아야 옛 카드가 엉뚱한 데이터소스에 붙지 않는다.
+    pub fn last_source_number(&self) -> u64 {
+        fn in_state(state: &serde_json::Value) -> u64 {
+            match state {
+                serde_json::Value::String(s) => ids::number(SOURCE_PREFIX, s).unwrap_or(0),
+                serde_json::Value::Array(items) => items.iter().map(in_state).max().unwrap_or(0),
+                serde_json::Value::Object(fields) => fields.values().map(in_state).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+        let sources = self.data_sources.iter().filter_map(|d| ids::number(SOURCE_PREFIX, &d.id));
+        let cards = self.projects.iter().flat_map(|p| &p.workflows).flat_map(|b| &b.widgets).map(|w| in_state(&w.state));
+        sources.chain(cards).max().unwrap_or(0)
+    }
+
     pub fn source(&self, id: &str) -> Option<&DataSourceDef> {
         self.data_sources.iter().find(|d| d.id == id)
     }
@@ -166,6 +182,16 @@ mod tests {
         let names: Vec<_> = ws.projects[0].workflows.iter().map(|b| b.name.clone()).collect();
         assert_eq!(names, vec!["일상", "도구", "연결", "보드 1", "보드 2"]);
         assert_eq!(ws.projects[0].selected_workflow, 4);
+    }
+
+    #[test]
+    fn last_source_number_counts_deleted_sources_still_used_by_cards() {
+        let mut ws = Workspace::sample();
+        assert_eq!(ws.last_source_number(), 4);
+        ws.data_sources.retain(|d| d.id != "ds4");
+        assert_eq!(ws.last_source_number(), 4, "ds4 를 쓰는 카드가 아직 있다");
+        ws.projects[1].workflows[0].add_widget("x.y", crate::board::Rect::new(0, 0, 100, 100), serde_json::json!({ "links": [{ "from": "ds12" }] }));
+        assert_eq!(ws.last_source_number(), 12);
     }
 
     #[test]

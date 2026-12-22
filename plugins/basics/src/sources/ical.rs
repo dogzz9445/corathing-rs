@@ -21,7 +21,7 @@ use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{arg, new_item_fields, parse_or_default, thirty};
+use super::common::{arg, first_config, new_item_fields, next_config, thirty};
 
 pub const KIND: &str = "basics.ical";
 pub const UPCOMING: &str = "upcoming";
@@ -258,7 +258,7 @@ impl DataSourceFactory for IcalFactory {
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source =
-            IcalSource { config: Rc::new(RefCell::new(parse_or_default(config))), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
+            IcalSource { config: Rc::new(RefCell::new(first_config(config))), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
         source.start(&hub, cx);
         Box::new(source)
     }
@@ -506,7 +506,7 @@ impl DataSource for IcalSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        let mut next: Config = parse_or_default(config);
+        let mut next: Config = next_config(config, &*self.config.borrow());
         let previous = self.config.take();
         if next.events.is_empty() {
             next.events = previous.events;

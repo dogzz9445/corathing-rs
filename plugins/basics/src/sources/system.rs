@@ -11,6 +11,8 @@ use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use super::common::{first_config, next_config};
+
 pub struct SystemFactory;
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -51,15 +53,13 @@ impl DataSourceFactory for SystemFactory {
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let mut source = SystemSource { config: parse_system(config), sampler: Arc::new(Mutex::new(Sampler::new())), task: None };
+        let mut source = SystemSource { config: limited(first_config(config)), sampler: Arc::new(Mutex::new(Sampler::new())), task: None };
         source.start(&hub, cx);
         Box::new(source)
     }
 }
 
-fn parse_system(config: &Json) -> SystemConfig {
-    let mut c: SystemConfig =
-        serde_json::from_value(config.clone()).unwrap_or(SystemConfig { interval_ms: 1000, history: 60 });
+fn limited(mut c: SystemConfig) -> SystemConfig {
     c.interval_ms = c.interval_ms.clamp(250, 60_000);
     c.history = c.history.clamp(10, 600);
     c
@@ -146,7 +146,7 @@ impl DataSource for SystemSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        self.config = parse_system(config);
+        self.config = limited(next_config(config, &self.config));
         self.task = None;
         self.start(hub, cx);
     }

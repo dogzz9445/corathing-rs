@@ -48,7 +48,7 @@ impl WorkspaceView {
         }
         match self.slots.get(index).map(|s| &s.card) {
             Some(Card::Widget { title, .. }) => title.clone(),
-            Some(Card::Missing { key } | Card::Failed { key }) => key.clone(),
+            Some(Card::Missing { key } | Card::Failed { key, .. }) => key.clone(),
             None => placement.widget.clone().into(),
         }
     }

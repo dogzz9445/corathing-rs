@@ -17,7 +17,7 @@ use gpui_kit::{App, AsyncApp, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{SEND, STATUS, arg, fifty, five, parse_or_default, ten, truncate};
+use super::common::{SEND, STATUS, arg, fifty, five, first_config, next_config, ten, truncate};
 use super::device_points::{POINTS, edit_points, point_items, points_collection, settable_value};
 
 const ONLINE: &str = "online";
@@ -68,7 +68,7 @@ impl DataSourceFactory for HttpDeviceFactory {
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let mut source = HttpDeviceSource { config: parse_or_default(config), devices: Rc::new(RefCell::new(DevicePoints::default())), poll: None };
+        let mut source = HttpDeviceSource { config: first_config(config), devices: Rc::new(RefCell::new(DevicePoints::default())), poll: None };
         source.apply(&hub, cx);
         Box::new(source)
     }
@@ -273,7 +273,7 @@ impl DataSource for HttpDeviceSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        self.config = parse_or_default(config);
+        self.config = next_config(config, &self.config);
         self.apply(hub, cx);
     }
 }

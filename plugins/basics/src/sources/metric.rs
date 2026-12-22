@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::command::run_command;
-use super::common::{STATUS, parse_or_default, ten, thirty};
+use super::common::{STATUS, first_config, next_config, ten, thirty};
 
 const VALUE: &str = "value";
 
@@ -88,7 +88,7 @@ impl DataSourceFactory for MetricFactory {
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let mut source = MetricSource { config: parse_or_default(config), task: None };
+        let mut source = MetricSource { config: first_config(config), task: None };
         source.start(&hub, cx);
         Box::new(source)
     }
@@ -176,7 +176,7 @@ impl DataSource for MetricSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        self.config = parse_or_default(config);
+        self.config = next_config(config, &self.config);
         self.start(hub, cx);
     }
 }
@@ -189,7 +189,7 @@ mod tests {
     fn reads_metric_from_command() {
         #[cfg(unix)]
         {
-            let c: MetricConfig = parse_or_default(&serde_json::json!({ "kind": "command", "command": "printf", "arguments": "[1,2.5]", "value_path": "[1]" }));
+            let c: MetricConfig = first_config(&serde_json::json!({ "kind": "command", "command": "printf", "arguments": "[1,2.5]", "value_path": "[1]" }));
             assert_eq!(read_metric(&c).0, Value::Number(2.5));
         }
     }

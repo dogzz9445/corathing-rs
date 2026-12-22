@@ -6,7 +6,7 @@ use corathing_sdk::net::SerialSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::super::common::{fifty, five, parse_or_default, yes};
+use super::super::common::{fifty, five, read_config, yes};
 use super::transport::Transport;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105,11 +105,11 @@ pub(super) fn common_json() -> Json {
     serde_json::json!({ "format": "text", "line_ending": "lf", "auto_connect": true, "reconnect_seconds": 5, "poll_seconds": 0, "history": 50, "points": [] })
 }
 
-/// 설정 JSON 을 (연결, 공통 설정) 으로.
-pub(super) type Parse = fn(&Json) -> (Transport, Common, Json);
+/// 설정 JSON 을 (연결, 공통 설정) 으로. 맞지 않는 칸은 두 번째 인자(지금 설정)의 값을 쓴다.
+pub(super) type Parse = fn(&Json, &Json) -> (Transport, Common, Json);
 
-pub(super) fn parse_socket(config: &Json) -> (Transport, Common, Json) {
-    let c: SocketConfig = parse_or_default(config);
+pub(super) fn parse_socket(config: &Json, previous: &Json) -> (Transport, Common, Json) {
+    let c: SocketConfig = read_config(config, previous);
     let t = match c.protocol {
         Protocol::Tcp => Transport::Tcp { host: c.host.clone(), port: c.port },
         Protocol::Udp => Transport::Udp { host: c.host.clone(), port: c.port, local_port: c.local_port },
@@ -118,8 +118,8 @@ pub(super) fn parse_socket(config: &Json) -> (Transport, Common, Json) {
     (t, c.common, json)
 }
 
-pub(super) fn parse_serial(config: &Json) -> (Transport, Common, Json) {
-    let c: SerialConfig = parse_or_default(config);
+pub(super) fn parse_serial(config: &Json, previous: &Json) -> (Transport, Common, Json) {
+    let c: SerialConfig = read_config(config, previous);
     let t = Transport::Serial(SerialSettings {
         port: c.port.clone(),
         baud: c.baud,
@@ -140,11 +140,11 @@ mod tests {
 
     #[test]
     fn parses_configs() {
-        let (t, c, _) = parse_socket(&serde_json::json!({ "protocol": "udp", "host": "h", "port": 9, "line_ending": "crlf" }));
+        let (t, c, _) = parse_socket(&serde_json::json!({ "protocol": "udp", "host": "h", "port": 9, "line_ending": "crlf" }), &Json::Null);
         assert_eq!(t, Transport::Udp { host: "h".into(), port: 9, local_port: 0 });
         assert_eq!(c.line_ending, LineEnding::CrLf);
         assert!(c.auto_connect);
-        let (t, _, _) = parse_serial(&serde_json::json!({ "port": "COM3" }));
+        let (t, _, _) = parse_serial(&serde_json::json!({ "port": "COM3" }), &Json::Null);
         assert!(matches!(t, Transport::Serial(ref s) if s.baud == 9600 && s.port == "COM3"));
         assert!(Transport::Tcp { host: "".into(), port: 1 }.validate().is_some());
     }

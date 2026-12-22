@@ -145,9 +145,12 @@ impl SourcesView {
                         ValueKind::Text => Json::String(text),
                     };
                     let sid = sid.clone();
-                    this.pending = Some(cx.spawn(async move |_, cx| {
+                    this.pending = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
-                        cx.update(|cx| data_sources::set_config_value(&sid, key, value, cx));
+                        let _ = this.update(cx, |this, cx| {
+                            this.message = data_sources::set_config_value(&sid, key, value, cx).map(Into::into);
+                            cx.notify();
+                        });
                     }));
                 }
             })

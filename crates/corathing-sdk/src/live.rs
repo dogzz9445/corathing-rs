@@ -12,6 +12,8 @@ pub use corathing_core::live::*;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global};
 use serde_json::Value as Json;
 
+use crate::guard;
+
 /// 데이터소스 하나의 지금 상태. 위젯이 지켜보는 엔티티다.
 pub struct Hub {
     pub state: LiveState,
@@ -157,7 +159,7 @@ pub fn list(cx: &App) -> Vec<(String, String, String)> {
 /// 데이터소스가 할 수 있는 일.
 pub fn actions_of(cx: &App, id: &str) -> Vec<ActionInfo> {
     let source = cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)).and_then(|r| r.source.clone());
-    source.map(|s| s.borrow().actions()).unwrap_or_default()
+    source.and_then(|s| guard::catch(|| s.borrow().actions()).ok()).unwrap_or_default()
 }
 
 /// 데이터소스에 일을 시킨다.
@@ -173,7 +175,8 @@ pub fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> ActionResult
             let Ok(mut source) = source.try_borrow_mut() else {
                 return ActionResult::fail("데이터소스가 다른 일을 하는 중이에요");
             };
-            source.invoke(action, args, &hub, cx)
+            guard::run(cx, |cx| source.invoke(action, args, &hub, cx))
+                .unwrap_or_else(|error| ActionResult::fail(format!("플러그인 오류로 하지 못했어요: {error}")))
         }
     }
 }
