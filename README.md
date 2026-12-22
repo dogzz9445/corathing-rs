@@ -22,6 +22,20 @@
 - Neon 테마: 어두운 바탕, 청록 강조색, 둥근 카드.
 - **C# 판 보드 가져오기** (아래 절).
 
+## 화면
+
+리눅스 가상 화면에서 `scripts/screenshot.sh` 로 찍은 화면이다 (윈도우에서는 창 테두리가 붙는다).
+
+| 처음 화면 | 카드 옮기기 (좌표 표시) |
+| --- | --- |
+| ![처음 화면](docs/screenshots/board.png) | ![카드 옮기기](docs/screenshots/drag.png) |
+| **크기 바꾸기** | **도구 보드: 클립보드 기록·색 고르기·QR·열기** |
+| ![크기 바꾸기](docs/screenshots/resize.png) | ![도구 보드](docs/screenshots/tools.png) |
+| **＋ 위젯 메뉴** | **빠른 실행 바 (Ctrl+Alt+Space)** |
+| ![위젯 메뉴](docs/screenshots/add-menu.png) | ![빠른 실행 바](docs/screenshots/quick-bar.png) |
+| **설정창** | **C# 판 보드 가져오기** |
+| ![설정창](docs/screenshots/settings.png) | ![C# 보드 가져오기](docs/screenshots/csharp-import.png) |
+
 ## C# 판 보드 가져오기
 
 C# 판 상태 파일 `cora-organizer-settings.json` 을 읽어 프로젝트로 **붙인다** (지금 보드는 지우지 않고, 원본 파일은 읽기만 한다).
