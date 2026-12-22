@@ -7,7 +7,7 @@ use gpui_kit::{AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Sh
 
 use super::drag::{Drag, DragPlan};
 use super::{Card, WorkspaceView};
-use crate::ui::Palette;
+use crate::ui::{Palette, action_pill};
 
 /// 카드 모서리 둥글기.
 const RADIUS: Pixels = px(14.0);
@@ -151,7 +151,7 @@ impl WorkspaceView {
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _w, cx| this.press_card_body(index, e, cx)))
             .child(self.card_header(index, placement, card.title(placement), group, p, cx))
-            .child(div().flex_1().px_3().pb_3().child(card.body(p)))
+            .child(div().flex_1().px_3().pb_3().child(self.card_body(index, placement, card, p, cx)))
             .when(!locked, |d| d.child(grip))
             .into_any_element()
     }
@@ -224,6 +224,34 @@ impl WorkspaceView {
             .child(div().flex().items_center().gap_0p5().child(gear).child(remove))
     }
 
+    fn card_body(&self, index: usize, placement: &WidgetPlacement, card: &Card, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let error = match card {
+            Card::Missing { key } => return div().text_sm().text_color(p.muted).child(format!("{key} — 상태는 보존됨")).into_any_element(),
+            Card::Widget { instance, .. } => match instance.failed() {
+                Some(error) => error,
+                None => return instance.element(),
+            },
+            Card::Failed { error, .. } => error.to_string(),
+        };
+        let retry = action_pill("다시 켜기", p.accent, p).flex_none().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                this.restart_card(index, w, cx);
+            }),
+        );
+        // 작은 카드에서도 버튼이 보이도록 버튼을 위에 둔다.
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_color(p.muted)
+            .child(div().flex().items_center().justify_between().gap_2().text_sm().child("오류로 멈췄어요").child(retry))
+            .child(div().text_xs().child("저장된 내용은 그대로예요."))
+            .child(div().text_xs().child(format!("{}: {error}", placement.widget)))
+            .into_any_element()
+    }
+
     /// 고른 카드가 든 그룹은 그룹 전체를 점선으로 감싼다.
     fn group_outlines(&self, p: &Palette) -> Vec<AnyElement> {
         let widgets = &self.ws.current_board().widgets;
@@ -272,18 +300,10 @@ impl Card {
             return title.clone().into();
         }
         match self {
+            Card::Widget { instance, .. } if instance.failed().is_some() => "오류".into(),
             Card::Widget { title, .. } => title.clone(),
             Card::Missing { .. } => "없는 위젯".into(),
             Card::Failed { .. } => "오류".into(),
-        }
-    }
-
-    fn body(&self, p: &Palette) -> AnyElement {
-        let note = |text: String| div().text_sm().text_color(p.muted).child(text).into_any_element();
-        match self {
-            Card::Widget { instance, .. } => instance.view.clone().into_any_element(),
-            Card::Missing { key } => note(format!("{key} — 상태는 보존됨")),
-            Card::Failed { key } => note(format!("{key} 를 만드는 중 panic")),
         }
     }
 }

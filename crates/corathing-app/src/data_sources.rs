@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use corathing_sdk::Registry;
+use corathing_sdk::{Registry, guard};
 use corathing_sdk::corathing_core::datasource::{DataSourceDef, SOURCE_PREFIX};
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live::{self, Hub, Running, Sources};
@@ -29,8 +29,7 @@ pub fn registry(cx: &App) -> Option<Rc<Registry>> {
 fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
     let hub = Hub::new(cx);
     let source = registry.find_source(&def.kind).map(|factory| {
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory.create(&def.config, hub.clone(), cx)));
-        made.ok()
+        guard::run(cx, |cx| factory.create(&def.config, hub.clone(), cx)).ok()
     });
     let source = match source {
         Some(Some(s)) => Some(Rc::new(RefCell::new(s))),
@@ -55,15 +54,20 @@ pub fn start_all(ws: &Workspace, registry: Rc<Registry>, cx: &mut App) {
     live::bump_generation(cx);
 }
 
-/// 저장할 목록. 데이터소스가 내는 설정(바뀐 값 포함)을 쓴다.
-pub fn collect(cx: &App) -> Vec<DataSourceDef> {
-    let Some(sources) = cx.try_global::<Sources>() else { return Vec::new() };
+/// 데이터소스가 내는 지금 설정(바뀐 값 포함). 내지 못하면 마지막으로 받은 것.
+fn current_config(r: &Running) -> Json {
+    let given = r.source.as_ref().and_then(|s| guard::catch(|| s.try_borrow().ok()?.config()).ok().flatten());
+    given.unwrap_or_else(|| r.config.clone())
+}
+
+/// 저장할 목록.
+pub fn collect(cx: &mut App) -> Vec<DataSourceDef> {
+    let sources = &mut cx.default_global::<Sources>().0;
     sources
-        .0
-        .iter()
+        .iter_mut()
         .map(|r| {
-            let config = r.source.as_ref().and_then(|s| s.try_borrow().ok().and_then(|s| s.config())).unwrap_or_else(|| r.config.clone());
-            DataSourceDef { id: r.id.clone(), kind: r.kind.clone(), name: r.name.clone(), config }
+            r.config = current_config(r);
+            DataSourceDef { id: r.id.clone(), kind: r.kind.clone(), name: r.name.clone(), config: r.config.clone() }
         })
         .collect()
 }
@@ -101,7 +105,7 @@ pub fn rename(id: &str, name: &str, cx: &mut App) {
 
 /// 지금 설정 (데이터소스가 내는 것 우선).
 pub fn config(id: &str, cx: &App) -> Json {
-    collect(cx).into_iter().find(|d| d.id == id).map(|d| d.config).unwrap_or(Json::Null)
+    cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)).map(current_config).unwrap_or(Json::Null)
 }
 
 /// 설정 창에 보일 칸들. 종류를 모르면(플러그인이 없으면) 비어 있다.
@@ -124,7 +128,9 @@ pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) -> Optio
     if let Some((hub, source)) = found {
         if let Some(source) = source {
             if let Ok(mut s) = source.try_borrow_mut() {
-                s.reconfigure(&config, &hub, cx);
+                if let Err(error) = guard::run(cx, |cx| s.reconfigure(&config, &hub, cx)) {
+                    return Some(format!("플러그인 오류로 설정을 바꾸지 못했어요: {error}"));
+                }
             }
         }
         if let Some(r) = cx.default_global::<Sources>().0.iter_mut().find(|r| r.id == id) {

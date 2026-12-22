@@ -26,19 +26,18 @@ mod options;
 mod toolbar;
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use corathing_sdk::corathing_core::board::WidgetPlacement;
+use corathing_sdk::corathing_core::board::{Board, WidgetPlacement};
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live;
-use corathing_sdk::{Registry, WidgetInstance};
+use corathing_sdk::{Registry, WidgetInstance, guard};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div};
+use gpui_kit::{App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div};
 
 use self::drag::Drag;
 use self::history::Snapshot;
@@ -49,7 +48,8 @@ enum Card {
     Widget { title: SharedString, instance: WidgetInstance },
     /// 등록되지 않은 위젯. 상태는 파일에 그대로 둔다.
     Missing { key: SharedString },
-    Failed { key: SharedString },
+    /// 만들다가 panic 이 난 위젯.
+    Failed { key: SharedString, error: SharedString },
 }
 
 /// 보드 목록의 같은 자리에 있는 위젯의 화면 쪽.
@@ -152,10 +152,9 @@ impl WorkspaceView {
     fn make_card(&self, placement: &WidgetPlacement, window: &mut Window, cx: &mut Context<Self>) -> Card {
         match self.registry.find(&placement.widget) {
             Some(factory) => {
-                let made = catch_unwind(AssertUnwindSafe(|| factory.create(&placement.state, window, cx)));
-                match made {
+                match guard::run(cx, |cx| factory.create(&placement.state, window, cx)) {
                     Ok(instance) => Card::Widget { title: factory.display_name().into(), instance },
-                    Err(_) => Card::Failed { key: placement.widget.clone().into() },
+                    Err(error) => Card::Failed { key: placement.widget.clone().into(), error: error.into() },
                 }
             }
             None => Card::Missing { key: placement.widget.clone().into() },
@@ -194,23 +193,16 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 멈춘 위젯을 저장된 상태로 새로 만든다.
+    fn restart_card(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(placement) = self.ws.current_board().widgets.get(index).cloned() else { return };
+        self.slots[index].card = self.make_card(&placement, window, cx);
+        cx.notify();
+    }
 
     /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다.
     fn sync_states(&mut self, cx: &Context<Self>) {
-        let states: Vec<Option<serde_json::Value>> = self
-            .slots
-            .iter()
-            .map(|slot| match &slot.card {
-                Card::Widget { instance, .. } => catch_unwind(AssertUnwindSafe(|| instance.save(cx))).ok().flatten(),
-                _ => None,
-            })
-            .collect();
-        let board = self.ws.current_board_mut();
-        for (placement, state) in board.widgets.iter_mut().zip(states) {
-            if let Some(state) = state {
-                placement.state = state;
-            }
-        }
+        save_cards(&self.slots, self.ws.current_board_mut(), cx);
     }
 
     fn autosave(&mut self, cx: &mut Context<Self>) {
@@ -326,5 +318,18 @@ impl Render for WorkspaceView {
                     .children(self.notice.clone().map(|n| div().text_color(p.accent).child(n)))
                     .children(self.plugin_lines.iter().cloned()),
             )
+    }
+}
+
+/// 카드마다 지금 상태를 `board` 의 같은 자리에 적는다. 멈춘 위젯은 마지막으로 저장한 상태를 그대로 둔다.
+fn save_cards(slots: &[Slot], board: &mut Board, cx: &App) {
+    for (placement, slot) in board.widgets.iter_mut().zip(slots) {
+        let Card::Widget { instance, .. } = &slot.card else { continue };
+        if instance.failed().is_some() {
+            continue;
+        }
+        if let Ok(Some(state)) = guard::catch(|| instance.save(cx)) {
+            placement.state = state;
+        }
     }
 }
