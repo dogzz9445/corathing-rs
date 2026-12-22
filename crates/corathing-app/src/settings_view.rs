@@ -10,7 +10,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, Global, Hsla, MouseButton, MouseDownEvent, SharedString,
-    Window, WindowBounds, WindowOptions, div, px, size,
+    Window, div, px, size,
 };
 
 use crate::app_settings;
@@ -34,7 +34,7 @@ pub fn open(cx: &mut App) {
         }
     }
     let bounds = Bounds::centered(None, size(px(680.0), px(760.0)), cx);
-    let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+    let options = crate::chrome::window_options(bounds, "Corathing 설정");
     let task = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| SettingsView::new(window, cx)));
     cx.spawn(async move |cx| {
         if let Ok((handle, _)) = task.await {
@@ -89,7 +89,7 @@ fn target_hint(kind: QuickKind) -> &'static str {
 
 impl SettingsView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        window.set_window_title("Corathing 설정");
+        crate::chrome::soften_border(window, cx);
         let prefs = app_settings::get(cx).window;
         let width = Self::number_input(prefs.width, window, cx);
         let height = Self::number_input(prefs.height, window, cx);
@@ -316,24 +316,15 @@ impl Render for SettingsView {
             })
             .collect();
 
-        div()
+        let content = div()
             .id("settings")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
-            .bg(background)
-            .text_color(foreground)
             .p_5()
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(accent).child("설정"))
-                    .children(self.message.clone().map(|m| div().text_xs().text_color(accent).child(m))),
-            )
             .child(
                 section("창 자리", "켤 때 본 창을 어디에 둘지 고르고, 지금 적용으로 바로 옮겨 볼 수 있어요")
                     .child(div().flex().flex_wrap().gap_2().children(placements))
@@ -390,6 +381,15 @@ impl Render for SettingsView {
                                 cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
                             )),
                     ),
-            )
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .text_color(foreground)
+            .child(crate::chrome::sub_window_bar("설정", self.message.clone(), cx))
+            .child(content)
     }
 }

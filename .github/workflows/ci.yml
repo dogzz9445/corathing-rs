@@ -78,3 +78,11 @@ jobs:
         with:
           name: corathing-stage0-windows
           path: dist/corathing
+      - name: Click the window (close to tray, move, maximize, quit)
+        shell: pwsh
+        run: scripts/windows-window-check.ps1 dist/corathing/corathing.exe dist/window-check
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: corathing-window-check
+          path: dist/window-check

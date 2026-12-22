@@ -4,7 +4,7 @@
 //! (항상 위도 같이), 다른 OS 에서는 크기만 바꾸고 자리는 다음에 켤 때 적용한다.
 
 use corathing_sdk::corathing_core::settings::{Area, Settings, window_area};
-use gpui_kit::{App, Bounds, Global, Pixels, Window, point, px, size};
+use gpui_kit::{App, Bounds, Global, Hsla, Pixels, Window, point, px, size};
 
 pub struct AppSettings(pub Settings);
 impl Global for AppSettings {}
@@ -63,6 +63,22 @@ pub fn apply_now(window: &mut Window, cx: &App) -> String {
     }
 }
 
+/// 창 테두리 색 (윈도우 11 부터). 안 되는 OS 에서는 그대로 둔다.
+pub fn set_border_color(window: &Window, color: Hsla) {
+    native::set_border_color(window, color);
+}
+
+/// 창을 화면과 작업 표시줄에서 감춘다. 앱은 계속 돈다.
+pub fn hide(window: &Window) -> Result<(), String> {
+    native::set_visible(window, false)
+}
+
+/// 감춘 창을 다시 보인다.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn show(window: &Window) -> Result<(), String> {
+    native::set_visible(window, true)
+}
+
 /// 항상 위만 바꾼다 (창을 켤 때 부른다).
 pub fn apply_topmost(window: &Window, cx: &App) {
     let on = get(cx).window.always_on_top;
@@ -76,11 +92,13 @@ pub fn apply_topmost(window: &Window, cx: &App) {
 #[cfg(windows)]
 mod native {
     use super::Area;
-    use gpui_kit::Window;
+    use gpui_kit::{Hsla, Rgba, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        ShowWindowAsync,
     };
 
     fn hwnd(window: &Window) -> Result<HWND, String> {
@@ -117,12 +135,38 @@ mod native {
         let ok = unsafe { SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         if ok == 0 { Err("항상 위를 바꾸지 못했어요".into()) } else { Ok(()) }
     }
+
+    pub fn set_visible(window: &Window, visible: bool) -> Result<(), String> {
+        let hwnd = hwnd(window)?;
+        // GPUI 가 이 창을 다루는 중에 부르므로, 창 메시지가 바로 되돌아오지 않게 Async 를 쓴다.
+        // SAFETY: 이 창을 감추거나 보이기만 한다.
+        let ok = unsafe { ShowWindowAsync(hwnd, if visible { SW_SHOW } else { SW_HIDE }) };
+        if ok == 0 { Err("창을 감추거나 보이지 못했어요".into()) } else { Ok(()) }
+    }
+
+    pub fn set_border_color(window: &Window, color: Hsla) {
+        let Ok(hwnd) = hwnd(window) else { return };
+        let c = Rgba::from(color);
+        let byte = |v: f32| (v * 255.0).round() as u32;
+        // COLORREF 는 0x00BBGGRR.
+        let value: u32 = byte(c.r) | byte(c.g) << 8 | byte(c.b) << 16;
+        // SAFETY: 4바이트 색 값 하나를 넘긴다. 윈도우 10 은 오류를 돌려주고 아무것도 안 한다.
+        unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, (&raw const value).cast(), size_of::<u32>() as u32);
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod native {
     use super::Area;
-    use gpui_kit::Window;
+    use gpui_kit::{Hsla, Window};
+
+    pub fn set_visible(_window: &Window, _visible: bool) -> Result<(), String> {
+        Err("창 감추기는 지금 윈도우만 돼요".into())
+    }
+
+    pub fn set_border_color(_window: &Window, _color: Hsla) {}
 
     pub fn place(_window: &Window, _area: Area, _topmost: bool) -> Result<(), String> {
         Err("이 OS 에서는 크기만 바꿨어요. 자리는 다음에 켤 때 적용돼요".into())

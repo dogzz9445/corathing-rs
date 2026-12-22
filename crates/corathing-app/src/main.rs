@@ -10,6 +10,7 @@
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
 
 mod app_settings;
+mod chrome;
 mod data_sources;
 mod desktop;
 mod plugins;
@@ -75,6 +76,13 @@ fn main() {
     let show_settings = args.iter().any(|a| a == "--show-settings");
     let show_sources = args.iter().any(|a| a == "--show-sources");
 
+    // 닫기를 눌러도 트레이에 남으므로, 다시 실행하면 새로 켜지 않고 켜져 있는 창을 보인다.
+    // 둘이 같이 켜지면 같은 workspace.json 을 서로 덮어쓴다.
+    if !smoke && !desktop::claim_single_instance(workspace_path().as_deref()) {
+        println!("이미 켜져 있어서 그 창을 보였다");
+        return;
+    }
+
     let registry = Rc::new(loaded.registry);
     let (mut workspace, store, notice) = load_workspace();
     if workspace.quick_bar.is_empty() {
@@ -89,11 +97,10 @@ fn main() {
         data_sources::start_all(&workspace.data_sources, registry.clone(), cx);
 
         let bounds = app_settings::startup_bounds(&workspace.settings, cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-        };
+        let options = chrome::window_options(bounds, "Corathing");
         let task = gpui_kit::open_window(options, cx, move |window, cx| {
+            window.on_window_should_close(cx, desktop::close_main);
+            chrome::soften_border(window, cx);
             cx.new(|cx| WorkspaceView::new(workspace, registry, store, notice, lines, window, cx))
         });
 
@@ -106,9 +113,7 @@ fn main() {
             let _ = cx.update(|cx| {
                 cx.set_global(settings_view::MainWindow(window));
                 let _ = window.update(cx, |_, w, cx| app_settings::apply_topmost(w, cx));
-                if let Err(reason) = desktop::install(window, cx) {
-                    eprintln!("트레이·핫키: {reason}");
-                }
+                desktop::install(window, cx);
             });
             if show_settings {
                 let _ = cx.update(settings_view::open);

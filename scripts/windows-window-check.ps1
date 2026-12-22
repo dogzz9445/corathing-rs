@@ -1,0 +1,156 @@
+# 윈도우에서 창을 실제로 눌러 본다: 기본 제목줄이 없는지, × 가 트레이로 보내는지, 다시 열리는지,
+# 끌어 옮기기·최대화·크기 조절이 되는지, 트레이 메뉴의 끝내기로 꺼지는지.
+#   pwsh scripts/windows-window-check.ps1 <corathing.exe> <캡처 폴더>
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Out)
+$ErrorActionPreference = "Stop"
+$Exe = (Resolve-Path $Exe).Path
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class W {
+  public struct RECT { public int Left, Top, Right, Bottom; }
+  public struct POINT { public int X, Y; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+"@
+[W]::SetProcessDPIAware() | Out-Null
+$script:failed = 0
+function Check($name, $ok) {
+  if ($ok) { "통과  $name" } else { "실패  $name"; $script:failed++ }
+}
+function Wait-For([scriptblock]$cond, $seconds = 10) {
+  for ($i = 0; $i -lt $seconds * 10; $i++) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 100 }
+  return $false
+}
+function Shot($name) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $bmp.Save((Join-Path (Resolve-Path $Out) "$name.png")); $g.Dispose(); $bmp.Dispose()
+}
+function Move-To($x, $y) {
+  [W]::SetCursorPos($x, $y) | Out-Null
+  [W]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(1, -1, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 200
+}
+function Press { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
+function Release { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+function Click($x, $y) { Move-To $x $y; Press; Start-Sleep -Milliseconds 60; Release }
+function Drag($x, $y, $dx, $dy) {
+  Move-To $x $y; Press; Start-Sleep -Milliseconds 150
+  for ($i = 1; $i -le 10; $i++) { Move-To ($x + [int]($dx * $i / 10)) ($y + [int]($dy * $i / 10)) }
+  Release; Start-Sleep -Milliseconds 400
+}
+function Rect($h) { $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null; $r }
+# 창 안쪽의 화면 좌표
+function Client($h) {
+  $r = New-Object W+RECT; [W]::GetClientRect($h, [ref]$r) | Out-Null
+  $p = New-Object W+POINT; [W]::ClientToScreen($h, [ref]$p) | Out-Null
+  [pscustomobject]@{ Left = $p.X; Top = $p.Y; Right = $p.X + $r.Right; Bottom = $p.Y + $r.Bottom }
+}
+
+$env:CORATHING_HOME = Join-Path ([System.IO.Path]::GetTempPath()) ("corathing-check-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Force -Path $env:CORATHING_HOME | Out-Null
+$log = Join-Path $Out "app.log"
+$app = Start-Process $Exe -PassThru -RedirectStandardError $log
+try {
+  $opened = Wait-For { $script:main = [W]::FindWindowW([NullString]::Value, "Corathing"); $main -ne [IntPtr]::Zero -and [W]::IsWindowVisible($main) } 30
+  Check "창이 뜬다" $opened
+  if (-not $opened) { Get-Content $log; exit 1 }
+  Start-Sleep 3
+  Shot "1-window"
+  $r = Rect $main; $c = Client $main
+  "창 $($r.Left),$($r.Top) ~ $($r.Right),$($r.Bottom) / 안쪽 $($c.Left),$($c.Top) ~ $($c.Right),$($c.Bottom)"
+  Check "기본 제목줄이 없다 (안쪽이 창 맨 위에서 시작)" ($c.Top -eq $r.Top)
+
+  Click ($c.Right - 20) ($c.Top + 20)
+  Check "× 를 누르면 창이 사라진다" (Wait-For { -not [W]::IsWindowVisible($main) } 5)
+  Start-Sleep 1
+  Check "앱은 계속 돈다" (-not $app.HasExited)
+  Shot "2-hidden"
+
+  $tray = [W]::FindWindowW("tray_icon_app", [NullString]::Value)
+  Check "트레이 아이콘이 있다" ($tray -ne [IntPtr]::Zero)
+  # 트레이 아이콘 왼쪽 클릭이 앱에 보내는 메시지 (tray-icon 의 WM_USER_TRAYICON)
+  [W]::PostMessageW($tray, 6002, [IntPtr]::Zero, [IntPtr]0x202) | Out-Null
+  Check "트레이를 누르면 다시 보인다" (Wait-For { [W]::IsWindowVisible($main) } 5)
+  Start-Sleep 1
+  Check "다시 보인 창이 맨 앞이다" ([W]::GetForegroundWindow() -eq $main)
+  Shot "3-shown-again"
+
+  [W]::PostMessageW($main, 0x112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null  # Alt+F4, 작업 표시줄의 닫기
+  Check "Alt+F4 도 트레이로 보낸다" (Wait-For { -not [W]::IsWindowVisible($main) } 5)
+  $second = Start-Process $Exe -PassThru
+  Check "두 번째 실행은 바로 끝난다" ($second.WaitForExit(15000))
+  Check "두 번째 실행이 창을 다시 보인다" (Wait-For { [W]::IsWindowVisible($main) } 5)
+  Start-Sleep 1
+
+  # 오른쪽·아래 가장자리로 줄인 다음 끌어 옮긴다.
+  $r = Rect $main; $c = Client $main
+  Drag ($c.Right + 3) ($c.Top + 300) -150 0
+  $r2 = Rect $main
+  Check "오른쪽 가장자리로 크기를 바꾼다 ($($r.Right - $r.Left) → $($r2.Right - $r2.Left))" (($r.Right - $r.Left) - ($r2.Right - $r2.Left) -gt 80)
+  $c = Client $main
+  Drag ($c.Left + 90) ($c.Top + 35) 70 30
+  $r3 = Rect $main
+  Check "앱 이름을 끌면 창이 움직인다 ($($r2.Left),$($r2.Top) → $($r3.Left),$($r3.Top))" ($r3.Left - $r2.Left -gt 40)
+  Shot "4-moved"
+  $c = Client $main
+  Click ($c.Right - 60) ($c.Top + 20)
+  Check "최대화 버튼" (Wait-For { [W]::IsZoomed($main) } 5)
+  Start-Sleep 1
+  Shot "5-maximized"
+  $c = Client $main
+  Click ($c.Right - 20) ($c.Top + 1)
+  Check "최대화한 창에서 맨 구석의 × 도 눌린다" (Wait-For { -not [W]::IsWindowVisible($main) } 5)
+  [W]::PostMessageW($tray, 6002, [IntPtr]::Zero, [IntPtr]0x202) | Out-Null
+  Check "최대화한 채로 다시 보인다" ((Wait-For { [W]::IsWindowVisible($main) } 5) -and [W]::IsZoomed($main))
+  Start-Sleep 1
+  $c = Client $main
+  Move-To ($c.Left + 90) ($c.Top + 35)
+  Press; Release; Start-Sleep -Milliseconds 80; Press; Release
+  Check "앱 이름을 두 번 누르면 원래 크기로" (Wait-For { -not [W]::IsZoomed($main) } 5)
+  Start-Sleep -Milliseconds 700
+  $c = Client $main
+  Click ($c.Right - 100) ($c.Top + 20)
+  Check "최소화 버튼" (Wait-For { [W]::IsIconic($main) } 5)
+  Start-Process $Exe -Wait
+  Check "최소화한 창도 다시 열린다" (Wait-For { -not [W]::IsIconic($main) } 5)
+  Start-Sleep 1
+
+  $c = Client $main
+  Click ($c.Right - 155) ($c.Top + 35)
+  $ok = Wait-For { $script:settings = [W]::FindWindowW([NullString]::Value, "Corathing 설정"); $settings -ne [IntPtr]::Zero } 10
+  Check "설정창이 열린다" $ok
+  if ($ok) {
+    Start-Sleep 2
+    Shot "6-settings"
+    $r = Rect $settings; $c = Client $settings
+    Check "설정창도 기본 제목줄이 없다" ($c.Top -eq $r.Top)
+    Click ($c.Right - 20) ($c.Top + 20)
+    Check "설정창의 × 는 설정창만 닫는다" ((Wait-For { -not [W]::IsWindow($settings) } 5) -and [W]::IsWindowVisible($main))
+  }
+
+  # 트레이 메뉴 네 번째 줄 "끝내기" (muda 가 1000 부터 번호를 준다)
+  [W]::PostMessageW($tray, 0x111, [IntPtr]1003, [IntPtr]::Zero) | Out-Null
+  Check "트레이 메뉴의 끝내기로 꺼진다" ($app.WaitForExit(10000))
+} finally {
+  if (-not $app.HasExited) { $app.Kill() }
+  "앱이 남긴 오류:"; Get-Content $log
+}
+"실패 $script:failed 건"
+exit $(if ($script:failed) { 1 } else { 0 })

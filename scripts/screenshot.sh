@@ -49,19 +49,19 @@ if command -v xclip >/dev/null; then
 fi
 import -window root "$OUT/tools.png"
 # 위젯 추가 목록
-xdotool mousemove 1039 55 click 1
+xdotool mousemove 841 55 click 1
 sleep 1
 import -window root "$OUT/add-menu.png"
-xdotool mousemove 1039 55 click 1
+xdotool mousemove 841 55 click 1
 sleep 1
 # 빠른 실행 바
-xdotool mousemove 1121 55 click 1
+xdotool mousemove 923 55 click 1
 sleep 3
 import -window root "$OUT/quick-bar.png"
 xdotool key Escape
 sleep 1
 # 설정창 (창 자리, 빠른 실행 바 버튼)
-xdotool mousemove 1197 55 click 1
+xdotool mousemove 1089 55 click 1
 sleep 3
 import -window root "$OUT/settings.png"
 xdotool key Escape
@@ -197,7 +197,7 @@ xdotool mousemove 152 321 click 1
 sleep 4
 xdotool mousemove 900 680
 import -window root "$OUT/devices.png"
-xdotool mousemove 1123 55 click 1
+xdotool mousemove 1016 55 click 1
 sleep 3
 xdotool mousemove 245 370 click 1
 sleep 2

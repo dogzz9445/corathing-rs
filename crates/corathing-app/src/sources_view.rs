@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, Global, Hsla, MouseButton, MouseDownEvent, SharedString,
-    Subscription, Window, WindowBounds, WindowOptions, div, px, size,
+    Subscription, Window, div, px, size,
 };
 use serde_json::Value as Json;
 
@@ -34,7 +34,7 @@ pub fn open(select: Option<String>, cx: &mut App) {
         }
     }
     let bounds = Bounds::centered(None, size(px(900.0), px(720.0)), cx);
-    let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+    let options = crate::chrome::window_options(bounds, "Corathing 데이터소스");
     let task = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| SourcesView::new(select, window, cx)));
     cx.spawn(async move |cx| {
         if let Ok((handle, _)) = task.await {
@@ -76,7 +76,7 @@ fn row_ids(hub: &Hub) -> Vec<(String, String)> {
 
 impl SourcesView {
     fn new(select: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        window.set_window_title("Corathing 데이터소스");
+        crate::chrome::soften_border(window, cx);
         let mut this =
             Self {
             selected: None,
@@ -335,7 +335,6 @@ impl Render for SourcesView {
             .p_3()
             .border_r_1()
             .border_color(border)
-            .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(accent).pb_2().child("데이터소스"))
             .children(list)
             .child(
                 div()
@@ -574,11 +573,10 @@ impl Render for SourcesView {
             );
         }
 
-        div()
-            .size_full()
+        let content = div()
+            .flex_1()
+            .min_h_0()
             .flex()
-            .bg(background)
-            .text_color(foreground)
             .child(left)
             .child(
                 div()
@@ -592,6 +590,15 @@ impl Render for SourcesView {
                     .gap_3()
                     .children(self.message.clone().map(|m| div().text_xs().text_color(accent).child(m)))
                     .children(right),
-            )
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .text_color(foreground)
+            .child(crate::chrome::sub_window_bar("데이터소스", None, cx))
+            .child(content)
     }
 }

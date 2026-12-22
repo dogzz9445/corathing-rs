@@ -36,6 +36,8 @@ use gpui_kit::{
     MouseUpEvent, Pixels, Point, SharedString, Window, canvas, div, px,
 };
 
+use crate::chrome;
+
 /// 새 위젯을 둘 때 다른 위젯과 띄울 간격 (px).
 const GAP: u32 = 16;
 /// 이만큼 움직여야 끌기로 본다 (그 전에는 클릭).
@@ -2008,78 +2010,100 @@ impl Render for WorkspaceView {
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_drag_end))
+            // 맨 윗줄이 제목줄을 겸한다: 끌기 영역, 탭, 버튼, 오른쪽 끝에 창 버튼.
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_5()
-                    .pt_4()
-                    .pb_2()
+                    .items_start()
                     .bg(chrome_bg)
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_4()
-                            .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(accent).child("Corathing"))
-                            .child(div().flex().items_center().gap_1().p_1().rounded_full().bg(pill_bg).children(project_tabs)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .children(add_buttons)
+                            .flex_1()
+                            .min_w_0()
+                            .child(chrome::drag_area().w_full().h(px(12.0)))
                             .child(
                                 div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(accent)
-                                    .text_color(theme.primary_foreground)
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .child("빠른 실행 바")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .hover(|d| d.bg(theme.secondary_hover))
-                                    .child("데이터소스")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::sources_view::open(None, cx)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .hover(|d| d.bg(theme.secondary_hover))
-                                    .child("설정")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::settings_view::open(cx)),
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .pt_1()
+                                    .pb_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                chrome::drag_area()
+                                                    .pl_5()
+                                                    .pr_4()
+                                                    .text_lg()
+                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                    .text_color(accent)
+                                                    .child("Corathing"),
+                                            )
+                                            .child(div().flex().items_center().gap_1().p_1().rounded_full().bg(pill_bg).children(project_tabs)),
+                                    )
+                                    // 탭과 버튼 사이 빈 곳도 잡고 끌 수 있다.
+                                    .child(chrome::drag_area().flex_1().min_w(px(24.0)).h(px(34.0)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_2()
+                                            .pl_5()
+                                            .children(add_buttons)
+                                            .child(
+                                                div()
+                                                    .px_3()
+                                                    .py_1()
+                                                    .rounded_full()
+                                                    .bg(accent)
+                                                    .text_color(theme.primary_foreground)
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .child("빠른 실행 바")
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_3()
+                                                    .py_1()
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(border)
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .hover(|d| d.bg(theme.secondary_hover))
+                                                    .child("데이터소스")
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::sources_view::open(None, cx)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_3()
+                                                    .py_1()
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(border)
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .hover(|d| d.bg(theme.secondary_hover))
+                                                    .child("설정")
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::settings_view::open(cx)),
+                                                    ),
+                                            ),
                                     ),
                             ),
-                    ),
+                    )
+                    .child(chrome::main_buttons(window, cx)),
             )
             .child(
                 div()
