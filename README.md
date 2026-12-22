@@ -104,18 +104,14 @@
 | GPUI 창과 캔버스 위 위젯 | `crates/corathing-app` | 리눅스(Xvfb)에서 화면 확인 (`scripts/screenshot.sh`) |
 | dylib 플러그인 불러오기 | `crates/corathing-app/src/plugins.rs` | 리눅스 확인, 윈도우는 CI |
 | 버전이 다른 플러그인 거절 | `corathing-core::abi` | 리눅스에서 SDK 버전만 바꾼 복사본이 거절됨 |
-| 한글 입력 (메모 위젯) | `plugins/basics/src/widgets/memo.rs` | **윈도우에서 직접 확인 필요** |
+| 한글 입력 (메모 위젯) | `plugins/basics/src/widgets/memo.rs` | 윈도우에서 입력 확인 (2026-12-22). 후보창 자리는 아직 |
 | 트레이 아이콘, Ctrl+Alt+C·Ctrl+Alt+Space 핫키, 화면 색 고르기, 창 옮기기·항상 위 | `crates/corathing-app/src/desktop.rs` | **윈도우에서 직접 확인 필요** |
 | Mica 배경 | — | 아직 없음 |
 | 웹 페이지 위젯 | — | 당분간 넣지 않음 |
 
-## 나중에 할 것
+## 할 일과 작업 방식
 
-- 그룹 안의 그룹, 같은 크기로 맞추기
-- CalDAV 로 일정 쓰기 (구글·iCloud 등 서버와 양방향)
-- 웹 세션, 파일 저장소, 인쇄, Python·.NET 환경 데이터소스와 명령기(Commander) 위젯은 C# 판에서도 이름만 있고 비어 있어 옮기지 않았다.
-- C# 판은 위젯이 보고 있을 때만 소켓·OBS 에 연결했지만, 지금은 "처음부터 연결" 이면 켤 때 연결해 둔다.
-- 시리얼 포트 목록 고르기 (지금은 이름을 적는다. 리눅스 빌드는 libudev 없이 목록을 읽지 않는다).
+할 일, 정할 것, 알려진 문제는 [docs/backlog.md](docs/backlog.md) 에, 이 저장소에서 작업하는 방식은 [CLAUDE.md](CLAUDE.md) 에 있다.
 
 ## 화면 찍기
 
