@@ -110,7 +110,7 @@ impl MyEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Config {
     /// 구독 주소·파일 경로. ` | ` 나 줄바꿈으로 여러 개.
     #[serde(default)]
@@ -257,14 +257,15 @@ impl DataSourceFactory for IcalFactory {
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source =
-            IcalSource { config: parse_or_default(config), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
+            IcalSource { config: Rc::new(RefCell::new(parse_or_default(config))), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
         source.start(&hub, cx);
         Box::new(source)
     }
 }
 
 struct IcalSource {
-    config: Config,
+    /// 구독을 읽는 작업과 1분마다 고치는 작업이 같이 본다. 따로 복사해 두면 그사이 적은 일정이 빠진다.
+    config: Rc<RefCell<Config>>,
     /// 구독에서 읽은 일정과 상태 줄.
     remote: Rc<RefCell<(Vec<VEvent>, Vec<String>)>>,
     task: Option<Task<()>>,
@@ -365,60 +366,51 @@ fn default_export_path() -> std::path::PathBuf {
 
 impl IcalSource {
     fn start(&mut self, hub: &Entity<Hub>, cx: &mut App) {
-        let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
-        *remote.borrow_mut() = (Vec::new(), Vec::new());
-        publish(&config, &remote.borrow(), &hub, cx);
-        let sources = split_sources(&config.sources);
-        let hub_task = hub.clone();
-        let remote_task = remote.clone();
-        let config_task = config.clone();
+        self.remote.replace((Vec::new(), Vec::new()));
+        self.republish(hub, cx);
+        let sources = split_sources(&self.config.borrow().sources);
         self.task = (!sources.is_empty()).then(|| {
+            let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
             cx.spawn(async move |cx| {
                 loop {
                     let s = sources.clone();
                     let loaded = cx.background_executor().spawn(async move { load(&s) }).await;
-                    *remote_task.borrow_mut() = loaded;
-                    cx.update(|cx| publish(&config_task, &remote_task.borrow(), &hub_task, cx));
-                    cx.background_executor().timer(Duration::from_secs(config_task.refresh_minutes.clamp(1, 1440) * 60)).await;
+                    remote.replace(loaded);
+                    cx.update(|cx| publish(&config.borrow(), &remote.borrow(), &hub, cx));
+                    let minutes = config.borrow().refresh_minutes.clamp(1, 1440);
+                    cx.background_executor().timer(Duration::from_secs(minutes * 60)).await;
                 }
             })
         });
-        // 1분마다 "다음 일정까지" 와 오늘·내일 표시를 고친다.
-        self.tick = Some(cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(60)).await;
-                cx.update(|cx| publish(&config, &remote.borrow(), &hub, cx));
-            }
-        }));
     }
 
+    /// 지금 설정과 읽어 둔 구독으로 다시 낸다 (구독은 다시 읽지 않는다).
     fn republish(&mut self, hub: &Entity<Hub>, cx: &mut App) {
-        publish(&self.config, &self.remote.borrow(), hub, cx);
-        // 1분마다 고치는 작업도 새 설정을 보게 다시 띄운다 (구독은 다시 읽지 않는다).
+        publish(&self.config.borrow(), &self.remote.borrow(), hub, cx);
+        // 1분마다 "다음 일정까지" 와 오늘·내일 표시를 고친다.
         let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
         self.tick = Some(cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(60)).await;
-                cx.update(|cx| publish(&config, &remote.borrow(), &hub, cx));
+                cx.update(|cx| publish(&config.borrow(), &remote.borrow(), &hub, cx));
             }
         }));
     }
 
     fn export(&self, path: &str) -> ActionResult {
+        let config = self.config.borrow();
         let path = if path.trim().is_empty() {
-            if self.config.export_path.trim().is_empty() { default_export_path() } else { self.config.export_path.trim().into() }
+            if config.export_path.trim().is_empty() { default_export_path() } else { config.export_path.trim().into() }
         } else {
             path.trim().into()
         };
-        let dates: Vec<(NaiveDate, Option<NaiveTime>, Option<NaiveTime>)> = self
-            .config
+        let dates: Vec<(NaiveDate, Option<NaiveTime>, Option<NaiveTime>)> = config
             .events
             .iter()
             .filter_map(|e| Some((e.date()?, MyEvent::time(&e.start).ok()?, MyEvent::time(&e.end).ok()?)))
             .collect();
-        let uids: Vec<String> = self.config.events.iter().map(|e| format!("{}@corathing", e.id)).collect();
-        let events: Vec<SimpleEvent> = self
-            .config
+        let uids: Vec<String> = config.events.iter().map(|e| format!("{}@corathing", e.id)).collect();
+        let events: Vec<SimpleEvent> = config
             .events
             .iter()
             .zip(&uids)
@@ -436,8 +428,8 @@ impl IcalSource {
 
     fn edit(&mut self, action: &str, args: &Args) -> Option<Result<(), String>> {
         let item = arg(args, actions::ITEM);
-        let index = self.config.events.iter().position(|e| e.id == item);
-        let events = &mut self.config.events;
+        let events = &mut self.config.borrow_mut().events;
+        let index = events.iter().position(|e| e.id == item);
         let next_id = |events: &[MyEvent]| (1..).map(|i| format!("e{i}")).find(|id| !events.iter().any(|e| &e.id == id)).unwrap_or_default();
         let apply = |e: &mut MyEvent, args: &Args| {
             for (k, v) in args {
@@ -509,16 +501,17 @@ impl DataSource for IcalSource {
     }
 
     fn config(&self) -> Option<Json> {
-        serde_json::to_value(&self.config).ok()
+        serde_json::to_value(&*self.config.borrow()).ok()
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
         let mut next: Config = parse_or_default(config);
+        let previous = self.config.take();
         if next.events.is_empty() {
-            next.events = std::mem::take(&mut self.config.events);
+            next.events = previous.events;
         }
-        let reload = next.sources != self.config.sources || next.refresh_minutes != self.config.refresh_minutes;
-        self.config = next;
+        let reload = next.sources != previous.sources || next.refresh_minutes != previous.refresh_minutes;
+        self.config.replace(next);
         if reload {
             self.start(hub, cx);
         } else {
