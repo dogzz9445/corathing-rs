@@ -1,0 +1,558 @@
+//! 일정 데이터소스: iCalendar(.ics) 구독 주소나 파일에서 일정을 읽는다.
+//!
+//! - 구글 캘린더의 "iCal 형식의 비공개 주소", 아웃룩의 게시한 일정 주소, `webcal://` 주소, 내 PC 의 .ics 파일.
+//! - Corathing 에서 직접 적은 일정(`events`)도 함께 보여 주고, `export` 로 .ics 파일로 내보낸다 (다른 앱에서 가져가기).
+//! - 포인트: `next` (다음 일정 한 줄), `next_title`, `next_time`, `next_in_minutes`, `today_count`, `upcoming_count`, `status`.
+//! - 항목 목록: `upcoming` (다가오는 일정), `all` (달력 위젯용, 지난 한 달 포함), `events` (내가 적은 일정, 고칠 수 있음).
+//! - 액션: `refresh`, `export` (value: 파일 경로, 비우면 문서 폴더), `add`·`update`·`remove`·`duplicate` (내 일정).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use corathing_sdk::corathing_core::ical::{self, Occurrence, SimpleEvent, VEvent, When};
+use corathing_sdk::live::{
+    ActionInfo, ActionResult, Args, CollectionInfo, ConfigField, DataSource, DataSourceFactory, FieldInfo, Hub, Item,
+    PointInfo, Value, ValueKind, actions,
+};
+use gpui_kit::{App, Entity, Task};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+
+pub const KIND: &str = "basics.ical";
+pub const UPCOMING: &str = "upcoming";
+pub const ALL: &str = "all";
+pub const EVENTS: &str = "events";
+const EXPORT: &str = "export";
+
+fn arg<'a>(args: &'a Args, key: &str) -> &'a str {
+    args.get(key).map(String::as_str).unwrap_or("")
+}
+
+/// Corathing 에서 적은 일정.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct MyEvent {
+    id: String,
+    title: String,
+    /// YYYY-MM-DD
+    date: String,
+    /// HH:MM, 비우면 하루 종일
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    end: String,
+    #[serde(default)]
+    location: String,
+}
+
+impl MyEvent {
+    fn date(&self) -> Option<NaiveDate> {
+        NaiveDate::parse_from_str(self.date.trim(), "%Y-%m-%d").ok()
+    }
+
+    fn time(text: &str) -> Result<Option<NaiveTime>, String> {
+        let t = text.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        NaiveTime::parse_from_str(t, "%H:%M").map(Some).map_err(|_| format!("시각 '{t}' 는 15:30 처럼 적어 주세요"))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.date().is_none() {
+            return Err(format!("날짜 '{}' 는 2026-12-24 처럼 적어 주세요", self.date));
+        }
+        Self::time(&self.start)?;
+        Self::time(&self.end)?;
+        Ok(())
+    }
+
+    fn to_vevent(&self) -> Option<VEvent> {
+        let date = self.date()?;
+        let start = Self::time(&self.start).ok()?;
+        let end = Self::time(&self.end).ok()?;
+        let (start, end) = match start {
+            None => (When::Date(date), None),
+            Some(s) => {
+                let s = date.and_time(s);
+                let mut e = date.and_time(end.unwrap_or(s.time() + chrono::Duration::hours(1)));
+                if e <= s {
+                    e += chrono::Duration::days(1);
+                }
+                (When::Floating(s), Some(When::Floating(e)))
+            }
+        };
+        Some(VEvent {
+            uid: format!("{}@corathing", self.id),
+            summary: self.title.clone(),
+            location: self.location.clone(),
+            description: String::new(),
+            start,
+            end,
+            duration: None,
+            rrule: None,
+            exdates: vec![],
+            recurrence_id: None,
+            cancelled: false,
+        })
+    }
+
+    fn fields(&self) -> std::collections::BTreeMap<String, String> {
+        [
+            ("title", &self.title),
+            ("date", &self.date),
+            ("start", &self.start),
+            ("end", &self.end),
+            ("location", &self.location),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Config {
+    /// 구독 주소·파일 경로. ` | ` 나 줄바꿈으로 여러 개.
+    #[serde(default)]
+    sources: String,
+    #[serde(default = "thirty")]
+    refresh_minutes: u64,
+    #[serde(default = "thirty")]
+    days_ahead: u64,
+    #[serde(default)]
+    export_path: String,
+    #[serde(default)]
+    events: Vec<MyEvent>,
+}
+
+fn thirty() -> u64 {
+    30
+}
+
+fn parse_config(config: &Json) -> Config {
+    serde_json::from_value(config.clone()).unwrap_or_else(|_| serde_json::from_value(serde_json::json!({})).expect("기본 설정"))
+}
+
+pub fn split_sources(text: &str) -> Vec<String> {
+    text.split(['\n', '|']).map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// 주소 하나를 읽는다 (백그라운드). webcal 은 https 로 바꾼다.
+fn fetch(source: &str) -> Result<String, String> {
+    let lower = source.to_lowercase();
+    let url = if let Some(rest) = lower.strip_prefix("webcal://") {
+        Some(format!("https://{}", &source[source.len() - rest.len()..]))
+    } else if lower.starts_with("http://") || lower.starts_with("https://") {
+        Some(source.to_string())
+    } else {
+        None
+    };
+    match url {
+        Some(url) => {
+            let r = corathing_sdk::net::http("GET", &url, &[], None, Duration::from_secs(20))?;
+            if r.status >= 400 { Err(format!("HTTP {}", r.status)) } else { Ok(r.body) }
+        }
+        None => std::fs::read_to_string(source).map_err(|e| e.to_string()),
+    }
+}
+
+/// 구독한 일정을 모두 읽는다. (일정, 읽은 곳마다 한 줄 상태)
+fn load(sources: &[String]) -> (Vec<VEvent>, Vec<String>) {
+    let mut events = Vec::new();
+    let mut notes = Vec::new();
+    for (i, s) in sources.iter().enumerate() {
+        let label = short_source(s, i);
+        match fetch(s).and_then(|text| ical::parse(&text)) {
+            Ok(cal) => {
+                let name = if cal.name.is_empty() { label } else { cal.name.clone() };
+                notes.push(if cal.problems.is_empty() {
+                    format!("{name}: {}개", cal.events.len())
+                } else {
+                    format!("{name}: {}개, 못 읽은 것 {}개", cal.events.len(), cal.problems.len())
+                });
+                events.extend(cal.events);
+            }
+            Err(e) => notes.push(format!("{label}: {e}")),
+        }
+    }
+    (events, notes)
+}
+
+/// 상태 줄에 쓸 짧은 이름 (비공개 주소 전체를 보이지 않게 호스트만).
+fn short_source(source: &str, index: usize) -> String {
+    match source.split("://").nth(1) {
+        Some(rest) => rest.split('/').next().unwrap_or("주소").to_string(),
+        None => std::path::Path::new(source).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| format!("파일 {}", index + 1)),
+    }
+}
+
+const WEEKDAYS: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
+
+fn local(ts: i64, offset: i32) -> NaiveDateTime {
+    DateTime::from_timestamp(ts + i64::from(offset), 0).map(|d| d.naive_utc()).unwrap_or_default()
+}
+
+/// "오늘 15:00–16:00", "12월 24일 (목) 하루 종일"
+pub fn describe_time(o: &Occurrence, now: i64, offset: i32) -> String {
+    let start = local(o.start, offset);
+    let end = local(o.end, offset);
+    let today = local(now, offset).date();
+    let day = |d: NaiveDate| match (d - today).num_days() {
+        0 => "오늘".to_string(),
+        1 => "내일".to_string(),
+        -1 => "어제".to_string(),
+        _ => format!("{}월 {}일 ({})", d.month(), d.day(), WEEKDAYS[d.weekday().num_days_from_monday() as usize]),
+    };
+    if o.all_day {
+        let last = (end - chrono::Duration::seconds(1)).date();
+        return if last > start.date() { format!("{} ~ {}", day(start.date()), day(last)) } else { format!("{} 하루 종일", day(start.date())) };
+    }
+    let hm = |t: NaiveDateTime| format!("{:02}:{:02}", t.hour(), t.minute());
+    if end.date() != start.date() {
+        format!("{} {} ~ {} {}", day(start.date()), hm(start), day(end.date()), hm(end))
+    } else if o.end > o.start {
+        format!("{} {}–{}", day(start.date()), hm(start), hm(end))
+    } else {
+        format!("{} {}", day(start.date()), hm(start))
+    }
+}
+
+fn occurrence_item(o: &Occurrence, now: i64, offset: i32) -> Item {
+    let start = local(o.start, offset);
+    let last = local((o.end - 1).max(o.start), offset);
+    let when = describe_time(o, now, offset);
+    Item {
+        id: format!("{}@{}", o.uid, o.start),
+        title: if o.summary.is_empty() { "(제목 없음)".into() } else { o.summary.clone() },
+        subtitle: Some(if o.location.is_empty() { when.clone() } else { format!("{when} · {}", o.location) }),
+        fields: [
+            ("date".to_string(), start.date().format("%Y-%m-%d").to_string()),
+            ("end_date".to_string(), last.date().format("%Y-%m-%d").to_string()),
+            ("time".to_string(), if o.all_day { String::new() } else { start.format("%H:%M").to_string() }),
+            ("when".to_string(), when),
+            ("location".to_string(), o.location.clone()),
+        ]
+        .into(),
+        active: o.start <= now && now < o.end,
+    }
+}
+
+pub struct IcalFactory;
+
+impl DataSourceFactory for IcalFactory {
+    fn key(&self) -> &'static str {
+        KIND
+    }
+    fn display_name(&self) -> &'static str {
+        "일정 (iCal)"
+    }
+    fn description(&self) -> &'static str {
+        "구글·아웃룩 일정의 iCal 주소나 .ics 파일에서 일정을 읽어요. 여기서 적은 일정은 .ics 로 내보낼 수 있어요."
+    }
+    fn default_name(&self) -> &'static str {
+        "내 일정"
+    }
+    fn default_config(&self) -> Json {
+        serde_json::json!({ "sources": "", "refresh_minutes": 30, "days_ahead": 30, "export_path": "", "events": [] })
+    }
+    fn config_fields(&self) -> Vec<ConfigField> {
+        vec![
+            ConfigField::new("sources", "구독 주소·파일", ValueKind::Text).hint("https://… .ics 또는 C:\\일정.ics, 여러 개는 | 로"),
+            ConfigField::new("refresh_minutes", "다시 읽는 간격 (분)", ValueKind::Number),
+            ConfigField::new("days_ahead", "며칠 뒤까지 보기", ValueKind::Number),
+            ConfigField::new("export_path", "내보낼 파일", ValueKind::Text).hint("비우면 문서 폴더의 corathing-일정.ics"),
+        ]
+    }
+    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
+        let mut source =
+            IcalSource { config: parse_config(config), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
+        source.start(&hub, cx);
+        Box::new(source)
+    }
+}
+
+struct IcalSource {
+    config: Config,
+    /// 구독에서 읽은 일정과 상태 줄.
+    remote: Rc<RefCell<(Vec<VEvent>, Vec<String>)>>,
+    task: Option<Task<()>>,
+    tick: Option<Task<()>>,
+}
+
+fn publish(config: &Config, remote: &(Vec<VEvent>, Vec<String>), hub: &Entity<Hub>, cx: &mut App) {
+    let now = corathing_sdk::clock::now_utc();
+    let offset = corathing_sdk::clock::local_offset();
+    let mut events = remote.0.clone();
+    events.extend(config.events.iter().filter_map(MyEvent::to_vevent));
+    let day = 86_400;
+    let today_start = now - (now + i64::from(offset)).rem_euclid(day);
+    let ahead = config.days_ahead.clamp(1, 366) as i64;
+    let all = ical::occurrences(&events, today_start - 35 * day, today_start + (ahead + 1) * day, offset, 3000);
+    let upcoming: Vec<&Occurrence> = all.iter().filter(|o| o.end > now || (o.end == o.start && o.start >= now)).collect();
+    let today: Vec<&&Occurrence> = upcoming.iter().filter(|o| o.start < today_start + day).collect();
+    let next = upcoming.iter().find(|o| o.start >= now).or(upcoming.first()).copied();
+    let mut updates = vec![
+        ("today_count".to_string(), Value::Number(today.len() as f64)),
+        ("upcoming_count".to_string(), Value::Number(upcoming.len() as f64)),
+    ];
+    match next {
+        Some(o) => {
+            let when = describe_time(o, now, offset);
+            updates.push(("next".into(), Value::Text(format!("{when} {}", o.summary))));
+            updates.push(("next_title".into(), Value::Text(o.summary.clone())));
+            updates.push(("next_time".into(), Value::Text(when)));
+            updates.push(("next_in_minutes".into(), Value::Number(((o.start - now).max(0) / 60) as f64)));
+        }
+        None => {
+            for p in ["next", "next_title", "next_time"] {
+                updates.push((p.into(), Value::Text("일정 없음".into())));
+            }
+            updates.push(("next_in_minutes".into(), Value::Error("일정 없음".into())));
+        }
+    }
+    let status = if remote.1.is_empty() {
+        if split_sources(&config.sources).is_empty() { "구독 주소가 없어요".to_string() } else { "읽는 중".to_string() }
+    } else {
+        remote.1.join(" / ")
+    };
+    updates.push(("status".into(), Value::Text(status)));
+    let upcoming_items: Vec<Item> = upcoming.iter().take(200).map(|o| occurrence_item(o, now, offset)).collect();
+    let all_items: Vec<Item> = all.iter().map(|o| occurrence_item(o, now, offset)).collect();
+    let my_items: Vec<Item> = config
+        .events
+        .iter()
+        .map(|e| Item {
+            id: e.id.clone(),
+            title: e.title.clone(),
+            subtitle: Some(format!("{} {}{}", e.date, if e.start.is_empty() { "하루 종일".into() } else { format!("{}–{}", e.start, e.end) }, if e.location.is_empty() { String::new() } else { format!(" · {}", e.location) })),
+            fields: e.fields(),
+            active: false,
+        })
+        .collect();
+    let text = |id: &str, name: &str| FieldInfo::new(id, name, ValueKind::Text);
+    hub.update(cx, |hub, cx| {
+        hub.state.set_points(vec![
+            PointInfo::new("next", "다음 일정", ValueKind::Text),
+            PointInfo::new("next_title", "다음 일정 제목", ValueKind::Text),
+            PointInfo::new("next_time", "다음 일정 시각", ValueKind::Text),
+            PointInfo::new("next_in_minutes", "다음 일정까지", ValueKind::Number).unit("분"),
+            PointInfo::new("today_count", "오늘 남은 일정", ValueKind::Number),
+            PointInfo::new("upcoming_count", "다가오는 일정", ValueKind::Number),
+            PointInfo::new("status", "상태", ValueKind::Text),
+        ]);
+        let view = |id: &str, name: &str| CollectionInfo {
+            id: id.into(),
+            name: name.into(),
+            fields: vec![text("when", "언제"), text("location", "장소"), text("date", "날짜"), text("end_date", "끝 날짜")],
+            item_actions: vec![],
+            editable: false,
+        };
+        hub.state.set_collections(vec![
+            view(UPCOMING, "다가오는 일정"),
+            view(ALL, "달력용 일정 (지난 한 달 포함)"),
+            CollectionInfo {
+                id: EVENTS.into(),
+                name: "내가 적은 일정".into(),
+                fields: vec![text("title", "제목"), text("date", "날짜 (2026-12-24)"), text("start", "시작 (15:30)"), text("end", "끝"), text("location", "장소")],
+                item_actions: vec![],
+                editable: true,
+            },
+        ]);
+        hub.state.set_items(UPCOMING, upcoming_items);
+        hub.state.set_items(ALL, all_items);
+        hub.state.set_items(EVENTS, my_items);
+        hub.publish_all(updates, cx);
+    });
+}
+
+fn default_export_path() -> std::path::PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from).unwrap_or_default();
+    let documents = home.join("Documents");
+    if documents.is_dir() { documents.join("corathing-일정.ics") } else { home.join("corathing-일정.ics") }
+}
+
+impl IcalSource {
+    fn start(&mut self, hub: &Entity<Hub>, cx: &mut App) {
+        let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
+        *remote.borrow_mut() = (Vec::new(), Vec::new());
+        publish(&config, &remote.borrow(), &hub, cx);
+        let sources = split_sources(&config.sources);
+        let hub_task = hub.clone();
+        let remote_task = remote.clone();
+        let config_task = config.clone();
+        self.task = (!sources.is_empty()).then(|| {
+            cx.spawn(async move |cx| {
+                loop {
+                    let s = sources.clone();
+                    let loaded = cx.background_executor().spawn(async move { load(&s) }).await;
+                    *remote_task.borrow_mut() = loaded;
+                    cx.update(|cx| publish(&config_task, &remote_task.borrow(), &hub_task, cx));
+                    cx.background_executor().timer(Duration::from_secs(config_task.refresh_minutes.clamp(1, 1440) * 60)).await;
+                }
+            })
+        });
+        // 1분마다 "다음 일정까지" 와 오늘·내일 표시를 고친다.
+        self.tick = Some(cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                cx.update(|cx| publish(&config, &remote.borrow(), &hub, cx));
+            }
+        }));
+    }
+
+    fn republish(&mut self, hub: &Entity<Hub>, cx: &mut App) {
+        publish(&self.config, &self.remote.borrow(), hub, cx);
+        // 1분마다 고치는 작업도 새 설정을 보게 다시 띄운다 (구독은 다시 읽지 않는다).
+        let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
+        self.tick = Some(cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                cx.update(|cx| publish(&config, &remote.borrow(), &hub, cx));
+            }
+        }));
+    }
+
+    fn export(&self, path: &str) -> ActionResult {
+        let path = if path.trim().is_empty() {
+            if self.config.export_path.trim().is_empty() { default_export_path() } else { self.config.export_path.trim().into() }
+        } else {
+            path.trim().into()
+        };
+        let dates: Vec<(NaiveDate, Option<NaiveTime>, Option<NaiveTime>)> = self
+            .config
+            .events
+            .iter()
+            .filter_map(|e| Some((e.date()?, MyEvent::time(&e.start).ok()?, MyEvent::time(&e.end).ok()?)))
+            .collect();
+        let uids: Vec<String> = self.config.events.iter().map(|e| format!("{}@corathing", e.id)).collect();
+        let events: Vec<SimpleEvent> = self
+            .config
+            .events
+            .iter()
+            .zip(&uids)
+            .filter(|(e, _)| e.check().is_ok())
+            .zip(&dates)
+            .map(|((e, uid), (date, start, end))| SimpleEvent { uid, title: &e.title, date: *date, start: *start, end: *end, location: &e.location })
+            .collect();
+        let stamp = DateTime::from_timestamp(corathing_sdk::clock::now_utc(), 0).map(|d| d.naive_utc()).unwrap_or_default();
+        let text = ical::write("Corathing 일정", &events, stamp);
+        match std::fs::write(&path, text) {
+            Ok(()) => ActionResult::ok_with(format!("{}개를 {} 에 내보냈어요", events.len(), path.display())),
+            Err(e) => ActionResult::fail(format!("{} 에 쓰지 못했어요: {e}", path.display())),
+        }
+    }
+
+    fn edit(&mut self, action: &str, args: &Args) -> Option<Result<(), String>> {
+        let item = arg(args, actions::ITEM);
+        let index = self.config.events.iter().position(|e| e.id == item);
+        let events = &mut self.config.events;
+        let next_id = |events: &[MyEvent]| (1..).map(|i| format!("e{i}")).find(|id| !events.iter().any(|e| &e.id == id)).unwrap_or_default();
+        let apply = |e: &mut MyEvent, args: &Args| {
+            for (k, v) in args {
+                match k.as_str() {
+                    "title" => e.title = v.trim().to_string(),
+                    "date" => e.date = v.trim().to_string(),
+                    "start" => e.start = v.trim().to_string(),
+                    "end" => e.end = v.trim().to_string(),
+                    "location" => e.location = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+        };
+        Some(match action {
+            actions::ADD => {
+                let (y, m, d) = corathing_sdk::clock::today();
+                let mut e = MyEvent { id: next_id(events), title: "새 일정".into(), date: format!("{y:04}-{m:02}-{d:02}"), start: String::new(), end: String::new(), location: String::new() };
+                let mut fields = args.clone();
+                fields.retain(|k, v| k != actions::COLLECTION && k != "text" && !(k == "name" && v == "새 항목"));
+                if let Some(name) = args.get("name").filter(|n| *n != "새 항목") {
+                    fields.insert("title".into(), name.clone());
+                }
+                apply(&mut e, &fields);
+                e.check().map(|_| events.push(e))
+            }
+            actions::UPDATE => {
+                let i = index?;
+                let mut e = events[i].clone();
+                apply(&mut e, args);
+                e.check().map(|_| events[i] = e)
+            }
+            actions::REMOVE => {
+                events.remove(index?);
+                Ok(())
+            }
+            actions::DUPLICATE => {
+                let mut e = events[index?].clone();
+                e.id = next_id(events);
+                events.push(e);
+                Ok(())
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl DataSource for IcalSource {
+    fn actions(&self) -> Vec<ActionInfo> {
+        vec![ActionInfo::new(actions::REFRESH, "지금 다시 읽기", &[]), ActionInfo::new(EXPORT, "내 일정을 .ics 로 내보내기", &[actions::VALUE])]
+    }
+
+    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+        if let Some(result) = self.edit(action, args) {
+            return match result {
+                Ok(()) => {
+                    self.republish(hub, cx);
+                    ActionResult::ok()
+                }
+                Err(e) => ActionResult::fail(e),
+            };
+        }
+        match action {
+            actions::REFRESH => {
+                self.start(hub, cx);
+                ActionResult::ok_with("다시 읽는 중")
+            }
+            EXPORT => self.export(arg(args, actions::VALUE)),
+            _ => ActionResult::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+        }
+    }
+
+    fn config(&self) -> Option<Json> {
+        serde_json::to_value(&self.config).ok()
+    }
+
+    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+        let mut next = parse_config(config);
+        if next.events.is_empty() {
+            next.events = std::mem::take(&mut self.config.events);
+        }
+        let reload = next.sources != self.config.sources || next.refresh_minutes != self.config.refresh_minutes;
+        self.config = next;
+        if reload {
+            self.start(hub, cx);
+        } else {
+            self.republish(hub, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_times_in_korean() {
+        let offset = 9 * 3600;
+        let ts = |d: u32, h: u32, m: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap().and_utc().timestamp() - 9 * 3600;
+        let now = ts(22, 19, 0);
+        let o = |start, end, all_day| Occurrence { uid: "u".into(), summary: "s".into(), location: String::new(), description: String::new(), start, end, all_day };
+        assert_eq!(describe_time(&o(ts(22, 20, 0), ts(22, 21, 0), false), now, offset), "오늘 20:00–21:00");
+        assert_eq!(describe_time(&o(ts(23, 9, 0), ts(23, 9, 0), false), now, offset), "내일 09:00");
+        assert_eq!(describe_time(&o(ts(25, 0, 0), ts(26, 0, 0), true), now, offset), "12월 25일 (금) 하루 종일");
+        assert_eq!(describe_time(&o(ts(25, 0, 0), ts(27, 0, 0), true), now, offset), "12월 25일 (금) ~ 12월 26일 (토)");
+        assert_eq!(split_sources("webcal://a.test/x.ics | C:\\cal.ics\n"), vec!["webcal://a.test/x.ics", "C:\\cal.ics"]);
+        assert_eq!(short_source("https://calendar.google.com/calendar/ical/secret/basic.ics", 0), "calendar.google.com");
+    }
+}

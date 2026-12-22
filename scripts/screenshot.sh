@@ -6,7 +6,8 @@
 #   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바), settings.png(설정창),
 #   multi-move.png(두 개 골라 옮기는 중), layers.png(레이어 창), ctrl-duplicate.png(Ctrl 로 복제하는 중), marquee.png(사각형 고르기),
 #   guides.png(맞춤선), group-align.png(그룹과 맞춤 메뉴), linked.png(데이터소스에 붙은 위젯), card-options.png(카드 설정), sources.png(데이터소스 창),
-#   devices.png(소켓·HTTP 장치·지표에 붙은 위젯, 가짜 장치 scripts/sim 사용), sources-socket.png(소켓 데이터소스 설정)
+#   devices.png(소켓·HTTP 장치·지표에 붙은 위젯, 가짜 장치 scripts/sim 사용), sources-socket.png(소켓 데이터소스 설정),
+#   calendar.png(일정 데이터소스에 붙은 달력·목록, scripts/sim/team.ics)
 set -euo pipefail
 OUT="${1:-target/screenshots}"
 mkdir -p "$OUT"
@@ -202,4 +203,14 @@ sleep 3
 xdotool mousemove 245 370 click 1
 sleep 2
 import -window root "$OUT/sources-socket.png"
+# 일정 보드 (데이터소스 창을 닫으려고 앱을 새로 켠다)
+kill "$APP" 2>/dev/null || true
+sleep 1
+TZ=Asia/Seoul CORATHING_HOME="$DEV_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app &
+APP=$!
+sleep 12
+xdotool mousemove 303 101 click 1
+sleep 2
+xdotool mousemove 1100 650
+import -window root "$OUT/calendar.png"
 echo "saved to $OUT"

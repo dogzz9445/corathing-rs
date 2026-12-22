@@ -11,3 +11,5 @@ serde_json.workspace = true
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 sha2 = "0.11"
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
