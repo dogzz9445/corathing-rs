@@ -40,6 +40,9 @@ pub struct WidgetPlacement {
     /// 숨기면 보드에 그리지 않는다. 레이어 목록에는 남는다.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// 같은 번호끼리 한 그룹이다 (함께 고르고 함께 옮긴다). 그룹 안의 그룹은 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -57,6 +60,26 @@ pub enum Arrange {
     Backward,
     /// 맨 뒤로 보내기
     ToBack,
+}
+
+/// 고른 것들을 맞추는 방법 (파워포인트의 맞춤 메뉴). 고른 것 전체를 감싸는 사각형에 맞춘다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    /// 가로 가운데
+    Center,
+    Right,
+    Top,
+    /// 세로 가운데
+    Middle,
+    Bottom,
+}
+
+/// 같은 간격으로 늘어놓는 방향.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Distribute {
+    Horizontal,
+    Vertical,
 }
 
 /// 픽셀 단위 사각형.
@@ -104,11 +127,17 @@ impl Rect {
 
 impl WidgetPlacement {
     pub fn new(widget: &str, rect: Rect, state: Value) -> Self {
-        WidgetPlacement { widget: widget.into(), rect, title: None, state, locked: false, hidden: false }
+        WidgetPlacement { widget: widget.into(), rect, title: None, state, locked: false, hidden: false, group: None }
     }
 }
 
 impl Rect {
+    /// 두 사각형을 감싸는 사각형.
+    pub fn union(&self, other: &Rect) -> Rect {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Rect::new(x, y, (self.right().max(other.right()) - x) as u32, (self.bottom().max(other.bottom()) - y) as u32)
+    }
+
     /// 두 점으로 만드는 사각형 (끌어서 고르는 영역).
     pub fn from_points(a: (i32, i32), b: (i32, i32)) -> Rect {
         let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
@@ -220,6 +249,28 @@ impl Board {
     /// 위젯을 복제해 맨 위에 붙인다. 위치는 `dx`, `dy` 만큼 비킨다. 새 위젯의 자리를 돌려준다.
     /// 복제본은 잠금·숨기기를 물려받지 않는다.
     pub fn duplicate(&mut self, indices: &[usize], dx: i32, dy: i32) -> Vec<usize> {
+        // 복제본끼리는 원본과 같은 모양의 새 그룹이 된다. 그룹 일부만 복제하면 그룹을 떼어 낸다.
+        let mut next = self.next_group();
+        let mut mapping: Vec<(u32, u32)> = Vec::new();
+        let groups: Vec<Option<u32>> = indices
+            .iter()
+            .filter_map(|&i| self.widgets.get(i))
+            .map(|w| {
+                let g = w.group?;
+                let copied = indices.iter().filter(|&&j| self.widgets.get(j).is_some_and(|o| o.group == Some(g))).count();
+                if copied < 2 {
+                    return None;
+                }
+                Some(match mapping.iter().find(|(old, _)| *old == g) {
+                    Some((_, new)) => *new,
+                    None => {
+                        mapping.push((g, next));
+                        next += 1;
+                        next - 1
+                    }
+                })
+            })
+            .collect();
         let copies: Vec<WidgetPlacement> = indices
             .iter()
             .filter_map(|&i| self.widgets.get(i))
@@ -229,6 +280,11 @@ impl Board {
                 copy.rect.y = (copy.rect.y + dy).max(0);
                 copy.locked = false;
                 copy.hidden = false;
+                copy
+            })
+            .zip(groups)
+            .map(|(mut copy, group)| {
+                copy.group = group;
                 copy
             })
             .collect();
@@ -257,6 +313,135 @@ impl Board {
             .filter(|(_, w)| !w.hidden && w.rect.overlaps(area))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    fn next_group(&self) -> u32 {
+        self.widgets.iter().filter_map(|w| w.group).max().map_or(1, |g| g + 1)
+    }
+
+    /// 고른 위젯을 한 그룹으로 묶는다 (두 개 이상). 이미 다른 그룹에 있던 것은 그 그룹 전체를 함께 묶는다.
+    /// 새 그룹 번호를 돌려준다.
+    pub fn group(&mut self, indices: &[usize]) -> Option<u32> {
+        let members = self.expand_groups(indices);
+        if members.len() < 2 {
+            return None;
+        }
+        let id = self.next_group();
+        for i in members {
+            self.widgets[i].group = Some(id);
+        }
+        Some(id)
+    }
+
+    /// 고른 위젯이 들어 있는 그룹을 모두 푼다. 푼 위젯 수를 돌려준다.
+    pub fn ungroup(&mut self, indices: &[usize]) -> usize {
+        let members = self.expand_groups(indices);
+        let mut count = 0;
+        for i in members {
+            if self.widgets[i].group.take().is_some() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// 고른 위젯에 같은 그룹의 위젯을 더한다 (순서: 처음 고른 순서, 더한 것은 뒤에).
+    pub fn expand_groups(&self, indices: &[usize]) -> Vec<usize> {
+        let mut out: Vec<usize> = indices.iter().copied().filter(|&i| i < self.widgets.len()).collect();
+        let groups: Vec<u32> = out.iter().filter_map(|&i| self.widgets[i].group).collect();
+        for (i, w) in self.widgets.iter().enumerate() {
+            if w.group.is_some_and(|g| groups.contains(&g)) && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// 맞추기·늘어놓기의 단위: 그룹은 한 덩어리, 나머지는 하나씩. 잠긴 위젯이 든 덩어리는 뺀다.
+    fn units(&self, indices: &[usize]) -> Vec<(Vec<usize>, Rect)> {
+        let mut units: Vec<(Vec<usize>, Rect)> = Vec::new();
+        let mut seen: Vec<u32> = Vec::new();
+        for &i in indices {
+            let Some(w) = self.widgets.get(i) else { continue };
+            match w.group {
+                Some(g) if seen.contains(&g) => continue,
+                Some(g) => {
+                    seen.push(g);
+                    let members = self.expand_groups(&[i]);
+                    let rect = members.iter().skip(1).fold(self.widgets[members[0]].rect, |r, &m| r.union(&self.widgets[m].rect));
+                    units.push((members, rect));
+                }
+                None => units.push((vec![i], w.rect)),
+            }
+        }
+        units.retain(|(members, _)| members.iter().all(|&m| !self.widgets[m].locked));
+        units
+    }
+
+    fn shift_unit(&mut self, members: &[usize], dx: i32, dy: i32) {
+        for &m in members {
+            let r = &mut self.widgets[m].rect;
+            r.x = (r.x + dx).max(0);
+            r.y = (r.y + dy).max(0);
+        }
+    }
+
+    /// 고른 것들을 감싸는 사각형의 한쪽에 맞춘다 (두 덩어리 이상). 움직인 덩어리 수를 돌려준다.
+    pub fn align(&mut self, indices: &[usize], how: Align) -> usize {
+        let units = self.units(indices);
+        if units.len() < 2 {
+            return 0;
+        }
+        let bounds = units.iter().skip(1).fold(units[0].1, |r, (_, u)| r.union(u));
+        let mut moved = 0;
+        for (members, r) in &units {
+            let (dx, dy) = match how {
+                Align::Left => (bounds.x - r.x, 0),
+                Align::Right => (bounds.right() - r.right(), 0),
+                Align::Center => ((bounds.x + bounds.width as i32 / 2) - (r.x + r.width as i32 / 2), 0),
+                Align::Top => (0, bounds.y - r.y),
+                Align::Bottom => (0, bounds.bottom() - r.bottom()),
+                Align::Middle => (0, (bounds.y + bounds.height as i32 / 2) - (r.y + r.height as i32 / 2)),
+            };
+            if (dx, dy) != (0, 0) {
+                self.shift_unit(members, dx, dy);
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// 처음과 끝 덩어리는 그대로 두고, 사이 간격이 같도록 늘어놓는다 (세 덩어리 이상).
+    /// 덩어리가 겹칠 만큼 좁으면 간격은 0 보다 작아질 수 있다(파워포인트와 같다). 움직인 덩어리 수를 돌려준다.
+    pub fn distribute(&mut self, indices: &[usize], how: Distribute) -> usize {
+        let mut units = self.units(indices);
+        if units.len() < 3 {
+            return 0;
+        }
+        let horizontal = how == Distribute::Horizontal;
+        let start = |r: &Rect| if horizontal { r.x } else { r.y };
+        let length = |r: &Rect| if horizontal { r.width as i32 } else { r.height as i32 };
+        units.sort_by_key(|(_, r)| (start(r), start(r) + length(r)));
+        let first = start(&units[0].1);
+        let last = units.iter().map(|(_, r)| start(r) + length(r)).max().unwrap_or(first);
+        let total: i32 = units.iter().map(|(_, r)| length(r)).sum();
+        let n = units.len() as i32;
+        let gaps = last - first - total;
+        let mut position = first;
+        let mut moved = 0;
+        for (k, (members, r)) in units.iter().enumerate() {
+            let k = k as i32;
+            // 나머지 픽셀은 앞쪽 간격부터 하나씩 나눠 준다.
+            let target = if k == n - 1 { last - length(r) } else { position };
+            let delta = target - start(r);
+            if delta != 0 {
+                let (dx, dy) = if horizontal { (delta, 0) } else { (0, delta) };
+                self.shift_unit(members, dx, dy);
+                moved += 1;
+            }
+            position = target + length(r) + gaps.div_euclid(n - 1) + i32::from(k < gaps.rem_euclid(n - 1));
+        }
+        moved
     }
 
     /// 위젯이 차지하는 전체 크기 (스크롤 영역용).
@@ -348,6 +533,71 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn boxes(rects: &[(i32, i32, u32, u32)]) -> Board {
+        let mut b = Board::empty("t");
+        for &(x, y, w, h) in rects {
+            b.widgets.push(WidgetPlacement::new("basics.memo", Rect::new(x, y, w, h), Value::Null));
+        }
+        b
+    }
+
+    #[test]
+    fn groups_select_together_and_duplicate_as_new_groups() {
+        let mut b = boxes(&[(0, 0, 100, 100), (200, 0, 100, 100), (400, 0, 100, 100)]);
+        assert_eq!(b.group(&[0]), None);
+        assert_eq!(b.group(&[0, 1]), Some(1));
+        assert_eq!(b.expand_groups(&[1]), vec![1, 0]);
+        // 그룹에 든 것과 다른 것을 묶으면 그룹 전체가 새 그룹으로
+        assert_eq!(b.group(&[0, 2]), Some(2));
+        assert!(b.widgets.iter().all(|w| w.group == Some(2)));
+        let copies = b.duplicate(&[0, 1, 2], 10, 10);
+        assert!(copies.iter().all(|&i| b.widgets[i].group == Some(3)));
+        let single = b.duplicate(&[0], 10, 10);
+        assert_eq!(b.widgets[single[0]].group, None);
+        assert_eq!(b.ungroup(&[1]), 3);
+        assert_eq!(b.widgets[0].group, None);
+        let text = serde_json::to_string(&b.widgets[3]).unwrap();
+        assert!(text.contains("\"group\":3"));
+        assert!(!serde_json::to_string(&b.widgets[0]).unwrap().contains("group"));
+    }
+
+    #[test]
+    fn align_uses_selection_bounds_and_moves_groups_as_one() {
+        let mut b = boxes(&[(10, 0, 100, 50), (50, 100, 200, 50), (300, 200, 50, 50), (400, 200, 50, 50)]);
+        assert_eq!(b.align(&[0, 1], Align::Left), 1);
+        assert_eq!(b.widgets[1].rect.x, 10);
+        b.align(&[0, 1], Align::Right);
+        assert_eq!((b.widgets[0].rect.right(), b.widgets[1].rect.right()), (210, 210));
+        b.align(&[0, 1], Align::Center);
+        assert_eq!(b.widgets[0].rect.x, 60);
+        // 2·3 을 묶고 0 과 위쪽 맞추기: 그룹은 덩어리째 움직여 모양이 그대로
+        b.group(&[2, 3]);
+        b.widgets[3].rect.y = 230;
+        b.align(&[0, 2], Align::Top);
+        assert_eq!((b.widgets[2].rect.y, b.widgets[3].rect.y), (0, 30));
+        b.align(&[0, 2], Align::Bottom);
+        assert_eq!(b.widgets[0].rect.bottom(), b.widgets[3].rect.bottom());
+        // 잠긴 것은 움직이지 않는다
+        b.widgets[1].locked = true;
+        assert_eq!(b.align(&[1, 0], Align::Middle), 0);
+    }
+
+    #[test]
+    fn distribute_makes_equal_gaps() {
+        let mut b = boxes(&[(0, 0, 100, 50), (130, 0, 60, 50), (400, 0, 100, 50), (250, 0, 40, 50)]);
+        assert_eq!(b.distribute(&[0, 1], Distribute::Horizontal), 0);
+        b.distribute(&[0, 1, 2, 3], Distribute::Horizontal);
+        let mut xs: Vec<(i32, i32)> = b.widgets.iter().map(|w| (w.rect.x, w.rect.right())).collect();
+        xs.sort();
+        let gaps: Vec<i32> = xs.windows(2).map(|p| p[1].0 - p[0].1).collect();
+        assert_eq!(xs[0].0, 0);
+        assert_eq!(xs[3].1, 500);
+        assert!(gaps.iter().max().unwrap() - gaps.iter().min().unwrap() <= 1, "{gaps:?}");
+        let mut v = boxes(&[(0, 0, 50, 10), (0, 15, 50, 10), (0, 90, 50, 10)]);
+        v.distribute(&[0, 1, 2], Distribute::Vertical);
+        assert_eq!(v.widgets[1].rect.y, 45);
+    }
 
     #[test]
     fn json_round_trip() {

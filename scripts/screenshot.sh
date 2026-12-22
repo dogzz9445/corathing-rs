@@ -5,7 +5,7 @@
 # 만드는 파일: board.png(처음 화면), drag.png(카드를 끄는 중), resize.png(크기 바꾸는 중),
 #   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바), settings.png(설정창),
 #   multi-move.png(두 개 골라 옮기는 중), layers.png(레이어 창), ctrl-duplicate.png(Ctrl 로 복제하는 중), marquee.png(사각형 고르기),
-#   guides.png(맞춤선), linked.png(데이터소스에 붙은 위젯), card-options.png(카드 설정), sources.png(데이터소스 창),
+#   guides.png(맞춤선), group-align.png(그룹과 맞춤 메뉴), linked.png(데이터소스에 붙은 위젯), card-options.png(카드 설정), sources.png(데이터소스 창),
 #   devices.png(소켓·HTTP 장치·지표에 붙은 위젯, 가짜 장치 scripts/sim 사용), sources-socket.png(소켓 데이터소스 설정)
 set -euo pipefail
 OUT="${1:-target/screenshots}"
@@ -84,8 +84,10 @@ sleep 1
 import -window root "$OUT/multi-move.png"
 xdotool mouseup 1
 sleep 1
-# 고른 두 카드를 맨 앞으로 보내고, 레이어 창을 열어 메모를 잠그고 슬라이더를 숨긴다
-xdotool mousemove 642 101 click 1
+# 고른 두 카드를 맨 앞으로 보내고 ("순서" 메뉴), 레이어 창을 열어 메모를 잠그고 슬라이더를 숨긴다
+xdotool mousemove 687 101 click 1
+sleep 0.5
+xdotool mousemove 720 134 click 1
 sleep 0.5
 xdotool mousemove 1191 101 click 1
 sleep 1
@@ -120,6 +122,31 @@ xdotool mousemove 150 435 mousedown 1 mousemove 300 440 sleep 0.3 mousemove 500 
 sleep 1
 import -window root "$OUT/guides.png"
 xdotool mouseup 1
+# 그룹: 새로 켜서 메모와 할 일을 Ctrl+G 로 묶고, 메모만 눌러도 둘 다 골라지는지, "맞춤" 메뉴
+kill "$APP" 2>/dev/null || true
+sleep 1
+GROUP_HOME="$HOME_DIR/group"
+mkdir -p "$GROUP_HOME"
+CORATHING_HOME="$GROUP_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app &
+APP=$!
+sleep 12
+xdotool mousemove 200 158 click 1
+sleep 0.4
+xdotool keydown shift mousemove 560 158 click 1 keyup shift
+sleep 0.4
+xdotool key ctrl+g
+sleep 0.5
+xdotool mousemove 1100 650 click 1
+sleep 0.4
+xdotool mousemove 200 158 click 1
+sleep 0.4
+xdotool keydown shift mousemove 120 435 click 1 mousemove 820 295 click 1 keyup shift
+sleep 0.4
+xdotool mousemove 736 101 click 1
+sleep 0.4
+xdotool mousemove 1100 650
+sleep 0.6
+import -window root "$OUT/group-align.png"
 # 데이터소스: "연결" 보드, 카드 설정, 데이터소스 창
 kill "$APP" 2>/dev/null || true
 sleep 1

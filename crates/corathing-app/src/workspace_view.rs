@@ -6,7 +6,9 @@
 //!   - 고른 카드는 함께 옮긴다. Shift 로 끌면 가로·세로로만, Ctrl 을 누른 채 놓으면 복제, Alt 는 맞춤 간격을 무시한다.
 //!   - 크기: Shift 는 비율 유지, Ctrl 은 가운데 기준, Alt 는 맞춤 간격 무시.
 //!   - 방향키 1px (Shift 10px), Delete 삭제, Ctrl+A 모두, Ctrl+D 복제, Ctrl+] / Ctrl+[ 한 칸 앞뒤,
-//!     Ctrl+Shift+] / Ctrl+Shift+[ 맨 앞뒤, Ctrl+L 잠금, Esc 고르기 풀기, Ctrl+Z 되돌리기, Ctrl+Y·Ctrl+Shift+Z 다시 하기.
+//!     Ctrl+Shift+] / Ctrl+Shift+[ 맨 앞뒤, Ctrl+L 잠금, Esc 고르기 풀기, Ctrl+Z 되돌리기, Ctrl+Y·Ctrl+Shift+Z 다시 하기,
+//!     Ctrl+G 그룹 묶기, Ctrl+Shift+G 그룹 풀기.
+//!   - 그룹: 묶은 카드는 하나를 눌러도 함께 골라지고 함께 옮겨진다. "맞춤" 메뉴로 가장자리·가운데 맞추기와 같은 간격으로 늘어놓기.
 //!   - 끌 때 다른 카드의 가장자리·가운데와 6px 안이면 붙고 안내선이 보인다 (Alt 는 끔).
 //! - 되돌리기는 지금 보드의 배치(옮기기·크기·추가·삭제·순서·잠금·숨기기)만 기억한다. 위젯 안의 글은 그대로 둔다.
 //! - 목록 순서가 레이어 순서다 (뒤가 위). "레이어" 창에서 순서·잠금·숨기기를 바꾼다.
@@ -19,7 +21,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use corathing_sdk::corathing_core::board::{Arrange, Rect, WidgetPlacement};
+use corathing_sdk::corathing_core::board::{Align, Arrange, Distribute, Rect, WidgetPlacement};
 use corathing_sdk::corathing_core::guides::{self, Edges, Guide};
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
@@ -65,6 +67,13 @@ struct Drag {
     moved: bool,
     /// 끌지 않고 놓았을 때 할 일: 고른 것에서 빼기(Some(index)) 또는 이것만 고르기.
     click: ClickAction,
+}
+
+/// 정렬 도구 줄의 펼침 메뉴.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolMenu {
+    Order,
+    Align,
 }
 
 #[derive(Clone, Copy)]
@@ -222,6 +231,7 @@ pub struct WorkspaceView {
     last_saved: String,
     notice: Option<SharedString>,
     add_menu_open: bool,
+    tool_menu: Option<ToolMenu>,
     plugin_lines: Vec<SharedString>,
 }
 
@@ -257,6 +267,7 @@ impl WorkspaceView {
             last_saved,
             notice: notice.map(Into::into),
             add_menu_open: false,
+            tool_menu: None,
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
         this.rebuild_cards(window, cx);
@@ -628,6 +639,65 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 고른 카드를 한 그룹으로 묶는다.
+    fn group_selected(&mut self, cx: &mut Context<Self>) {
+        self.tool_menu = None;
+        let picked = self.ws.current_board().expand_groups(&self.selected);
+        if picked.len() < 2 {
+            self.notice = Some("두 개 이상 골라야 묶을 수 있어요".into());
+            cx.notify();
+            return;
+        }
+        self.notice = None;
+        self.record(cx);
+        self.ws.current_board_mut().group(&picked);
+        self.selected = picked;
+        cx.notify();
+    }
+
+    fn ungroup_selected(&mut self, cx: &mut Context<Self>) {
+        self.tool_menu = None;
+        if self.selected.iter().all(|&i| self.ws.current_board().widgets.get(i).is_none_or(|w| w.group.is_none())) {
+            return;
+        }
+        self.record(cx);
+        let picked = self.selected.clone();
+        self.ws.current_board_mut().ungroup(&picked);
+        cx.notify();
+    }
+
+    /// 맞추기 (두 덩어리 이상, 그룹은 한 덩어리).
+    fn align(&mut self, how: Align, cx: &mut Context<Self>) {
+        self.tool_menu = None;
+        let picked = self.selected.clone();
+        let mut trial = self.ws.current_board().clone();
+        if trial.align(&picked, how) == 0 {
+            self.notice = Some("맞출 것이 없어요. 잠기지 않은 카드나 그룹을 두 개 이상 골라 주세요".into());
+            cx.notify();
+            return;
+        }
+        self.notice = None;
+        self.record(cx);
+        self.ws.current_board_mut().align(&picked, how);
+        cx.notify();
+    }
+
+    /// 같은 간격으로 늘어놓기 (세 덩어리 이상).
+    fn distribute(&mut self, how: Distribute, cx: &mut Context<Self>) {
+        self.tool_menu = None;
+        let picked = self.selected.clone();
+        let mut trial = self.ws.current_board().clone();
+        if trial.distribute(&picked, how) == 0 {
+            self.notice = Some("간격을 맞추려면 잠기지 않은 카드나 그룹을 세 개 이상 골라 주세요 (이미 같은 간격이면 그대로예요)".into());
+            cx.notify();
+            return;
+        }
+        self.notice = None;
+        self.record(cx);
+        self.ws.current_board_mut().distribute(&picked, how);
+        cx.notify();
+    }
+
     /// 고른 카드를 복제해 맨 위에 둔다. 복제본을 고른다.
     fn duplicate(&mut self, indices: &[usize], dx: i32, dy: i32, window: &mut Window, cx: &mut Context<Self>) {
         if indices.is_empty() {
@@ -742,17 +812,24 @@ impl WorkspaceView {
         cx.stop_propagation();
         self.add_menu_open = false;
         window.focus(&self.focus, cx);
+        self.tool_menu = None;
         let toggle = event.modifiers.shift || event.modifiers.control;
         let was_selected = self.selected.contains(&index);
+        // 그룹에 든 카드는 그룹 전체를 고른다.
+        let members = self.ws.current_board().expand_groups(&[index]);
         let click = match (toggle, was_selected) {
             (true, true) => ClickAction::Deselect(index),
             (true, false) => {
-                self.selected.push(index);
+                for m in members {
+                    if !self.selected.contains(&m) {
+                        self.selected.push(m);
+                    }
+                }
                 ClickAction::Nothing
             }
             (false, true) => ClickAction::SelectOnly(index),
             (false, false) => {
-                self.selected = vec![index];
+                self.selected = members;
                 ClickAction::Nothing
             }
         };
@@ -799,12 +876,16 @@ impl WorkspaceView {
         if self.add_menu_open {
             self.add_menu_open = false;
         }
+        self.tool_menu = None;
+        let members = self.ws.current_board().expand_groups(&[index]);
         if event.modifiers.shift || event.modifiers.control {
-            if !self.selected.contains(&index) {
-                self.selected.push(index);
+            for m in members {
+                if !self.selected.contains(&m) {
+                    self.selected.push(m);
+                }
             }
-        } else if self.selected != [index] {
-            self.selected = vec![index];
+        } else if !self.selected.contains(&index) || self.selected.len() != members.len() {
+            self.selected = members;
         }
         cx.notify();
     }
@@ -812,6 +893,7 @@ impl WorkspaceView {
     /// 빈 곳을 눌렀을 때: 고르기를 풀고(Shift·Ctrl 이면 그대로) 사각형으로 고르기를 시작한다.
     fn press_canvas(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.tool_menu = None;
         let additive = event.modifiers.shift || event.modifiers.control;
         if !additive {
             self.selected.clear();
@@ -847,8 +929,11 @@ impl WorkspaceView {
         drag.modifiers = event.modifiers;
         if !drag.moved {
             match drag.click {
-                ClickAction::SelectOnly(i) => self.selected = vec![i],
-                ClickAction::Deselect(i) => self.selected.retain(|&s| s != i),
+                ClickAction::SelectOnly(i) => self.selected = self.ws.current_board().expand_groups(&[i]),
+                ClickAction::Deselect(i) => {
+                    let members = self.ws.current_board().expand_groups(&[i]);
+                    self.selected.retain(|s| !members.contains(s));
+                }
                 ClickAction::Nothing => {}
             }
             cx.notify();
@@ -889,7 +974,7 @@ impl WorkspaceView {
                             picked.push(i);
                         }
                     }
-                    self.selected = picked;
+                    self.selected = self.ws.current_board().expand_groups(&picked);
                 }
             }
         }
@@ -905,6 +990,10 @@ impl WorkspaceView {
         let key = event.keystroke.key.as_str();
         let ctrl = m.control || m.platform;
         if key == "escape" {
+            if self.tool_menu.take().is_some() {
+                cx.notify();
+                return;
+            }
             if self.drag.take().is_none() {
                 self.selected.clear();
             }
@@ -927,6 +1016,8 @@ impl WorkspaceView {
                 self.duplicate(&picked, DUPLICATE_OFFSET, DUPLICATE_OFFSET, window, cx);
             }
             (true, "l") => self.toggle_lock(cx),
+            (true, "g") if m.shift => self.ungroup_selected(cx),
+            (true, "g") => self.group_selected(cx),
             (true, "z") if m.shift => self.redo(window, cx),
             (true, "z") => self.undo(window, cx),
             (true, "y") => self.redo(window, cx),
@@ -1355,6 +1446,47 @@ impl Render for WorkspaceView {
             );
         }
 
+        // 고른 카드가 든 그룹은 그룹 전체를 점선으로 감싼다 (끄는 중에는 그리지 않는다).
+        if self.drag.as_ref().is_none_or(|d| !d.moved) {
+            let mut seen: Vec<u32> = Vec::new();
+            for &i in &self.selected {
+                let Some(g) = board.widgets.get(i).and_then(|w| w.group) else { continue };
+                if seen.contains(&g) {
+                    continue;
+                }
+                seen.push(g);
+                let members: Vec<&WidgetPlacement> = board.widgets.iter().filter(|w| w.group == Some(g) && !w.hidden).collect();
+                let Some(first) = members.first() else { continue };
+                let bounds = members.iter().skip(1).fold(first.rect, |r, w| r.union(&w.rect));
+                let (left, top, width, height) = rect_px(bounds);
+                previews.push(
+                    div()
+                        .absolute()
+                        .left(left - px(6.0))
+                        .top(top - px(6.0))
+                        .w(width + px(12.0))
+                        .h(height + px(12.0))
+                        .rounded(px(18.0))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(accent.opacity(0.7))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-20.0))
+                                .right(px(8.0))
+                                .px_1p5()
+                                .rounded_md()
+                                .bg(background)
+                                .text_xs()
+                                .text_color(accent)
+                                .child(format!("그룹 {g}")),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
         // 맞춤선
         let guide_color = theme.warning;
         for g in &guide_lines {
@@ -1377,25 +1509,138 @@ impl Render for WorkspaceView {
                 .text_xs()
                 .text_color(foreground)
                 .hover(|d| d.bg(theme.secondary_hover))
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx))
+                .when(!hint.is_empty(), |d| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)))
                 .child(label)
         };
         let any_unlocked = self.selected.iter().any(|&i| board.widgets.get(i).is_some_and(|w| !w.locked));
         let mut tools: Vec<AnyElement> = Vec::new();
         if !self.selected.is_empty() {
             tools.push(div().px_2().text_xs().text_color(accent).child(format!("{}개 고름", self.selected.len())).into_any_element());
-            let arrange_tool = |label: &'static str, hint: &'static str, how: Arrange| {
-                tool(label, hint)
+            let menu_item = |label: &'static str, hint: &'static str| {
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_4()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(foreground)
+                    .hover(|d| d.bg(theme.secondary_hover))
+                    .child(label)
+                    .child(div().text_color(muted).child(hint))
+            };
+            let menu = |open: bool, button: gpui_kit::Stateful<gpui_kit::Div>, which: ToolMenu, items: Vec<AnyElement>| {
+                div()
+                    .relative()
+                    .child(button.when(open, |d| d.bg(theme.secondary_hover)).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.tool_menu = if this.tool_menu == Some(which) { None } else { Some(which) };
+                            cx.notify();
+                        }),
+                    ))
+                    .when(open, |d| {
+                        d.child(
+                            gpui_kit::deferred(
+                                div()
+                                    .absolute()
+                                    .top(px(26.0))
+                                    .left_0()
+                                    .w(px(210.0))
+                                    .p_1()
+                                    .flex()
+                                    .flex_col()
+                                    .bg(card_bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .rounded(px(12.0))
+                                    .shadow_lg()
+                                    .children(items),
+                            )
+                            .with_priority(1),
+                        )
+                    })
+                    .into_any_element()
+            };
+            let order_items = [
+                ("맨 앞으로", "Ctrl+Shift+]", Arrange::ToFront),
+                ("앞으로", "Ctrl+]", Arrange::Forward),
+                ("뒤로", "Ctrl+[", Arrange::Backward),
+                ("맨 뒤로", "Ctrl+Shift+[", Arrange::ToBack),
+            ]
+            .into_iter()
+            .map(|(label, hint, how)| {
+                menu_item(label, hint)
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
                         cx.stop_propagation();
+                        this.tool_menu = None;
                         this.arrange(how, cx);
                     }))
                     .into_any_element()
+            })
+            .collect();
+            tools.push(menu(self.tool_menu == Some(ToolMenu::Order), tool("순서 ▾", ""), ToolMenu::Order, order_items));
+            let mut align_items: Vec<AnyElement> = [
+                ("왼쪽 맞춤", "", Align::Left),
+                ("가로 가운데 맞춤", "", Align::Center),
+                ("오른쪽 맞춤", "", Align::Right),
+                ("위쪽 맞춤", "", Align::Top),
+                ("세로 가운데 맞춤", "", Align::Middle),
+                ("아래쪽 맞춤", "", Align::Bottom),
+            ]
+            .into_iter()
+            .map(|(label, hint, how)| {
+                menu_item(label, hint)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.align(how, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+            align_items.push(div().h(px(1.0)).my_1().bg(border).into_any_element());
+            for (label, how) in [("가로 간격 같게", Distribute::Horizontal), ("세로 간격 같게", Distribute::Vertical)] {
+                align_items.push(
+                    menu_item(label, "3개 이상")
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.distribute(how, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            tools.push(menu(self.tool_menu == Some(ToolMenu::Align), tool("맞춤 ▾", ""), ToolMenu::Align, align_items));
+            let grouped = self.selected.iter().any(|&i| board.widgets.get(i).is_some_and(|w| w.group.is_some()));
+            let ungrouped_count = self.selected.iter().filter(|&&i| board.widgets.get(i).is_some_and(|w| w.group.is_none())).count();
+            let groups: Vec<u32> = {
+                let mut g: Vec<u32> = self.selected.iter().filter_map(|&i| board.widgets.get(i).and_then(|w| w.group)).collect();
+                g.sort();
+                g.dedup();
+                g
             };
-            tools.push(arrange_tool("맨 앞으로", "Ctrl+Shift+]", Arrange::ToFront));
-            tools.push(arrange_tool("앞으로", "Ctrl+]", Arrange::Forward));
-            tools.push(arrange_tool("뒤로", "Ctrl+[", Arrange::Backward));
-            tools.push(arrange_tool("맨 뒤로", "Ctrl+Shift+[", Arrange::ToBack));
+            // 한 그룹만 골랐으면 "풀기", 아니면 (둘 이상이면) "묶기".
+            if grouped && ungrouped_count == 0 && groups.len() == 1 {
+                tools.push(
+                    tool("그룹 풀기", "Ctrl+Shift+G")
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.ungroup_selected(cx);
+                        }))
+                        .into_any_element(),
+                );
+            } else if self.selected.len() >= 2 {
+                tools.push(
+                    tool("그룹 묶기", "Ctrl+G")
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.group_selected(cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
             tools.push(
                 tool(if any_unlocked { "잠그기" } else { "잠금 풀기" }, "Ctrl+L")
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
@@ -1540,6 +1785,9 @@ impl Render for WorkspaceView {
                         .hover(|d| d.bg(theme.secondary_hover))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                             this.select_from_list(index, e.modifiers, w, cx)
+                        }))
+                        .children(placement.group.map(|g| {
+                            div().px_1p5().rounded_md().border_1().border_color(border).text_xs().text_color(muted).child(format!("그룹 {g}"))
                         }))
                         .child(div().flex_1().truncate().child(name))
                         .child(
