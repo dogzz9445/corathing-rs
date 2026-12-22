@@ -11,7 +11,7 @@ jobs:
     # UI 없는 부분은 리눅스에서 빠르게 테스트한다.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show
       - run: cargo test -p corathing-core
 
@@ -19,7 +19,7 @@ jobs:
     # 가상 화면(Xvfb)에서 앱을 띄우고 카드 끌기·크기 바꾸기까지 찍는다. 결과는 아티팩트로 본다.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install system packages
         run: |
           sudo apt-get update -q
@@ -30,7 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: scripts/screenshot.sh dist/screenshots
       - run: scripts/screenshot.sh dist/screenshots crates/corathing-core/tests/data/cora-organizer-settings.sample.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: corathing-screenshots
           path: dist/screenshots
@@ -38,7 +38,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - name: Build
@@ -82,7 +82,7 @@ jobs:
           dist/corathing/corathing.exe --check-plugins
           "exit code: $LASTEXITCODE"
           exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: corathing-stage0-windows
           path: dist/corathing
