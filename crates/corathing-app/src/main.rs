@@ -62,6 +62,10 @@ fn main() {
     let loaded = plugins::load_all();
     let lines: Vec<String> = loaded.reports.iter().map(|r| r.summary()).collect();
 
+    if args.iter().any(|a| a == "--describe") {
+        println!("{:#}", loaded.registry.describe());
+        return;
+    }
     if args.iter().any(|a| a == "--check-plugins") {
         println!("본체 ABI: {}", corathing_sdk::ABI_LINE);
         for line in &lines {

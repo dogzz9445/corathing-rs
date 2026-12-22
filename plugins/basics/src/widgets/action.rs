@@ -1,7 +1,7 @@
 //! 실행 버튼 위젯: 누르면 데이터소스에 일 하나를 시킨다 (C# 판 ActionButton).
 
 use corathing_sdk::live::{self, Args, Binding};
-use corathing_sdk::{OptionField, OptionKind, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, MouseButton, MouseDownEvent, Window, div};
@@ -21,12 +21,12 @@ impl WidgetFactory for ActionFactory {
     fn default_size(&self) -> (u32, u32) {
         (220, 110)
     }
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("label", "버튼 글", OptionKind::Text),
-            OptionField::new("source", "데이터소스", OptionKind::Source(&[])),
-            OptionField::new("action", "시킬 일", OptionKind::Action),
-            OptionField::new("args_text", "인자 (point=lights, item=0 처럼 쉼표로)", OptionKind::Text),
+            Field::text("label", "버튼 글"),
+            Field::source("데이터소스", &[]),
+            Field::action("action", "시킬 일"),
+            Field::text("args_text", "인자 (point=lights, item=0 처럼 쉼표로)"),
         ]
     }
     fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {

@@ -13,8 +13,9 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use corathing_sdk::corathing_core::ical::{self, Occurrence, SimpleEvent, VEvent, When};
 use corathing_sdk::corathing_core::ids;
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, ConfigField, DataSource, DataSourceFactory, FieldInfo, Hub, Item,
+    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item,
     PointInfo, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
@@ -248,12 +249,12 @@ impl DataSourceFactory for IcalFactory {
     fn default_config(&self) -> Json {
         serde_json::json!({ "sources": "", "refresh_minutes": 30, "days_ahead": 30, "export_path": "", "events": [] })
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
+    fn config_fields(&self) -> Vec<Field> {
         vec![
-            ConfigField::new("sources", "구독 주소·파일", ValueKind::Text).hint("https://… .ics 또는 C:\\일정.ics, 여러 개는 | 로"),
-            ConfigField::new("refresh_minutes", "다시 읽는 간격 (분)", ValueKind::Number),
-            ConfigField::new("days_ahead", "며칠 뒤까지 보기", ValueKind::Number),
-            ConfigField::new("export_path", "내보낼 파일", ValueKind::Text).hint("비우면 문서 폴더의 corathing-일정.ics"),
+            Field::text("sources", "구독 주소·파일").hint("https://… .ics 또는 C:\\일정.ics, 여러 개는 | 로"),
+            Field::number("refresh_minutes", "다시 읽는 간격 (분)"),
+            Field::number("days_ahead", "며칠 뒤까지 보기"),
+            Field::text("export_path", "내보낼 파일").hint("비우면 문서 폴더의 corathing-일정.ics"),
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
@@ -323,7 +324,7 @@ fn publish(config: &Config, remote: &(Vec<VEvent>, Vec<String>), hub: &Entity<Hu
             active: false,
         })
         .collect();
-    let text = |id: &str, name: &str| FieldInfo::new(id, name, ValueKind::Text);
+    let text = Field::text;
     hub.update(cx, |hub, cx| {
         hub.state.set_points(vec![
             PointInfo::new("next", "다음 일정", ValueKind::Text),
@@ -478,7 +479,7 @@ impl IcalSource {
 
 impl DataSource for IcalSource {
     fn actions(&self) -> Vec<ActionInfo> {
-        vec![ActionInfo::new(actions::REFRESH, "지금 다시 읽기", &[]), ActionInfo::new(EXPORT, "내 일정을 .ics 로 내보내기", &[actions::VALUE])]
+        vec![ActionInfo::new(actions::REFRESH, "지금 다시 읽기", vec![]), ActionInfo::new(EXPORT, "내 일정을 .ics 로 내보내기", vec![Field::text(actions::VALUE, "파일 (비우면 설정의 내보낼 파일)")])]
     }
 
     fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {

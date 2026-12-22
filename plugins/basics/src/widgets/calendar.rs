@@ -3,7 +3,7 @@
 
 use corathing_sdk::corathing_core::calendar;
 use corathing_sdk::live::{Binding, Item};
-use corathing_sdk::{OptionField, OptionKind, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, MouseButton, MouseDownEvent, Window, div, px};
@@ -24,10 +24,10 @@ impl WidgetFactory for CalendarFactory {
     fn default_size(&self) -> (u32, u32) {
         (260, 250)
     }
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("week_start", "한 주의 시작", OptionKind::Choice(&[("sun", "일요일"), ("mon", "월요일")])),
-            OptionField::new("source", "일정 데이터소스 (고르면 일정 있는 날에 점)", OptionKind::Source(&[KIND])),
+            Field::choice("week_start", "한 주의 시작", &[("sun", "일요일"), ("mon", "월요일")]),
+            Field::source("일정 데이터소스 (고르면 일정 있는 날에 점)", &[KIND]),
         ]
     }
     fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {

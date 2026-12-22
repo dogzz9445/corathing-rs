@@ -1,7 +1,8 @@
 //! 실행 앱 데이터소스: 프로그램 경로와 인자를 모아 두고 켠다 (C# 판 ExecutableApps).
 
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, FieldInfo, Hub, Item, PointInfo, Value,
+    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, PointInfo, Value,
     ValueKind, actions,
 };
 use gpui_kit::{App, Entity};
@@ -84,10 +85,10 @@ impl AppsSource {
                 id: APPS.into(),
                 name: "앱".into(),
                 fields: vec![
-                    FieldInfo::new("name", "이름", ValueKind::Text),
-                    FieldInfo::new("path", "경로", ValueKind::Text),
-                    FieldInfo::new("args", "인자", ValueKind::Text),
-                    FieldInfo::new("workdir", "작업 폴더", ValueKind::Text),
+                    Field::text("name", "이름"),
+                    Field::text("path", "경로"),
+                    Field::text("args", "인자"),
+                    Field::text("workdir", "작업 폴더"),
                 ],
                 item_actions: vec![actions::RUN.into()],
                 editable: true,
@@ -134,10 +135,10 @@ impl AppsSource {
 impl DataSource for AppsSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
-            ActionInfo::new(actions::RUN, "켜기", &[actions::ITEM]),
-            ActionInfo::new(actions::ADD, "앱 추가", &["name", "path", "args"]),
-            ActionInfo::new(actions::UPDATE, "앱 고치기", &[actions::ITEM]),
-            ActionInfo::new(actions::REMOVE, "앱 지우기", &[actions::ITEM]),
+            ActionInfo::new(actions::RUN, "켜기", vec![Field::item(actions::ITEM, "앱", APPS)]),
+            ActionInfo::new(actions::ADD, "앱 추가", vec![Field::text("name", "이름"), Field::text("path", "경로"), Field::text("args", "인자")]),
+            ActionInfo::new(actions::UPDATE, "앱 고치기", vec![Field::item(actions::ITEM, "앱", APPS)]),
+            ActionInfo::new(actions::REMOVE, "앱 지우기", vec![Field::item(actions::ITEM, "앱", APPS)]),
         ]
     }
 

@@ -51,3 +51,53 @@ impl Plugin for BasicsPlugin {
 }
 
 corathing_sdk::declare_plugin!(BasicsPlugin);
+
+#[cfg(test)]
+mod tests {
+    use corathing_sdk::Field;
+    use corathing_sdk::corathing_core::field::problems;
+
+    use super::*;
+
+    fn registry() -> Registry {
+        let mut registry = Registry::default();
+        BasicsPlugin.register(&mut registry);
+        registry
+    }
+
+    #[test]
+    fn fields_fit_together() {
+        let registry = registry();
+        let widgets = registry.widgets().iter().map(|w| (w.key(), w.options()));
+        let sources = registry.data_sources().iter().map(|s| (s.key(), s.config_fields()));
+        for (key, fields) in widgets.chain(sources) {
+            assert_eq!(problems(&fields), Vec::<String>::new(), "{key}");
+        }
+    }
+
+    #[test]
+    fn default_settings_pass_their_own_fields() {
+        for source in registry().data_sources() {
+            let config = source.default_config();
+            for field in source.config_fields() {
+                let Some(value) = config.get(&field.id).filter(|v| !v.is_null()) else { continue };
+                assert_eq!(field.check(value), Ok(()), "{} {}", source.key(), field.id);
+                let choices = field.fixed_choices();
+                assert!(choices.is_empty() || choices.iter().any(|(v, _)| v == value), "{} {}: {value}", source.key(), field.id);
+            }
+        }
+    }
+
+    #[test]
+    fn description_reads_back_as_fields() {
+        let description = registry().describe();
+        let port = description["data_sources"].as_array().unwrap().iter().find(|s| s["key"] == "basics.socket").unwrap()["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| serde_json::from_value::<Field>(f.clone()).unwrap())
+            .find(|f| f.id == "port");
+        assert_eq!(port, Some(Field::number("port", "포트").range(0.0, 65535.0)));
+        assert_eq!(description["widgets"].as_array().unwrap().len(), registry().widgets().len());
+    }
+}

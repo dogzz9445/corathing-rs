@@ -1,7 +1,7 @@
 //! 소켓·시리얼 설정: 작업 공간 파일의 JSON 을 연결할 곳과 공통 설정으로 읽는다.
 
 use corathing_sdk::corathing_core::link::{DevicePoint, Format, LineEnding};
-use corathing_sdk::live::{ConfigField, ValueKind};
+use corathing_sdk::Field;
 use corathing_sdk::net::SerialSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -90,14 +90,14 @@ fn none() -> String {
 const FORMATS: &[&str] = &["text", "hex"];
 const ENDINGS: &[&str] = &["lf", "crlf", "cr", "none"];
 
-pub(super) fn common_fields() -> Vec<ConfigField> {
+pub(super) fn common_fields() -> Vec<Field> {
     vec![
-        ConfigField::new("format", "주고받는 모양", ValueKind::Text).choices(FORMATS),
-        ConfigField::new("line_ending", "줄 끝", ValueKind::Text).choices(ENDINGS),
-        ConfigField::new("auto_connect", "처음부터 연결", ValueKind::Boolean),
-        ConfigField::new("reconnect_seconds", "다시 연결 (초)", ValueKind::Number).hint("0 이면 다시 연결하지 않아요"),
-        ConfigField::new("poll_seconds", "물어보는 간격 (초)", ValueKind::Number).hint("장치 포인트의 query, 0 이면 안 보냄"),
-        ConfigField::new("history", "그래프에 남길 개수", ValueKind::Number),
+        Field::choice_of("format", "주고받는 모양", FORMATS),
+        Field::choice_of("line_ending", "줄 끝", ENDINGS),
+        Field::boolean("auto_connect", "처음부터 연결"),
+        Field::number("reconnect_seconds", "다시 연결 (초)").hint("0 이면 다시 연결하지 않아요"),
+        Field::number("poll_seconds", "물어보는 간격 (초)").hint("장치 포인트의 query, 0 이면 안 보냄"),
+        Field::number("history", "그래프에 남길 개수"),
     ]
 }
 

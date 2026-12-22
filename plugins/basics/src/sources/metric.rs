@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::{extract, http_line};
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, ConfigField, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
+    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -71,20 +72,20 @@ impl DataSourceFactory for MetricFactory {
     fn default_config(&self) -> Json {
         serde_json::json!({ "kind": "http", "url": "", "command": "", "arguments": "", "value_path": "", "unit": "", "interval_seconds": 30, "timeout_seconds": 10, "history": 60 })
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
+    fn config_fields(&self) -> Vec<Field> {
         vec![
-            ConfigField::new("kind", "읽는 곳", ValueKind::Text).choices(&["http", "command"]),
-            ConfigField::new("url", "주소 (HTTP)", ValueKind::Text).hint("예: https://api.example.com/status"),
-            ConfigField::new("headers", "헤더 (HTTP)", ValueKind::Text).hint("Authorization: Bearer …"),
-            ConfigField::new("command", "명령 (command)", ValueKind::Text).hint("예: powershell"),
-            ConfigField::new("arguments", "명령 인자", ValueKind::Text),
-            ConfigField::new("value_path", "값 경로 (JSON)", ValueKind::Text).hint("예: data.items[0].value, 비우면 전체"),
-            ConfigField::new("unit", "단위", ValueKind::Text).hint("%, B, ms, °C …"),
-            ConfigField::new("min", "최소", ValueKind::Number),
-            ConfigField::new("max", "최대", ValueKind::Number),
-            ConfigField::new("interval_seconds", "읽는 간격 (초)", ValueKind::Number),
-            ConfigField::new("timeout_seconds", "기다리는 시간 (초)", ValueKind::Number),
-            ConfigField::new("history", "그래프에 남길 개수", ValueKind::Number),
+            Field::choice_of("kind", "읽는 곳", &["http", "command"]),
+            Field::text("url", "주소 (HTTP)").hint("예: https://api.example.com/status"),
+            Field::text("headers", "헤더 (HTTP)").hint("Authorization: Bearer …"),
+            Field::text("command", "명령 (command)").hint("예: powershell"),
+            Field::text("arguments", "명령 인자"),
+            Field::text("value_path", "값 경로 (JSON)").hint("예: data.items[0].value, 비우면 전체"),
+            Field::text("unit", "단위").hint("%, B, ms, °C …"),
+            Field::number("min", "최소"),
+            Field::number("max", "최대"),
+            Field::number("interval_seconds", "읽는 간격 (초)"),
+            Field::number("timeout_seconds", "기다리는 시간 (초)"),
+            Field::number("history", "그래프에 남길 개수"),
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
@@ -160,7 +161,7 @@ impl MetricSource {
 
 impl DataSource for MetricSource {
     fn actions(&self) -> Vec<ActionInfo> {
-        vec![ActionInfo::new(actions::REFRESH, "지금 읽기", &[])]
+        vec![ActionInfo::new(actions::REFRESH, "지금 읽기", vec![])]
     }
 
     fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {

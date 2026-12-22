@@ -1,7 +1,7 @@
 //! 항목 목록 위젯: 데이터소스의 목록을 보여 주고, 누르면 기본 동작을 한다 (C# 판 ItemList).
 
 use corathing_sdk::live::{self, Args, Binding, actions};
-use corathing_sdk::{OptionField, OptionKind, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, FieldKind, WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
@@ -22,12 +22,12 @@ impl WidgetFactory for ItemListFactory {
     fn default_size(&self) -> (u32, u32) {
         (320, 220)
     }
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("source", "데이터소스", OptionKind::Source(&[])),
-            OptionField::new("collection", "목록", OptionKind::Collection),
-            OptionField::new("item_action", "누르면 할 일 (비우면 목록의 기본 동작)", OptionKind::Text),
-            OptionField::new("edit", "추가·삭제 보이기", OptionKind::Bool),
+            Field::source("데이터소스", &[]),
+            Field::collection("collection", "목록"),
+            Field::text("item_action", "누르면 할 일 (비우면 목록의 기본 동작)"),
+            Field::boolean("edit", "추가·삭제 보이기"),
         ]
     }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
@@ -83,7 +83,7 @@ impl ItemListWidget {
         let mut args = Args::new();
         args.insert(actions::COLLECTION.into(), c.id.clone());
         // 첫 글자 칸에 이름을 넣는다 (할 일은 text, 앱은 name, 변수는 id).
-        if let Some(first) = c.fields.iter().find(|f| f.kind != live::ValueKind::Boolean) {
+        if let Some(first) = c.fields.iter().find(|f| f.kind != FieldKind::Boolean) {
             args.insert(first.id.clone(), title.to_string());
         }
         self.run(actions::ADD, args, cx)

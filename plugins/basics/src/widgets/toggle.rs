@@ -2,7 +2,7 @@
 //! 붙이지 않으면 자기 상태만 바꾼다.
 
 use corathing_sdk::live::{self, Binding};
-use corathing_sdk::{OptionField, OptionKind, PointFilter, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
@@ -36,11 +36,11 @@ impl WidgetFactory for ToggleFactory {
         (220, 124)
     }
 
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("label", "이름", OptionKind::Text),
-            OptionField::new("source", "데이터소스", OptionKind::Source(&[])),
-            OptionField::new("point", "참거짓 값", OptionKind::Point(PointFilter::Boolean)),
+            Field::text("label", "이름"),
+            Field::source("데이터소스", &[]),
+            Field::point("point", "참거짓 값", PointFilter::Boolean),
         ]
     }
 

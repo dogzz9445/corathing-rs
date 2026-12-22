@@ -14,8 +14,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::{ids, link, obs};
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, ConfigField, DataSource, DataSourceFactory, FieldInfo, Hub, Item,
+    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item,
     PointInfo, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
@@ -88,14 +89,14 @@ impl DataSourceFactory for ObsFactory {
     fn default_config(&self) -> Json {
         json!({ "host": "127.0.0.1", "port": 4455, "password": "", "auto_connect": true, "reconnect_seconds": 5, "poll_seconds": 1, "history": 50, "audio_inputs": [] })
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
+    fn config_fields(&self) -> Vec<Field> {
         vec![
-            ConfigField::new("host", "주소", ValueKind::Text),
-            ConfigField::new("port", "포트", ValueKind::Number).hint("OBS 기본 4455"),
-            ConfigField::new("password", "비밀번호", ValueKind::Text).hint("도구 > WebSocket 서버 설정, 작업 공간 파일에 그대로 저장돼요"),
-            ConfigField::new("auto_connect", "처음부터 연결", ValueKind::Boolean),
-            ConfigField::new("reconnect_seconds", "다시 연결 (초)", ValueKind::Number).hint("0 이면 다시 연결하지 않아요"),
-            ConfigField::new("poll_seconds", "방송 시간 읽는 간격 (초)", ValueKind::Number),
+            Field::text("host", "주소"),
+            Field::number("port", "포트").range(0.0, 65535.0).hint("OBS 기본 4455"),
+            Field::text("password", "비밀번호").hint("도구 > WebSocket 서버 설정, 작업 공간 파일에 그대로 저장돼요"),
+            Field::boolean("auto_connect", "처음부터 연결"),
+            Field::number("reconnect_seconds", "다시 연결 (초)").hint("0 이면 다시 연결하지 않아요"),
+            Field::number("poll_seconds", "방송 시간 읽는 간격 (초)"),
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
@@ -255,7 +256,7 @@ impl ObsSource {
             hub.state.set_collections(vec![CollectionInfo {
                 id: INPUTS.into(),
                 name: "오디오 입력".into(),
-                fields: vec![FieldInfo::new("id", "포인트 id", ValueKind::Text), FieldInfo::new("input", "OBS 입력 이름", ValueKind::Text)],
+                fields: vec![Field::text("id", "포인트 id"), Field::text("input", "OBS 입력 이름")],
                 item_actions: vec![],
                 editable: true,
             }]);
@@ -468,10 +469,10 @@ impl ObsSource {
 impl DataSource for ObsSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
-            ActionInfo::new(actions::SET, "값 바꾸기", &[actions::POINT, actions::VALUE]),
-            ActionInfo::new(actions::TOGGLE, "뒤집기", &[actions::POINT]),
-            ActionInfo::new(actions::REFRESH, "지금 읽기", &[]),
-            ActionInfo::new(REQUEST, "요청 보내기", &[actions::VALUE, "data"]),
+            ActionInfo::set("값 바꾸기"),
+            ActionInfo::toggle("뒤집기"),
+            ActionInfo::new(actions::REFRESH, "지금 읽기", vec![]),
+            ActionInfo::new(REQUEST, "요청 보내기", vec![Field::text(actions::VALUE, "요청 이름"), Field::text("data", "data (JSON)")]),
         ]
     }
 

@@ -12,7 +12,8 @@ pub use corathing_core::live::*;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global};
 use serde_json::Value as Json;
 
-use crate::guard;
+use crate::{Field, guard};
+use corathing_core::field::SOURCE;
 
 /// 데이터소스 하나의 지금 상태. 위젯이 지켜보는 엔티티다.
 pub struct Hub {
@@ -33,33 +34,6 @@ impl Hub {
     }
 }
 
-/// 데이터소스 설정 창에서 보여 줄 입력칸. 값은 `config` JSON 의 같은 key 에 들어간다.
-#[derive(Debug, Clone)]
-pub struct ConfigField {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub kind: ValueKind,
-    pub hint: Option<&'static str>,
-    /// 고를 수 있는 값 (비면 자유 입력). 설정 창은 칩으로 보여 준다.
-    pub choices: &'static [&'static str],
-}
-
-impl ConfigField {
-    pub const fn new(key: &'static str, label: &'static str, kind: ValueKind) -> Self {
-        ConfigField { key, label, kind, hint: None, choices: &[] }
-    }
-
-    pub const fn hint(mut self, hint: &'static str) -> Self {
-        self.hint = Some(hint);
-        self
-    }
-
-    pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
-        self.choices = choices;
-        self
-    }
-}
-
 /// 데이터소스 종류 하나.
 pub trait DataSourceFactory: 'static {
     /// 바뀌지 않는 key (예: `basics.variables`).
@@ -75,8 +49,8 @@ pub trait DataSourceFactory: 'static {
     fn default_config(&self) -> Json {
         Json::Null
     }
-    /// 설정 창의 입력칸 (항목 목록은 따로, [`CollectionInfo`] 로 고친다).
-    fn config_fields(&self) -> Vec<ConfigField> {
+    /// 설정 창의 입력칸. 값은 `config` JSON 의 같은 id 에 들어간다 (항목 목록은 따로, [`CollectionInfo`] 로 고친다).
+    fn config_fields(&self) -> Vec<Field> {
         Vec::new()
     }
     /// 데이터소스를 띄운다. 값은 `hub` 에 낸다.
@@ -191,7 +165,7 @@ pub struct Binding {
 impl Binding {
     /// 위젯 상태 JSON 의 `source` 를 읽는다. 비었으면 None.
     pub fn from_state(state: &Json, cx: &App) -> Option<Binding> {
-        let source = state.get("source")?.as_str()?.trim().to_string();
+        let source = state.get(SOURCE)?.as_str()?.trim().to_string();
         if source.is_empty() {
             return None;
         }

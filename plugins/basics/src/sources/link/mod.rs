@@ -16,8 +16,9 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::link::{self, DevicePoints, Format, Framer, LineEnding};
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, ConfigField, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
+    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
 use serde_json::Value as Json;
@@ -82,12 +83,12 @@ impl DataSourceFactory for SocketFactory {
         c["local_port"] = 0.into();
         c
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
+    fn config_fields(&self) -> Vec<Field> {
         let mut f = vec![
-            ConfigField::new("protocol", "방식", ValueKind::Text).choices(&["tcp", "udp"]),
-            ConfigField::new("host", "주소", ValueKind::Text).hint("예: 192.168.0.20"),
-            ConfigField::new("port", "포트", ValueKind::Number),
-            ConfigField::new("local_port", "내 포트 (UDP)", ValueKind::Number).hint("0 이면 아무 포트"),
+            Field::choice_of("protocol", "방식", &["tcp", "udp"]),
+            Field::text("host", "주소").hint("예: 192.168.0.20"),
+            Field::number("port", "포트").range(0.0, 65535.0),
+            Field::number("local_port", "내 포트 (UDP)").range(0.0, 65535.0).hint("0 이면 아무 포트"),
         ];
         f.extend(common_fields());
         f
@@ -122,16 +123,16 @@ impl DataSourceFactory for SerialFactory {
         c["rts"] = false.into();
         c
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
+    fn config_fields(&self) -> Vec<Field> {
         let mut f = vec![
-            ConfigField::new("port", "포트", ValueKind::Text).hint("예: COM3, /dev/ttyUSB0"),
-            ConfigField::new("baud", "속도 (bps)", ValueKind::Number),
-            ConfigField::new("data_bits", "데이터 비트", ValueKind::Number).hint("5 ~ 8"),
-            ConfigField::new("parity", "패리티", ValueKind::Text).choices(&["none", "odd", "even"]),
-            ConfigField::new("stop_bits", "정지 비트", ValueKind::Number).hint("1 또는 2"),
-            ConfigField::new("flow", "흐름 제어", ValueKind::Text).choices(&["none", "software", "hardware"]),
-            ConfigField::new("dtr", "DTR 켜기", ValueKind::Boolean),
-            ConfigField::new("rts", "RTS 켜기", ValueKind::Boolean),
+            Field::text("port", "포트").hint("예: COM3, /dev/ttyUSB0"),
+            Field::number("baud", "속도 (bps)"),
+            Field::number("data_bits", "데이터 비트").hint("5 ~ 8"),
+            Field::choice_of("parity", "패리티", &["none", "odd", "even"]),
+            Field::number("stop_bits", "정지 비트").hint("1 또는 2"),
+            Field::choice_of("flow", "흐름 제어", &["none", "software", "hardware"]),
+            Field::boolean("dtr", "DTR 켜기"),
+            Field::boolean("rts", "RTS 켜기"),
         ];
         f.extend(common_fields());
         f
@@ -401,10 +402,10 @@ impl LinkSource {
 impl DataSource for LinkSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
-            ActionInfo::new(SEND, "보내기", &[actions::VALUE]),
-            ActionInfo::new(actions::SET, "값 바꾸기", &[actions::POINT, actions::VALUE]),
-            ActionInfo::new(actions::TOGGLE, "뒤집기", &[actions::POINT]),
-            ActionInfo::new(actions::REFRESH, "지금 물어보기", &[]),
+            ActionInfo::new(SEND, "보내기", vec![Field::text(actions::VALUE, "보낼 글자")]),
+            ActionInfo::set("값 바꾸기"),
+            ActionInfo::toggle("뒤집기"),
+            ActionInfo::new(actions::REFRESH, "지금 물어보기", vec![]),
         ]
     }
 

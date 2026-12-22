@@ -1,7 +1,7 @@
 //! 글 입력 위젯: Enter 로 값을 바꾸거나 일을 시킨다 (C# 판 TextInput).
 
 use corathing_sdk::live::{self, Args, Binding, actions};
-use corathing_sdk::{OptionField, OptionKind, PointFilter, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
@@ -22,13 +22,13 @@ impl WidgetFactory for TextInputFactory {
     fn default_size(&self) -> (u32, u32) {
         (300, 150)
     }
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("label", "이름", OptionKind::Text),
-            OptionField::new("source", "데이터소스", OptionKind::Source(&[])),
-            OptionField::new("point", "바꿀 값 (Enter 로 set)", OptionKind::Point(PointFilter::Writable)),
-            OptionField::new("action", "또는 시킬 일 (글은 value 인자로)", OptionKind::Action),
-            OptionField::new("clear", "보낸 뒤 비우기", OptionKind::Bool),
+            Field::text("label", "이름"),
+            Field::source("데이터소스", &[]),
+            Field::point("point", "바꿀 값 (Enter 로 set)", PointFilter::Writable),
+            Field::action("action", "또는 시킬 일 (글은 value 인자로)"),
+            Field::boolean("clear", "보낸 뒤 비우기"),
         ]
     }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {

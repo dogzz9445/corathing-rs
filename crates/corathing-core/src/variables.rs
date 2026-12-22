@@ -5,7 +5,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids;
-use crate::live::{Args, CollectionInfo, FieldInfo, Item, PointInfo, Value, ValueKind, actions};
+use crate::field::Field;
+use crate::live::{Args, CollectionInfo, Item, PointInfo, Value, ValueKind, actions};
 
 pub const COLLECTION: &str = "variables";
 
@@ -162,13 +163,13 @@ impl Variables {
             id: COLLECTION.into(),
             name: "변수".into(),
             fields: vec![
-                FieldInfo::new("id", "id", ValueKind::Text),
-                FieldInfo::new("name", "이름", ValueKind::Text),
-                FieldInfo::new("kind", "종류 (숫자·글자·참거짓)", ValueKind::Text),
-                FieldInfo::new("value", "값", ValueKind::Text),
-                FieldInfo::new("unit", "단위", ValueKind::Text),
-                FieldInfo::new("min", "최소", ValueKind::Text),
-                FieldInfo::new("max", "최대", ValueKind::Text),
+                Field::text("id", "id"),
+                Field::text("name", "이름"),
+                Field::text("kind", "종류 (숫자·글자·참거짓)"),
+                Field::text("value", "값"),
+                Field::text("unit", "단위"),
+                Field::text("min", "최소"),
+                Field::text("max", "최대"),
             ],
             item_actions: vec![actions::TOGGLE.into()],
             editable: true,
@@ -243,7 +244,7 @@ impl Variables {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::args;
+use crate::live::args;
 
     #[test]
     fn set_checks_kind_and_range() {

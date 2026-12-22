@@ -1,5 +1,6 @@
 //! 할 일 목록 데이터소스 (C# 판 ToDos). 규칙은 `corathing_core::todos` 에 있다.
 
+use corathing_sdk::Field;
 use corathing_sdk::corathing_core::todos::{self, Todos};
 use corathing_sdk::live::{ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, Value, actions};
 use gpui_kit::{App, Entity};
@@ -51,12 +52,13 @@ impl TodosSource {
 
 impl DataSource for TodosSource {
     fn actions(&self) -> Vec<ActionInfo> {
+        let item = || Field::item(actions::ITEM, "할 일", todos::COLLECTION);
         vec![
-            ActionInfo::new(actions::ADD, "할 일 추가", &["text"]),
-            ActionInfo::new(actions::TOGGLE, "끝냄 표시 바꾸기", &[actions::ITEM]),
-            ActionInfo::new(actions::UPDATE, "할 일 고치기", &[actions::ITEM, "text"]),
-            ActionInfo::new(actions::REMOVE, "할 일 지우기", &[actions::ITEM]),
-            ActionInfo::new(CLEAR_DONE, "끝난 일 지우기", &[]),
+            ActionInfo::new(actions::ADD, "할 일 추가", vec![Field::text("text", "할 일")]),
+            ActionInfo::new(actions::TOGGLE, "끝냄 표시 바꾸기", vec![item()]),
+            ActionInfo::new(actions::UPDATE, "할 일 고치기", vec![item(), Field::text("text", "할 일")]),
+            ActionInfo::new(actions::REMOVE, "할 일 지우기", vec![item()]),
+            ActionInfo::new(CLEAR_DONE, "끝난 일 지우기", vec![]),
         ]
     }
 

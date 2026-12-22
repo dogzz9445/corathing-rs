@@ -3,7 +3,7 @@
 
 use corathing_sdk::corathing_core::todos;
 use corathing_sdk::live::{Args, Binding, actions};
-use corathing_sdk::{OptionField, OptionKind, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -41,8 +41,8 @@ impl WidgetFactory for TodoFactory {
         (300, 260)
     }
 
-    fn options(&self) -> Vec<OptionField> {
-        vec![OptionField::new("source", "할 일 목록 (비우면 이 카드에 따로 저장)", OptionKind::Source(&["basics.todos"]))]
+    fn options(&self) -> Vec<Field> {
+        vec![Field::source("할 일 목록 (비우면 이 카드에 따로 저장)", &["basics.todos"])]
     }
 
     fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {

@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::live::{Args, CollectionInfo, FieldInfo, Item, PointInfo, Value, ValueKind, actions};
+use crate::field::Field;
+use crate::live::{Args, CollectionInfo, Item, PointInfo, Value, ValueKind, actions};
 
 pub const COLLECTION: &str = "items";
 
@@ -61,7 +62,7 @@ impl Todos {
         CollectionInfo {
             id: COLLECTION.into(),
             name: "할 일".into(),
-            fields: vec![FieldInfo::new("text", "할 일", ValueKind::Text), FieldInfo::new("done", "끝남", ValueKind::Boolean)],
+            fields: vec![Field::text("text", "할 일"), Field::boolean("done", "끝남")],
             item_actions: vec![actions::TOGGLE.into()],
             editable: true,
         }
@@ -126,7 +127,7 @@ impl Todos {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::args;
+use crate::live::args;
 
     #[test]
     fn add_toggle_remove_and_counts() {

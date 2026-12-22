@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use crate::field::{Field, PointFilter};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum ValueKind {
@@ -183,12 +185,28 @@ pub mod actions {
 pub struct ActionInfo {
     pub id: String,
     pub name: String,
-    pub params: Vec<String>,
+    pub params: Vec<Field>,
 }
 
 impl ActionInfo {
-    pub fn new(id: &str, name: &str, params: &[&str]) -> Self {
-        ActionInfo { id: id.into(), name: name.into(), params: params.iter().map(|p| p.to_string()).collect() }
+    pub fn new(id: &str, name: &str, params: Vec<Field>) -> Self {
+        ActionInfo { id: id.into(), name: name.into(), params }
+    }
+
+    /// `set`: 바꿀 값과 새 값을 받는다.
+    pub fn set(name: &str) -> Self {
+        let params = vec![Field::own_point(actions::POINT, "값", PointFilter::Writable), Field::value_of(actions::VALUE, "새 값", actions::POINT)];
+        Self::new(actions::SET, name, params)
+    }
+
+    /// `toggle`: 뒤집을 참거짓 값을 받는다.
+    pub fn toggle(name: &str) -> Self {
+        Self::new(actions::TOGGLE, name, vec![Field::own_point(actions::POINT, "참거짓 값", PointFilter::Boolean)])
+    }
+
+    /// 값 하나(`value`)만 받는 일인가. 데이터소스 창이 입력칸 하나로 보여 준다.
+    pub fn takes_one_value(&self) -> bool {
+        matches!(self.params.as_slice(), [param] if param.id == actions::VALUE)
     }
 }
 
@@ -227,25 +245,12 @@ impl ActionResult {
 pub struct CollectionInfo {
     pub id: String,
     pub name: String,
-    pub fields: Vec<FieldInfo>,
+    /// 항목의 칸. 참거짓은 체크, 그 밖은 글자 입력. 값은 늘 글자다.
+    pub fields: Vec<Field>,
     /// 항목 하나에 하는 액션 id. 첫 번째가 기본 동작 (예: run).
     pub item_actions: Vec<String>,
     /// add / update / remove 로 고칠 수 있다.
     pub editable: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct FieldInfo {
-    pub id: String,
-    pub name: String,
-    /// 참거짓은 체크, 그 밖은 글자 입력. 값은 늘 글자다.
-    pub kind: ValueKind,
-}
-
-impl FieldInfo {
-    pub fn new(id: &str, name: &str, kind: ValueKind) -> Self {
-        FieldInfo { id: id.into(), name: name.into(), kind }
-    }
 }
 
 /// 항목 하나. 값은 필드 id → 글자.
@@ -414,6 +419,13 @@ mod tests {
         assert!(s.history("cpu").last().unwrap().is_nan());
         s.set_points(vec![]);
         assert!(s.latest("cpu").is_none());
+    }
+
+    #[test]
+    fn shared_actions_describe_their_params() {
+        assert_eq!(crate::field::problems(&ActionInfo::set("값 바꾸기").params), Vec::<String>::new());
+        assert!(!ActionInfo::set("값 바꾸기").takes_one_value());
+        assert!(ActionInfo::new("send", "보내기", vec![Field::text(actions::VALUE, "보낼 글자")]).takes_one_value());
     }
 
     #[test]

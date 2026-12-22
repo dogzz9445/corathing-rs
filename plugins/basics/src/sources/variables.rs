@@ -1,5 +1,6 @@
 //! 변수 데이터소스: 직접 정한 값 (C# 판 Variables). 규칙은 `corathing_core::variables` 에 있다.
 
+use corathing_sdk::Field;
 use corathing_sdk::corathing_core::variables::{self, Variables};
 use corathing_sdk::live::{ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, Value, actions};
 use gpui_kit::{App, Entity};
@@ -57,11 +58,11 @@ impl VariablesSource {
 impl DataSource for VariablesSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
-            ActionInfo::new(actions::SET, "값 바꾸기", &[actions::POINT, actions::VALUE]),
-            ActionInfo::new(actions::TOGGLE, "켜고 끄기", &[actions::POINT]),
-            ActionInfo::new(actions::ADD, "변수 추가", &["id", "name", "kind", "value"]),
-            ActionInfo::new(actions::UPDATE, "변수 고치기", &[actions::ITEM]),
-            ActionInfo::new(actions::REMOVE, "변수 지우기", &[actions::ITEM]),
+            ActionInfo::set("값 바꾸기"),
+            ActionInfo::toggle("켜고 끄기"),
+            ActionInfo::new(actions::ADD, "변수 추가", vec![Field::text("id", "id"), Field::text("name", "이름"), Field::text("kind", "종류 (숫자·글자·참거짓)"), Field::text("value", "값")]),
+            ActionInfo::new(actions::UPDATE, "변수 고치기", vec![Field::item(actions::ITEM, "변수", variables::COLLECTION)]),
+            ActionInfo::new(actions::REMOVE, "변수 지우기", vec![Field::item(actions::ITEM, "변수", variables::COLLECTION)]),
         ]
     }
 

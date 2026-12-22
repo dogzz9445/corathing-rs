@@ -4,7 +4,7 @@
 //! 예: `https://www.google.com/search?q={query} | https://search.naver.com/search.naver?query={query}`
 
 use corathing_sdk::corathing_core::http_line::url_encode;
-use corathing_sdk::{OptionField, OptionKind, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -39,8 +39,8 @@ impl WidgetFactory for WebQueryFactory {
     fn default_state(&self) -> Json {
         serde_json::json!({ "urls": "https://www.google.com/search?q={query} | https://search.naver.com/search.naver?query={query}" })
     }
-    fn options(&self) -> Vec<OptionField> {
-        vec![OptionField::new("urls", "주소 (| 로 나눔, {query} 에 적은 글)", OptionKind::Text)]
+    fn options(&self) -> Vec<Field> {
+        vec![Field::text("urls", "주소 (| 로 나눔, {query} 에 적은 글)")]
     }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let urls = parse_urls(state.get("urls").and_then(Json::as_str).unwrap_or(""));
