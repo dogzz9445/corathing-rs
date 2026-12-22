@@ -20,15 +20,13 @@ use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use super::common::{arg, new_item_fields, parse_or_default, thirty};
+
 pub const KIND: &str = "basics.ical";
 pub const UPCOMING: &str = "upcoming";
 pub const ALL: &str = "all";
 pub const EVENTS: &str = "events";
 const EXPORT: &str = "export";
-
-fn arg<'a>(args: &'a Args, key: &str) -> &'a str {
-    args.get(key).map(String::as_str).unwrap_or("")
-}
 
 /// Corathing 에서 적은 일정.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,14 +123,6 @@ struct Config {
     export_path: String,
     #[serde(default)]
     events: Vec<MyEvent>,
-}
-
-fn thirty() -> u64 {
-    30
-}
-
-fn parse_config(config: &Json) -> Config {
-    serde_json::from_value(config.clone()).unwrap_or_else(|_| serde_json::from_value(serde_json::json!({})).expect("기본 설정"))
 }
 
 pub fn split_sources(text: &str) -> Vec<String> {
@@ -267,7 +257,7 @@ impl DataSourceFactory for IcalFactory {
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source =
-            IcalSource { config: parse_config(config), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
+            IcalSource { config: parse_or_default(config), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
         source.start(&hub, cx);
         Box::new(source)
     }
@@ -465,10 +455,9 @@ impl IcalSource {
             actions::ADD => {
                 let (y, m, d) = corathing_sdk::clock::today();
                 let mut e = MyEvent { id: next_id(events), title: "새 일정".into(), date: format!("{y:04}-{m:02}-{d:02}"), start: String::new(), end: String::new(), location: String::new() };
-                let mut fields = args.clone();
-                fields.retain(|k, v| k != actions::COLLECTION && k != "text" && !(k == "name" && v == "새 항목"));
-                if let Some(name) = args.get("name").filter(|n| *n != "새 항목") {
-                    fields.insert("title".into(), name.clone());
+                let mut fields = new_item_fields(args);
+                if let Some(name) = fields.get("name").cloned() {
+                    fields.insert("title".into(), name);
                 }
                 apply(&mut e, &fields);
                 e.check().map(|_| events.push(e))
@@ -524,7 +513,7 @@ impl DataSource for IcalSource {
     }
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        let mut next = parse_config(config);
+        let mut next: Config = parse_or_default(config);
         if next.events.is_empty() {
             next.events = std::mem::take(&mut self.config.events);
         }

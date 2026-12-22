@@ -121,7 +121,7 @@ impl WebSocket {
 }
 
 /// 시리얼 포트 설정.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SerialSettings {
     pub port: String,
     pub baud: u32,

@@ -216,7 +216,7 @@ impl SourcesView {
             let item = items.iter().find(|i| i.id == row.item);
             self.item_row(id, collection, row, item, source_actions, p, cx)
         });
-        let new_item = live::args(&[(actions::COLLECTION, &collection.id), ("text", "새 할 일"), ("name", "새 항목")]);
+        let new_item = live::args(&[(actions::COLLECTION, &collection.id), ("text", "새 할 일"), ("name", live::NEW_ITEM_NAME)]);
         let add = action_pill(format!("＋ {} 추가", collection.name), p.accent, p)
             .on_mouse_down(MouseButton::Left, run_on_press(cx, id, actions::ADD, new_item));
         section(format!("{} ({}개)", collection.name, items.len()), p).children(header).children(rows).child(div().child(add))

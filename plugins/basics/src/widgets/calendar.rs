@@ -9,7 +9,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, MouseButton, MouseDownEvent, Window, div, px};
 use serde_json::Value as Json;
 
-use crate::ical_source::{ALL, KIND};
+use super::common::watch;
+use crate::sources::ical::{ALL, KIND};
 
 pub struct CalendarFactory;
 
@@ -34,9 +35,7 @@ impl WidgetFactory for CalendarFactory {
         let (year, month, day) = corathing_sdk::clock::today();
         let state = state.clone();
         let view = cx.new(|cx| {
-            if let Some(hub) = binding.as_ref().and_then(|b| b.hub.clone()) {
-                cx.observe(&hub, |_, _, cx| cx.notify()).detach();
-            }
+            watch(&binding, cx);
             CalendarWidget { year, month, selected: (year, month, day), state, binding }
         });
         let read = view.clone();

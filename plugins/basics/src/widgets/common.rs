@@ -1,0 +1,82 @@
+//! 위젯들이 함께 쓰는 것: 상태 JSON 읽기, 데이터소스 지켜보기, 안내 글과 작은 그래프.
+
+use corathing_sdk::live::Binding;
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Context, Hsla, SharedString, div, px};
+use serde_json::Value as Json;
+
+pub fn text(state: &Json, key: &str) -> Option<String> {
+    state.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+}
+
+pub fn number(state: &Json, key: &str) -> Option<f64> {
+    state.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+}
+
+pub fn flag(state: &Json, key: &str, default: bool) -> bool {
+    state.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
+/// 데이터소스를 지켜보며 다시 그리는 위젯을 만든다.
+pub fn watch<T: 'static>(binding: &Option<Binding>, cx: &mut Context<T>) {
+    if let Some(hub) = binding.as_ref().and_then(|b| b.hub.clone()) {
+        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+    }
+}
+
+/// 연결이 비었거나 데이터소스가 없을 때 보여 줄 말.
+pub fn binding_note(binding: &Option<Binding>, need: Option<&str>, what: &str) -> Option<String> {
+    match binding {
+        None => Some("카드 설정(⚙)에서 데이터소스를 고르세요".into()),
+        Some(b) if b.hub.is_none() => Some(b.missing_text()),
+        Some(_) if need.is_none_or(str::is_empty) => Some(format!("카드 설정(⚙)에서 {what}을 고르세요")),
+        _ => None,
+    }
+}
+
+pub fn note_el(note: Option<String>, muted: Hsla) -> Option<AnyElement> {
+    note.map(|n| div().text_xs().text_color(muted).child(n).into_any_element())
+}
+
+/// 이력을 막대 그래프로 그린다 (숫자가 아닌 칸은 비운다).
+pub fn sparkline(history: &[f64], max_hint: Option<f64>, color: Hsla, height: f32) -> AnyElement {
+    let shown: Vec<f64> = history.iter().rev().take(60).rev().copied().collect();
+    let finite: Vec<f64> = shown.iter().copied().filter(|v| v.is_finite()).collect();
+    let max = max_hint.unwrap_or_else(|| finite.iter().copied().fold(f64::MIN, f64::max)).max(1e-9);
+    let min = if max_hint.is_some() { 0.0 } else { finite.iter().copied().fold(f64::MAX, f64::min).min(0.0) };
+    let span = (max - min).max(1e-9);
+    div()
+        .h(px(height))
+        .w_full()
+        .flex()
+        .items_end()
+        .gap(px(1.0))
+        .children(shown.into_iter().map(|v| {
+            let ratio = if v.is_finite() { ((v - min) / span).clamp(0.02, 1.0) } else { 0.0 };
+            div().flex_1().h(px(height * ratio as f32)).rounded_t(px(1.5)).bg(color.opacity(0.75))
+        }))
+        .into_any_element()
+}
+
+/// 저장할 상태의 바탕: 원래 상태를 이어받아 모르는 칸도 잃지 않는다.
+pub fn state_object(state: &Json) -> Json {
+    if state.is_object() { state.clone() } else { serde_json::json!({}) }
+}
+
+/// 토글·슬라이더의 이름: 적은 이름, 없으면 붙은 값의 이름, 그것도 없으면 `fallback`.
+pub fn bound_label(label: Option<&str>, binding: Option<&Binding>, point: &str, fallback: &str, cx: &App) -> SharedString {
+    if let Some(label) = label.filter(|l| !l.trim().is_empty()) {
+        return label.to_string().into();
+    }
+    binding.and_then(|b| b.point(point, cx)).map(|p| p.name).unwrap_or_else(|| fallback.to_string()).into()
+}
+
+/// 토글·슬라이더의 안내 글. 붙이지 않아도 쓸 수 있는 위젯이라, 붙였는데 값이 없을 때만 보인다.
+pub fn point_note(binding: Option<&Binding>, point: &str) -> Option<String> {
+    let binding = binding?;
+    if binding.hub.is_none() {
+        Some(binding.missing_text())
+    } else {
+        point.is_empty().then(|| "카드 설정에서 값을 고르세요".into())
+    }
+}

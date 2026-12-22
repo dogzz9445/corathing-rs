@@ -1,0 +1,134 @@
+//! 장치 포인트 목록 고치기와 값 바꾸기. 소켓·시리얼·HTTP 장치가 같이 쓴다.
+//! 포인트의 뜻과 읽기·쓰기 규칙은 `corathing_core::link` 에 있다.
+
+use corathing_sdk::corathing_core::link::{self, DevicePoint, DevicePoints};
+use corathing_sdk::live::{Args, CollectionInfo, FieldInfo, Hub, Item, Value, ValueKind, actions};
+use gpui_kit::{App, Entity};
+
+use super::common::{arg, new_item_fields};
+use super::link::RESERVED;
+
+/// 장치 포인트 항목 목록의 id.
+pub const POINTS: &str = "points";
+
+pub fn points_collection() -> CollectionInfo {
+    CollectionInfo {
+        id: POINTS.into(),
+        name: "장치 포인트".into(),
+        fields: link::POINT_FIELDS.iter().map(|(id, name, kind)| FieldInfo::new(id, name, *kind)).collect(),
+        item_actions: vec![],
+        editable: true,
+    }
+}
+
+pub fn point_items(defs: &[DevicePoint]) -> Vec<Item> {
+    defs.iter()
+        .map(|d| Item {
+            id: d.id.clone(),
+            title: if d.name.is_empty() { d.id.clone() } else { d.name.clone() },
+            subtitle: Some(d.describe()),
+            fields: d.fields(),
+            active: false,
+        })
+        .collect()
+}
+
+/// add / update / remove / duplicate 를 장치 포인트 목록에 한다. 다른 액션이면 None.
+pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Option<Result<(), String>> {
+    let collection = arg(args, actions::COLLECTION);
+    let item = arg(args, actions::ITEM);
+    let index = defs.iter().position(|d| d.id == item);
+    let result = match action {
+        actions::ADD if collection.is_empty() || collection == POINTS => {
+            let id = link::next_point_id(defs.iter().map(|d| d.id.as_str()));
+            let mut d = DevicePoint::new(&id);
+            let mut fields = new_item_fields(args);
+            fields.remove("id");
+            d.apply_fields(&fields).map(|_| defs.push(d))
+        }
+        actions::UPDATE | actions::REMOVE | actions::DUPLICATE if index.is_none() => {
+            if collection.is_empty() && item.is_empty() {
+                return None;
+            }
+            Err(format!("장치 포인트 '{item}' 가 없어요"))
+        }
+        actions::UPDATE => {
+            let i = index?;
+            let mut d = defs[i].clone();
+            let mut fields = args.clone();
+            fields.remove(actions::ITEM);
+            d.apply_fields(&fields).and_then(|_| {
+                if defs.iter().enumerate().any(|(j, o)| j != i && o.id == d.id) || RESERVED.contains(&d.id.as_str()) {
+                    Err(format!("포인트 id '{}' 는 이미 있어요", d.id))
+                } else {
+                    defs[i] = d;
+                    Ok(())
+                }
+            })
+        }
+        actions::REMOVE => {
+            defs.remove(index?);
+            Ok(())
+        }
+        actions::DUPLICATE => {
+            let mut d = defs[index?].clone();
+            d.id = link::next_point_id(defs.iter().map(|d| d.id.as_str()));
+            defs.push(d);
+            Ok(())
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// 바꿀 포인트와 넣을 값 글자를 정한다. `toggle` 이면 지금 값의 반대, 아니면 인자의 value.
+/// `extra` 는 장치 포인트 말고도 바꿀 수 있는 포인트 (안내 글에 쓴다).
+pub fn settable_value(
+    devices: &DevicePoints,
+    extra: &[&str],
+    point: &str,
+    toggle: bool,
+    args: &Args,
+    hub: &Entity<Hub>,
+    cx: &App,
+) -> Result<(DevicePoint, String), String> {
+    let Some(def) = devices.find(point) else {
+        let own = devices.definitions().filter(|d| !d.set.is_empty()).map(|d| d.id.as_str());
+        let settable: Vec<&str> = extra.iter().copied().chain(own).collect();
+        return Err(format!("'{point}' 는 바꿀 수 없어요. 바꿀 수 있는 것: {}", settable.join(", ")));
+    };
+    if !toggle {
+        return Ok((def.clone(), arg(args, actions::VALUE).to_string()));
+    }
+    if def.kind != ValueKind::Boolean {
+        return Err(format!("'{point}' 는 참거짓 포인트가 아니라 뒤집을 수 없어요"));
+    }
+    match hub.read(cx).state.latest(point).and_then(Value::as_bool) {
+        Some(current) => Ok((def.clone(), (!current).to_string())),
+        None => Err(format!("'{point}' 의 지금 값을 아직 몰라요. set 으로 정해 주세요")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corathing_sdk::live::args;
+
+    #[test]
+    fn edits_device_points() {
+        let mut defs = vec![];
+        let add = args(&[(actions::COLLECTION, POINTS), ("name", "새 항목")]);
+        edit_points(&mut defs, actions::ADD, &add).unwrap().unwrap();
+        assert_eq!(defs[0].id, "point1");
+        assert_eq!(defs[0].name, "");
+        let up = args(&[(actions::ITEM, "point1"), ("id", "power"), ("set", "P {value}")]);
+        edit_points(&mut defs, actions::UPDATE, &up).unwrap().unwrap();
+        assert_eq!(defs[0].id, "power");
+        let reserved = args(&[(actions::ITEM, "power"), ("id", "status")]);
+        assert!(edit_points(&mut defs, actions::UPDATE, &reserved).unwrap().is_err());
+        edit_points(&mut defs, actions::DUPLICATE, &args(&[(actions::ITEM, "power")])).unwrap().unwrap();
+        assert_eq!(defs.len(), 2);
+        assert!(edit_points(&mut defs, super::super::common::SEND, &Args::new()).is_none());
+        assert!(edit_points(&mut defs, actions::SET, &Args::new()).is_none());
+    }
+}
