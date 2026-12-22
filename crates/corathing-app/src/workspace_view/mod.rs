@@ -26,6 +26,7 @@ mod options;
 mod toolbar;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -64,6 +65,9 @@ pub struct WorkspaceView {
     registry: Rc<Registry>,
     /// 지금 보드의 `widgets` 와 같은 순서, 같은 개수.
     slots: Vec<Slot>,
+    /// 한 번 열었던 다른 보드들의 카드. 살려 두어야 타이머가 계속 가고 쓰던 글이 남는다.
+    /// 열쇠는 (프로젝트, 보드) 자리다. 보드는 뒤에 더하기만 하므로 자리가 바뀌지 않는다.
+    parked: HashMap<(usize, usize), Vec<Slot>>,
     drag: Option<Drag>,
     /// 고른 카드 (보드 목록의 자리).
     selected: Vec<usize>,
@@ -105,6 +109,7 @@ impl WorkspaceView {
             ws,
             registry,
             slots: Vec::new(),
+            parked: HashMap::new(),
             drag: None,
             selected: Vec::new(),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -124,7 +129,7 @@ impl WorkspaceView {
             tool_menu: None,
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
-        this.rebuild_cards(window, cx);
+        this.slots = this.cards_of_board(window, cx);
         // 데이터소스를 더하거나 지우면, 데이터소스에 붙은 카드를 새로 만든다.
         cx.observe_global_in::<live::SourcesGeneration>(window, |this, window, cx| this.refresh_bound_cards(window, cx)).detach();
         // 창을 옮기거나 크기를 바꾸면 "지난 자리" 로 기억한다.
@@ -171,26 +176,56 @@ impl WorkspaceView {
         self.slots.iter().position(|s| s.id == id)
     }
 
-    /// 보드를 바꾸거나 새로 읽었을 때: 카드를 모두 새로 만들고 되돌리기 기록을 지운다.
-    fn rebuild_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placements = self.ws.current_board().widgets.clone();
-        self.slots = placements.iter().map(|p| self.new_slot(p, window, cx)).collect();
-        self.history.clear();
-        self.nudging = false;
-        let count = self.slots.len();
-        self.selected.retain(|&i| i < count);
+    /// 지금 보드의 자리.
+    fn board_key(&self) -> (usize, usize) {
+        let project = self.ws.selected_project;
+        (project, self.ws.projects[project].selected_workflow)
     }
 
-    /// 데이터소스에 붙은 카드만 새로 만든다 (자리·번호·되돌리기 기록은 그대로).
+    /// 지금 보드의 카드. 전에 열었으면 그때 카드를 그대로 쓴다.
+    fn cards_of_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Slot> {
+        if let Some(slots) = self.parked.remove(&self.board_key()) {
+            return slots;
+        }
+        let placements = self.ws.current_board().widgets.clone();
+        placements.iter().map(|p| self.new_slot(p, window, cx)).collect()
+    }
+
+    /// `change` 로 다른 보드를 고르고 그 카드를 보인다. 떠나는 보드의 카드는 살려 두고, 되돌리기 기록은 지운다.
+    fn switch_board(&mut self, change: impl FnOnce(&mut Workspace), window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_states(cx);
+        self.close_options(cx);
+        let left = self.board_key();
+        let slots = std::mem::take(&mut self.slots);
+        self.parked.insert(left, slots);
+        change(&mut self.ws);
+        self.ws.fix_selection();
+        self.slots = self.cards_of_board(window, cx);
+        self.selected.clear();
+        self.history.clear();
+        self.nudging = false;
+        cx.notify();
+    }
+
+    /// 데이터소스에 붙은 카드만 새로 만든다 (자리·번호·되돌리기 기록은 그대로). 보이지 않는 보드의 카드도 같이 한다.
     fn refresh_bound_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_states(cx);
-        let placements = self.ws.current_board().widgets.clone();
-        for (index, placement) in placements.iter().enumerate() {
-            if placement.state.get("source").is_some() && index < self.slots.len() {
-                self.slots[index].card = self.make_card(placement, window, cx);
-            }
+        let slots = std::mem::take(&mut self.slots);
+        self.slots = self.rebind(slots, self.board_key(), window, cx);
+        for (key, slots) in std::mem::take(&mut self.parked) {
+            let slots = self.rebind(slots, key, window, cx);
+            self.parked.insert(key, slots);
         }
         cx.notify();
+    }
+
+    fn rebind(&self, mut slots: Vec<Slot>, (project, board): (usize, usize), window: &mut Window, cx: &mut Context<Self>) -> Vec<Slot> {
+        for (slot, placement) in slots.iter_mut().zip(&self.ws.projects[project].workflows[board].widgets) {
+            if placement.state.get("source").is_some() {
+                slot.card = self.make_card(placement, window, cx);
+            }
+        }
+        slots
     }
 
     /// 멈춘 위젯을 저장된 상태로 새로 만든다.
@@ -200,9 +235,12 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다.
+    /// 위젯이 들고 있는 상태를 보드 파일 쪽으로 옮긴다. 보이지 않는 보드의 카드도 같이 한다.
     fn sync_states(&mut self, cx: &Context<Self>) {
         save_cards(&self.slots, self.ws.current_board_mut(), cx);
+        for (&(project, board), slots) in &self.parked {
+            save_cards(slots, &mut self.ws.projects[project].workflows[board], cx);
+        }
     }
 
     fn autosave(&mut self, cx: &mut Context<Self>) {
@@ -230,44 +268,24 @@ impl WorkspaceView {
     }
 
     fn select_project(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index == self.ws.selected_project {
-            return;
+        if index != self.ws.selected_project {
+            self.switch_board(|ws| ws.selected_project = index, window, cx);
         }
-        self.sync_states(cx);
-        self.ws.selected_project = index;
-        self.selected.clear();
-        self.ws.fix_selection();
-        self.rebuild_cards(window, cx);
-        cx.notify();
     }
 
     fn select_workflow(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_states(cx);
-        let project = &mut self.ws.projects[self.ws.selected_project];
-        if index == project.selected_workflow {
-            return;
+        let (project, board) = self.board_key();
+        if index != board {
+            self.switch_board(|ws| ws.projects[project].selected_workflow = index, window, cx);
         }
-        project.selected_workflow = index;
-        self.selected.clear();
-        self.ws.fix_selection();
-        self.rebuild_cards(window, cx);
-        cx.notify();
     }
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_states(cx);
-        self.selected.clear();
-        self.ws.add_project();
-        self.rebuild_cards(window, cx);
-        cx.notify();
+        self.switch_board(Workspace::add_project, window, cx);
     }
 
     fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_states(cx);
-        self.selected.clear();
-        self.ws.add_workflow();
-        self.rebuild_cards(window, cx);
-        cx.notify();
+        self.switch_board(Workspace::add_workflow, window, cx);
     }
 }
 
