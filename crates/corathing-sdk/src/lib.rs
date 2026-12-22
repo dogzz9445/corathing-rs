@@ -11,6 +11,7 @@ pub use gpui_kit;
 pub use serde_json;
 
 pub mod live;
+pub mod system;
 
 use gpui_kit::{AnyView, App, Window};
 

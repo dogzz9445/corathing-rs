@@ -1087,7 +1087,6 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
- "sysinfo 0.40.5",
  "windows-sys 0.61.2",
 ]
 
@@ -1099,6 +1098,7 @@ dependencies = [
  "gpui-kit",
  "serde",
  "serde_json",
+ "sysinfo 0.40.5",
 ]
 
 [[package]]

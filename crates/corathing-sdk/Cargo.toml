@@ -15,3 +15,6 @@ gpui-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 corathing-core.workspace = true
+# 시스템 지표 데이터소스가 쓴다. 플러그인에 직접 넣으면 윈도우에서 플러그인 DLL 이 열리지 않아(os error 127)
+# SDK 안의 `system::Sampler` 로만 쓴다.
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
