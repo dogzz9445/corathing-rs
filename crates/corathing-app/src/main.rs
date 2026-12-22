@@ -18,6 +18,7 @@ mod quick_bar;
 mod settings_view;
 mod sources_view;
 mod theme;
+mod ui;
 mod workspace_view;
 
 use std::path::PathBuf;
