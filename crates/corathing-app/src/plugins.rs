@@ -98,7 +98,11 @@ fn load_one(path: &Path, host: &AbiInfo, registry: &mut Registry) -> Outcome {
     // SAFETY: 플러그인은 신뢰하는 코드다(샌드박스 없음). 아래에서 ABI 를 먼저 확인한다.
     let library = match unsafe { libloading::Library::new(path) } {
         Ok(lib) => lib,
-        Err(err) => return Outcome::Failed(format!("라이브러리를 열 수 없음: {err}")),
+        Err(err) => {
+            // libloading 은 OS 오류를 source 에 둔다 (예: os error 126 = 필요한 DLL 이 없음, 127 = 함수가 없음).
+            let detail = std::error::Error::source(&err).map(|s| format!(" ({s})")).unwrap_or_default();
+            return Outcome::Failed(format!("라이브러리를 열 수 없음: {err}{detail}"));
+        }
     };
 
     let abi_line = {

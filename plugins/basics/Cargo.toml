@@ -16,7 +16,8 @@ serde.workspace = true
 serde_json.workspace = true
 open = "5"
 qrcode = { version = "0.15", default-features = false }
-sysinfo = "0.40.5"
+# 쓰는 것만 켠다. 기본 기능(gpu 등)을 다 켠 판은 윈도우 CI 에서 플러그인 DLL 이 열리지 않았다.
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
 
 [target.'cfg(windows)'.dependencies]
 # 색 고르기 위젯이 화면의 한 점 색을 읽는다 (GetCursorPos, GetPixel).
