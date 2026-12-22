@@ -10,15 +10,17 @@ pub use corathing_core;
 pub use gpui_kit;
 pub use serde_json;
 
+pub mod live;
+
 use gpui_kit::{AnyView, App, Window};
 
 /// 플러그인 규약 버전. `corathing_core::abi::PLUGIN_API_VERSION` 과 같아야 한다 (테스트가 확인).
 #[cfg(test)]
-const PLUGIN_API: &str = "1";
+const PLUGIN_API: &str = "2";
 
 /// `plugin_api|rustc|sdk|gpui_kit`. 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
 pub const ABI_LINE: &str = concat!(
-    "1",
+    "2",
     "|",
     env!("CORATHING_RUSTC"),
     "|",
@@ -29,7 +31,7 @@ pub const ABI_LINE: &str = concat!(
 
 /// [`ABI_LINE`] 에 NUL 을 붙인 것. 진입점이 C 문자열로 돌려준다.
 pub const ABI_LINE_NUL: &str = concat!(
-    "1",
+    "2",
     "|",
     env!("CORATHING_RUSTC"),
     "|",
@@ -67,6 +69,45 @@ impl WidgetInstance {
     }
 }
 
+/// 카드 설정 창의 입력칸 하나. 값은 위젯 상태 JSON 의 같은 key 에 들어간다.
+#[derive(Debug, Clone)]
+pub struct OptionField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: OptionKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionKind {
+    Text,
+    Number,
+    Bool,
+    /// 데이터소스 고르기. 비면 어떤 종류든. 값은 데이터소스 id.
+    Source(&'static [&'static str]),
+    /// `source` 로 고른 데이터소스의 포인트 고르기.
+    Point(PointFilter),
+    /// `source` 로 고른 데이터소스의 액션 고르기.
+    Action,
+    /// `source` 로 고른 데이터소스의 항목 목록 고르기.
+    Collection,
+    /// 정해진 값 중 고르기 (값, 보이는 이름).
+    Choice(&'static [(&'static str, &'static str)]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointFilter {
+    Any,
+    Number,
+    Boolean,
+    Writable,
+}
+
+impl OptionField {
+    pub const fn new(key: &'static str, label: &'static str, kind: OptionKind) -> Self {
+        OptionField { key, label, kind }
+    }
+}
+
 /// 위젯 종류 하나. 지금의 `[EntryCoraWidget]` 속성 자리다.
 pub trait WidgetFactory: 'static {
     /// 바뀌지 않는 key. 보드 파일에 이 값이 저장된다 (예: `basics.memo`).
@@ -80,6 +121,10 @@ pub trait WidgetFactory: 'static {
     /// 새로 추가할 때의 상태.
     fn default_state(&self) -> serde_json::Value {
         serde_json::Value::Null
+    }
+    /// 카드 설정 창에 보여 줄 입력칸. 바꾸면 본체가 상태를 고치고 위젯을 새로 만든다.
+    fn options(&self) -> Vec<OptionField> {
+        Vec::new()
     }
     /// 보드에 놓인 위젯 하나를 만든다. `state` 는 보드 파일의 위젯 옵션이다.
     fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance;
@@ -95,9 +140,22 @@ pub trait Plugin: 'static {
 #[derive(Default)]
 pub struct Registry {
     widgets: Vec<Box<dyn WidgetFactory>>,
+    sources: Vec<Box<dyn live::DataSourceFactory>>,
 }
 
 impl Registry {
+    pub fn data_source(&mut self, factory: impl live::DataSourceFactory) {
+        self.sources.push(Box::new(factory));
+    }
+
+    pub fn data_sources(&self) -> &[Box<dyn live::DataSourceFactory>] {
+        &self.sources
+    }
+
+    pub fn find_source(&self, key: &str) -> Option<&dyn live::DataSourceFactory> {
+        self.sources.iter().find(|s| s.key() == key).map(|s| s.as_ref())
+    }
+
     pub fn widget(&mut self, factory: impl WidgetFactory) {
         self.widgets.push(Box::new(factory));
     }
@@ -118,6 +176,13 @@ impl Registry {
                 skipped.push(widget.key());
             } else {
                 self.widgets.push(widget);
+            }
+        }
+        for source in other.sources {
+            if self.find_source(source.key()).is_some() {
+                skipped.push(source.key());
+            } else {
+                self.sources.push(source);
             }
         }
         skipped

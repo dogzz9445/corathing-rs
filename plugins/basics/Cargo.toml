@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 open = "5"
 qrcode = { version = "0.15", default-features = false }
+sysinfo = "0.40.5"
 
 [target.'cfg(windows)'.dependencies]
 # 색 고르기 위젯이 화면의 한 점 색을 읽는다 (GetCursorPos, GetPixel).

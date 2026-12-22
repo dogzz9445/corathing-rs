@@ -23,11 +23,14 @@ use corathing_sdk::corathing_core::board::{Arrange, Rect, WidgetPlacement};
 use corathing_sdk::corathing_core::guides::{self, Edges, Guide};
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
-use corathing_sdk::{Registry, WidgetInstance};
+use corathing_sdk::live::{self, ValueKind};
+use corathing_sdk::{OptionKind, PointFilter, Registry, WidgetInstance};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, Context, FocusHandle, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, SharedString, Window, canvas, div, px,
 };
 
@@ -209,6 +212,12 @@ pub struct WorkspaceView {
     history: History<Snapshot>,
     /// 방향키로 잇달아 옮기는 중이면 한 번으로 기록한다.
     nudging: bool,
+    /// 카드 설정 창이 보여 주는 카드 (번호).
+    options_for: Option<u64>,
+    option_inputs: Vec<(&'static str, Entity<InputState>)>,
+    title_input: Option<Entity<InputState>>,
+    /// 같은 칸을 잇달아 고치면 되돌리기 기록을 한 번만 남긴다.
+    last_option_key: Option<(u64, &'static str)>,
     store: Option<PathBuf>,
     last_saved: String,
     notice: Option<SharedString>,
@@ -240,6 +249,10 @@ impl WorkspaceView {
             next_id: 1,
             history: History::default(),
             nudging: false,
+            options_for: None,
+            option_inputs: Vec::new(),
+            title_input: None,
+            last_option_key: None,
             store,
             last_saved,
             notice: notice.map(Into::into),
@@ -247,6 +260,8 @@ impl WorkspaceView {
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
         this.rebuild_cards(window, cx);
+        // 데이터소스를 더하거나 지우면, 데이터소스에 붙은 카드를 새로 만든다.
+        cx.observe_global_in::<live::SourcesGeneration>(window, |this, window, cx| this.refresh_bound_cards(window, cx)).detach();
         // 창을 옮기거나 크기를 바꾸면 "지난 자리" 로 기억한다.
         cx.observe_window_bounds(window, |_, window, cx| {
             if !window.is_maximized() && !window.is_fullscreen() {
@@ -297,6 +312,18 @@ impl WorkspaceView {
         self.selected.retain(|&i| i < count);
     }
 
+    /// 데이터소스에 붙은 카드만 새로 만든다 (자리·번호·되돌리기 기록은 그대로).
+    fn refresh_bound_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_states(cx);
+        let placements = self.ws.current_board().widgets.clone();
+        for (index, placement) in placements.iter().enumerate() {
+            if placement.state.get("source").is_some() && index < self.cards.len() {
+                self.cards[index] = self.make_card(placement, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// 지금 배치를 남긴다. 바꾸기 바로 전에 부른다.
     fn snapshot(&mut self, cx: &Context<Self>) -> Snapshot {
         self.sync_states(cx);
@@ -307,6 +334,111 @@ impl WorkspaceView {
         let snap = self.snapshot(cx);
         self.history.record(snap);
         self.nudging = false;
+        self.last_option_key = None;
+    }
+
+    /// 카드 설정 창을 연다 (레이어 창은 닫는다).
+    fn open_options(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&id) = self.ids.get(index) else { return };
+        self.sync_states(cx);
+        self.options_for = Some(id);
+        self.layers_open = false;
+        self.selected = vec![index];
+        let placement = self.ws.current_board().widgets[index].clone();
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("제목 (비우면 위젯 이름)").default_value(placement.title.clone().unwrap_or_default()));
+        cx.subscribe_in(&title, window, move |this, input, event: &InputEvent, _w, cx| {
+            if let InputEvent::Change = event {
+                let text = input.read(cx).value().trim().to_string();
+                this.set_title(id, text, cx);
+            }
+        })
+        .detach();
+        self.title_input = Some(title);
+        self.option_inputs.clear();
+        let fields = self.registry.find(&placement.widget).map(|f| f.options()).unwrap_or_default();
+        for field in fields {
+            if !matches!(field.kind, OptionKind::Text | OptionKind::Number) {
+                continue;
+            }
+            let value = match placement.state.get(field.key) {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(serde_json::Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            };
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.label).default_value(value));
+            let (key, kind) = (field.key, field.kind.clone());
+            cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    let text = input.read(cx).value().trim().to_string();
+                    let value = if text.is_empty() {
+                        serde_json::Value::Null
+                    } else if kind == OptionKind::Number {
+                        match text.parse::<f64>() {
+                            Ok(n) => serde_json::json!(n),
+                            Err(_) => return,
+                        }
+                    } else {
+                        serde_json::Value::String(text)
+                    };
+                    this.set_option(id, key, value, window, cx);
+                }
+            })
+            .detach();
+            self.option_inputs.push((field.key, input));
+        }
+        cx.notify();
+    }
+
+    fn close_options(&mut self, cx: &mut Context<Self>) {
+        self.options_for = None;
+        self.option_inputs.clear();
+        self.title_input = None;
+        cx.notify();
+    }
+
+    fn set_title(&mut self, id: u64, title: String, cx: &mut Context<Self>) {
+        let Some(index) = self.ids.iter().position(|&i| i == id) else { return };
+        if self.last_option_key != Some((id, "title")) {
+            self.record(cx);
+            self.last_option_key = Some((id, "title"));
+        }
+        self.ws.current_board_mut().widgets[index].title = (!title.is_empty()).then_some(title);
+        cx.notify();
+    }
+
+    /// 카드 설정 한 칸을 바꾸고 위젯을 새로 만든다.
+    fn set_option(&mut self, id: u64, key: &'static str, value: serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.ids.iter().position(|&i| i == id) else { return };
+        if self.last_option_key != Some((id, key)) {
+            self.record(cx);
+            self.last_option_key = Some((id, key));
+        } else {
+            self.sync_states(cx);
+        }
+        {
+            let placement = &mut self.ws.current_board_mut().widgets[index];
+            if !placement.state.is_object() {
+                placement.state = serde_json::Value::Object(Default::default());
+            }
+            if value.is_null() {
+                if let Some(map) = placement.state.as_object_mut() {
+                    map.remove(key);
+                }
+            } else {
+                placement.state[key] = value;
+            }
+            // 데이터소스를 바꾸면 그 소스에 딸린 고르기(포인트·액션·목록)는 비운다.
+            if key == "source"
+                && let Some(map) = placement.state.as_object_mut()
+            {
+                for dependent in ["point", "action", "collection"] {
+                    map.remove(dependent);
+                }
+            }
+        }
+        let placement = self.ws.current_board().widgets[index].clone();
+        self.cards[index] = self.make_card(&placement, window, cx);
+        cx.notify();
     }
 
     /// 남겨 둔 배치로 돌아간다. 남아 있는 카드는 그대로 쓰고(글·타이머 등 지금 상태 유지), 지운 카드만 새로 만든다.
@@ -375,6 +507,9 @@ impl WorkspaceView {
         self.ws.settings = crate::app_settings::get(cx);
         if let Some(actions) = cx.try_global::<crate::quick_bar::QuickActions>() {
             self.ws.quick_bar = actions.0.clone();
+        }
+        if cx.has_global::<corathing_sdk::live::Sources>() {
+            self.ws.data_sources = crate::data_sources::collect(cx);
         }
         let Some(path) = self.store.clone() else { return };
         let json = self.ws.to_json();
@@ -809,7 +944,7 @@ fn rect_px(rect: Rect) -> (Pixels, Pixels, Pixels, Pixels) {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let border = theme.border;
         let muted = theme.muted_foreground;
         let background = theme.background;
@@ -1041,6 +1176,32 @@ impl Render for WorkspaceView {
                 )
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("gear-{index}")))
+                                .invisible()
+                                .group_hover(group.clone(), |d| d.visible())
+                                .size(px(20.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(theme.secondary_hover).text_color(foreground))
+                                .child("⚙")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+                                        cx.stop_propagation();
+                                        this.open_options(index, w, cx);
+                                    }),
+                                ),
+                        )
+                        .child(
+                    div()
                         .invisible()
                         .group_hover(group.clone(), |d| d.visible())
                         .when(locked, |d| d.hidden())
@@ -1058,6 +1219,7 @@ impl Render for WorkspaceView {
                                 cx.stop_propagation();
                                 this.remove_widget(index, cx);
                             }),
+                        ),
                         ),
                 );
             let grip = div()
@@ -1259,6 +1421,17 @@ impl Render for WorkspaceView {
                     }))
                     .into_any_element(),
             );
+            if self.selected.len() == 1 {
+                let index = self.selected[0];
+                tools.push(
+                    tool("카드 설정", "제목·데이터소스 연결")
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            this.open_options(index, w, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
             tools.push(
                 tool("삭제", "Delete")
                     .text_color(danger)
@@ -1315,6 +1488,9 @@ impl Render for WorkspaceView {
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _w, cx| {
                     cx.stop_propagation();
                     this.layers_open = !this.layers_open;
+                    if this.layers_open {
+                        this.options_for = None;
+                    }
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -1403,6 +1579,161 @@ impl Render for WorkspaceView {
                 .children(rows)
         });
 
+        let primary_fg = theme.primary_foreground;
+        let hover_bg = theme.secondary_hover;
+        // 카드 설정 창: 고른 카드 하나의 제목과 위젯 설정, 데이터소스 연결.
+        let options_index = self.options_for.and_then(|id| self.ids.iter().position(|&i| i == id));
+        let options_panel = options_index.map(|index| {
+            let placement = &board.widgets[index];
+            let factory = self.registry.find(&placement.widget);
+            let kind_name: SharedString = factory.map(|f| f.display_name().to_string()).unwrap_or_else(|| placement.widget.clone()).into();
+            let id = self.ids[index];
+            let state = placement.state.clone();
+            let get = |key: &str| state.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let source = get("source");
+            let hub = (!source.is_empty()).then(|| live::hub(cx, &source)).flatten();
+            let label = |text: &'static str| div().pt_2().text_xs().text_color(muted).child(text);
+            let chip = |text: SharedString, on: bool| {
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(accent).text_color(primary_fg))
+                    .when(!on, |d| d.border_1().border_color(border).hover(|d| d.bg(hover_bg)))
+                    .child(text)
+            };
+            let pick = |key: &'static str, value: serde_json::Value, text: SharedString, on: bool, cx: &mut Context<Self>| {
+                chip(text, on)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.set_option(id, key, value.clone(), w, cx);
+                    }))
+                    .into_any_element()
+            };
+            let mut body: Vec<AnyElement> = Vec::new();
+            if let Some(title) = &self.title_input {
+                body.push(label("제목").into_any_element());
+                body.push(Input::new(title).small().into_any_element());
+            }
+            let fields = factory.map(|f| f.options()).unwrap_or_default();
+            for field in fields {
+                body.push(label(field.label).into_any_element());
+                let current = get(field.key);
+                let mut chips: Vec<AnyElement> = Vec::new();
+                match &field.kind {
+                    OptionKind::Text | OptionKind::Number => {
+                        if let Some((_, input)) = self.option_inputs.iter().find(|(k, _)| *k == field.key) {
+                            body.push(Input::new(input).small().into_any_element());
+                        }
+                        continue;
+                    }
+                    OptionKind::Bool => {
+                        let on = state.get(field.key).and_then(|v| v.as_bool()).unwrap_or(false);
+                        chips.push(pick(field.key, serde_json::json!(true), "예".into(), on, cx));
+                        chips.push(pick(field.key, serde_json::json!(false), "아니요".into(), !on, cx));
+                    }
+                    OptionKind::Choice(choices) => {
+                        for (value, text) in choices.iter() {
+                            chips.push(pick(field.key, serde_json::json!(value), (*text).into(), current == *value, cx));
+                        }
+                    }
+                    OptionKind::Source(kinds) => {
+                        for (sid, name, kind) in live::list(cx) {
+                            if !kinds.is_empty() && !kinds.contains(&kind.as_str()) {
+                                continue;
+                            }
+                            let on = current == sid;
+                            chips.push(pick(field.key, serde_json::json!(sid), name.into(), on, cx));
+                        }
+                        chips.push(pick(field.key, serde_json::Value::Null, "연결 안 함".into(), current.is_empty(), cx));
+                        let open_id = (!current.is_empty()).then(|| current.clone());
+                        chips.push(
+                            chip("데이터소스 창 열기".into(), false)
+                                .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
+                                    cx.stop_propagation();
+                                    crate::sources_view::open(open_id.clone(), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    OptionKind::Point(filter) => match &hub {
+                        Some(hub) => {
+                            let points: Vec<_> = hub.read(cx).state.points().to_vec();
+                            for p in points {
+                                let ok = match filter {
+                                    PointFilter::Any => true,
+                                    PointFilter::Number => p.kind == ValueKind::Number,
+                                    PointFilter::Boolean => p.kind == ValueKind::Boolean,
+                                    PointFilter::Writable => p.writable,
+                                };
+                                if ok {
+                                    let on = current == p.id;
+                                    chips.push(pick(field.key, serde_json::json!(p.id), p.name.clone().into(), on, cx));
+                                }
+                            }
+                            if chips.is_empty() {
+                                chips.push(div().text_xs().text_color(muted).child("고를 수 있는 값이 없어요").into_any_element());
+                            }
+                        }
+                        None => chips.push(div().text_xs().text_color(muted).child("먼저 데이터소스를 고르세요").into_any_element()),
+                    },
+                    OptionKind::Action => {
+                        if source.is_empty() {
+                            chips.push(div().text_xs().text_color(muted).child("먼저 데이터소스를 고르세요").into_any_element());
+                        }
+                        for a in live::actions_of(cx, &source) {
+                            let on = current == a.id;
+                            chips.push(pick(field.key, serde_json::json!(a.id), a.name.clone().into(), on, cx));
+                        }
+                    }
+                    OptionKind::Collection => match &hub {
+                        Some(hub) => {
+                            let collections: Vec<_> = hub.read(cx).state.collections().to_vec();
+                            for c in collections {
+                                let on = current == c.id;
+                                chips.push(pick(field.key, serde_json::json!(c.id), c.name.clone().into(), on, cx));
+                            }
+                            if chips.is_empty() {
+                                chips.push(div().text_xs().text_color(muted).child("이 데이터소스에는 목록이 없어요").into_any_element());
+                            }
+                        }
+                        None => chips.push(div().text_xs().text_color(muted).child("먼저 데이터소스를 고르세요").into_any_element()),
+                    },
+                }
+                body.push(div().flex().flex_wrap().gap_1().children(chips).into_any_element());
+            }
+            div()
+                .id("card-options")
+                .w(px(270.0))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_3()
+                .overflow_y_scroll()
+                .bg(chrome_bg)
+                .border_l_1()
+                .border_color(border)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(format!("카드 설정 · {kind_name}")))
+                        .child(chip("닫기".into(), false).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _w, cx| {
+                                cx.stop_propagation();
+                                this.close_options(cx);
+                            }),
+                        )),
+                )
+                .children(body)
+        });
+
         let bounds_cell = self.canvas_bounds.clone();
         let bounds_probe = canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {}).absolute().size_full();
 
@@ -1478,6 +1809,22 @@ impl Render for WorkspaceView {
                                     .cursor_pointer()
                                     .text_xs()
                                     .hover(|d| d.bg(theme.secondary_hover))
+                                    .child("데이터소스")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::sources_view::open(None, cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(border)
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .hover(|d| d.bg(theme.secondary_hover))
                                     .child("설정")
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -1526,7 +1873,8 @@ impl Render for WorkspaceView {
                                     .children(previews),
                             ),
                     )
-                    .children(layer_panel),
+                    .children(layer_panel)
+                    .children(options_panel),
             )
             .child(
                 div()

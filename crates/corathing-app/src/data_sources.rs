@@ -1,0 +1,140 @@
+//! 작업 공간의 데이터소스를 띄우고, 저장할 때 다시 모은다.
+//!
+//! 띄운 데이터소스는 SDK 의 전역 `live::Sources` 에 들어가고, 위젯은 거기서 id 로 찾는다.
+//! 종류를 모르는 데이터소스(플러그인이 빠짐)는 띄우지 않고 설정만 그대로 둔다.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use corathing_sdk::Registry;
+use corathing_sdk::corathing_core::datasource::{self, DataSourceDef};
+use corathing_sdk::live::{self, Hub, Running, Sources};
+use gpui_kit::{App, Global};
+use serde_json::Value as Json;
+
+/// 본체가 불러온 플러그인 목록. 데이터소스 창이 종류를 고를 때 쓴다.
+pub struct AppRegistry(pub Rc<Registry>);
+impl Global for AppRegistry {}
+
+pub fn registry(cx: &App) -> Option<Rc<Registry>> {
+    cx.try_global::<AppRegistry>().map(|r| r.0.clone())
+}
+
+fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
+    let hub = Hub::new(cx);
+    let source = registry.find_source(&def.kind).map(|factory| {
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory.create(&def.config, hub.clone(), cx)));
+        made.ok()
+    });
+    let source = match source {
+        Some(Some(s)) => Some(Rc::new(RefCell::new(s))),
+        Some(None) => {
+            hub.update(cx, |h, _| h.state.status = Some("데이터소스를 띄우다 멈췄어요".into()));
+            None
+        }
+        None => {
+            hub.update(cx, |h, _| h.state.status = Some(format!("'{}' 종류를 띄울 플러그인이 없어요", def.kind)));
+            None
+        }
+    };
+    Running { id: def.id.clone(), kind: def.kind.clone(), name: def.name.clone(), hub, source, config: def.config.clone() }
+}
+
+/// 처음 켤 때: 작업 공간의 데이터소스를 모두 띄운다.
+pub fn start_all(defs: &[DataSourceDef], registry: Rc<Registry>, cx: &mut App) {
+    let running: Vec<Running> = defs.iter().map(|d| start(d, &registry, cx)).collect();
+    cx.set_global(Sources(running));
+    cx.set_global(AppRegistry(registry));
+    live::bump_generation(cx);
+}
+
+/// 저장할 목록. 데이터소스가 내는 설정(바뀐 값 포함)을 쓴다.
+pub fn collect(cx: &App) -> Vec<DataSourceDef> {
+    let Some(sources) = cx.try_global::<Sources>() else { return Vec::new() };
+    sources
+        .0
+        .iter()
+        .map(|r| {
+            let config = r.source.as_ref().and_then(|s| s.try_borrow().ok().and_then(|s| s.config())).unwrap_or_else(|| r.config.clone());
+            DataSourceDef { id: r.id.clone(), kind: r.kind.clone(), name: r.name.clone(), config }
+        })
+        .collect()
+}
+
+/// 새 데이터소스를 만든다. 새 id 를 돌려준다.
+pub fn add(kind: &str, cx: &mut App) -> Option<String> {
+    let registry = registry(cx)?;
+    let factory = registry.find_source(kind)?;
+    let existing = list_ids(cx);
+    let id = datasource::new_id(existing.iter().map(String::as_str));
+    let names = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    let base = factory.default_name();
+    let name = std::iter::once(base.to_string())
+        .chain((2..).map(|n| format!("{base} {n}")))
+        .find(|n| !names.contains(n))
+        .unwrap_or_else(|| base.to_string());
+    let def = DataSourceDef { id: id.clone(), kind: kind.into(), name, config: factory.default_config() };
+    let running = start(&def, &registry, cx);
+    cx.default_global::<Sources>().0.push(running);
+    live::bump_generation(cx);
+    Some(id)
+}
+
+fn list_ids(cx: &App) -> Vec<String> {
+    cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.id.clone()).collect()).unwrap_or_default()
+}
+
+pub fn remove(id: &str, cx: &mut App) {
+    cx.default_global::<Sources>().0.retain(|r| r.id != id);
+    live::bump_generation(cx);
+}
+
+pub fn rename(id: &str, name: &str, cx: &mut App) {
+    if let Some(r) = cx.default_global::<Sources>().0.iter_mut().find(|r| r.id == id) {
+        r.name = name.to_string();
+    }
+
+}
+
+/// 지금 설정 (데이터소스가 내는 것 우선).
+pub fn config(id: &str, cx: &App) -> Json {
+    collect(cx).into_iter().find(|d| d.id == id).map(|d| d.config).unwrap_or(Json::Null)
+}
+
+/// 설정 한 칸을 바꾸고 데이터소스에 알린다.
+pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) {
+    let mut config = config(id, cx);
+    if !config.is_object() {
+        config = Json::Object(Default::default());
+    }
+    config[key] = value;
+    let found = cx
+        .try_global::<Sources>()
+        .and_then(|s| s.0.iter().find(|r| r.id == id))
+        .map(|r| (r.hub.clone(), r.source.clone()));
+    if let Some((hub, source)) = found {
+        if let Some(source) = source {
+            if let Ok(mut s) = source.try_borrow_mut() {
+                s.reconfigure(&config, &hub, cx);
+            }
+        }
+        if let Some(r) = cx.default_global::<Sources>().0.iter_mut().find(|r| r.id == id) {
+            r.config = config.clone();
+        }
+    }
+}
+
+/// (id, 이름, 종류 이름) — 종류 이름은 플러그인이 정한 한국어 이름.
+pub fn described(cx: &App) -> Vec<(String, String, String)> {
+    let registry = registry(cx);
+    live::list(cx)
+        .into_iter()
+        .map(|(id, name, kind)| {
+            let kind_name = registry
+                .as_ref()
+                .and_then(|r| r.find_source(&kind).map(|f| f.display_name().to_string()))
+                .unwrap_or(kind);
+            (id, name, kind_name)
+        })
+        .collect()
+}

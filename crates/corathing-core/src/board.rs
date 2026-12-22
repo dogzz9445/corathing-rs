@@ -296,6 +296,27 @@ impl Board {
         }
     }
 
+    /// 처음 실행할 때 들어 있는 세 번째 보드: 데이터소스에 붙은 위젯 모음 (`Workspace::sample_sources` 의 id 를 쓴다).
+    pub fn linked() -> Self {
+        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement::new(widget, rect, state);
+        Board {
+            name: "연결".into(),
+            snap: 1,
+            widgets: vec![
+                w("basics.system_monitor", Rect::new(0, 0, 360, 236), serde_json::json!({ "source": "ds3" })),
+                w("basics.value", Rect::new(376, 0, 220, 110), serde_json::json!({ "source": "ds3", "point": "cpu", "label": "CPU", "warn": 70, "critical": 90 })),
+                w("basics.value", Rect::new(612, 0, 220, 110), serde_json::json!({ "source": "ds3", "point": "memory", "label": "메모리", "warn": 80, "critical": 95 })),
+                w("basics.toggle", Rect::new(376, 126, 220, 110), serde_json::json!({ "source": "ds1", "point": "lights" })),
+                w("basics.slider", Rect::new(612, 126, 300, 110), serde_json::json!({ "source": "ds1", "point": "brightness" })),
+                w("basics.item_list", Rect::new(0, 252, 360, 220), serde_json::json!({ "source": "ds1", "collection": "variables" })),
+                w("basics.text_input", Rect::new(376, 252, 300, 150), serde_json::json!({ "source": "ds1", "point": "message" })),
+                w("basics.action", Rect::new(692, 252, 220, 110), serde_json::json!({ "source": "ds1", "action": "toggle", "label": "조명 켜고 끄기", "args": { "point": "lights" } })),
+                w("basics.todo", Rect::new(376, 418, 300, 240), serde_json::json!({ "source": "ds2" })),
+                w("basics.item_list", Rect::new(692, 378, 220, 160), serde_json::json!({ "source": "ds4", "collection": "apps" })),
+            ],
+        }
+    }
+
     /// 처음 실행할 때 보이는 예제 보드.
     pub fn sample() -> Self {
         let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement::new(widget, rect, state);

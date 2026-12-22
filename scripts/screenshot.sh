@@ -5,7 +5,7 @@
 # 만드는 파일: board.png(처음 화면), drag.png(카드를 끄는 중), resize.png(크기 바꾸는 중),
 #   tools.png(도구 보드), add-menu.png(위젯 추가 목록), quick-bar.png(빠른 실행 바), settings.png(설정창),
 #   multi-move.png(두 개 골라 옮기는 중), layers.png(레이어 창), ctrl-duplicate.png(Ctrl 로 복제하는 중), marquee.png(사각형 고르기),
-#   guides.png(맞춤선)
+#   guides.png(맞춤선), linked.png(데이터소스에 붙은 위젯), card-options.png(카드 설정), sources.png(데이터소스 창)
 set -euo pipefail
 OUT="${1:-target/screenshots}"
 mkdir -p "$OUT"
@@ -118,4 +118,29 @@ xdotool mousemove 150 435 mousedown 1 mousemove 300 440 sleep 0.3 mousemove 500 
 sleep 1
 import -window root "$OUT/guides.png"
 xdotool mouseup 1
+# 데이터소스: "연결" 보드, 카드 설정, 데이터소스 창
+kill "$APP" 2>/dev/null || true
+sleep 1
+LIVE_HOME="$HOME_DIR/live"
+mkdir -p "$LIVE_HOME"
+CORATHING_HOME="$LIVE_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app &
+APP=$!
+sleep 12
+xdotool mousemove 200 101 click 1
+sleep 4
+import -window root "$OUT/linked.png"
+# 토글을 고르고 카드 설정을 연다
+xdotool mousemove 520 285 click 1
+sleep 0.5
+xdotool mousemove 940 101 click 1
+sleep 0.5
+xdotool mousemove 700 760
+sleep 1
+import -window root "$OUT/card-options.png"
+kill "$APP" 2>/dev/null || true
+sleep 1
+CORATHING_HOME="$LIVE_HOME" DISPLAY="$DISP" cargo run -q -p corathing-app -- --show-sources &
+APP=$!
+sleep 12
+import -window root "$OUT/sources.png"
 echo "saved to $OUT"

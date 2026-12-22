@@ -1,7 +1,9 @@
 //! 할 일 위젯: 입력칸에서 Enter 로 추가, 체크로 완료, × 로 삭제.
-//! (C# 판은 할 일 데이터소스를 여러 위젯이 같이 쓴다. 데이터소스는 2단계에서 옮긴다.)
+//! "할 일 목록" 데이터소스에 붙이면 여러 위젯이 같은 목록을 본다. 붙이지 않으면 카드 안에 따로 저장한다.
 
-use corathing_sdk::{WidgetFactory, WidgetInstance};
+use corathing_sdk::corathing_core::todos;
+use corathing_sdk::live::{Args, Binding, actions};
+use corathing_sdk::{OptionField, OptionKind, WidgetFactory, WidgetInstance};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -37,43 +39,122 @@ impl WidgetFactory for TodoFactory {
         (300, 260)
     }
 
+    fn options(&self) -> Vec<OptionField> {
+        vec![OptionField::new("source", "할 일 목록 (비우면 이 카드에 따로 저장)", OptionKind::Source(&["basics.todos"]))]
+    }
+
     fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: TodoOption = serde_json::from_value(state.clone()).unwrap_or_default();
-        let view = cx.new(|cx| TodoWidget::new(option.items, window, cx));
+        let binding = Binding::from_state(state, cx);
+        let view = cx.new(|cx| TodoWidget::new(option.items, binding, window, cx));
         let read = view.clone();
-        WidgetInstance::new(view).with_save(move |cx| serde_json::json!({ "items": read.read(cx).items }))
+        let saved = state.clone();
+        WidgetInstance::new(view).with_save(move |cx| {
+            let w = read.read(cx);
+            let mut out = if saved.is_object() { saved.clone() } else { serde_json::json!({}) };
+            if w.binding.is_none() {
+                out["items"] = serde_json::json!(w.items);
+            }
+            out
+        })
     }
+}
+
+/// 화면에 그릴 한 줄 (카드 안 목록이든 데이터소스든).
+struct Row {
+    key: String,
+    text: SharedString,
+    done: bool,
 }
 
 struct TodoWidget {
     items: Vec<Item>,
+    binding: Option<Binding>,
     input: Entity<InputState>,
+    error: Option<SharedString>,
 }
 
 impl TodoWidget {
-    fn new(items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(items: Vec<Item>, binding: Option<Binding>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("할 일을 입력하고 Enter"));
         cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 let text = input.read(cx).value().trim().to_string();
                 if !text.is_empty() {
-                    this.items.push(Item { text, done: false });
+                    this.add(text, cx);
                     input.update(cx, |input, cx| input.set_value("", window, cx));
                     cx.notify();
                 }
             }
         })
         .detach();
-        Self { items, input }
+        if let Some(hub) = binding.as_ref().and_then(|b| b.hub.clone()) {
+            cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        }
+        Self { items, binding, input, error: None }
+    }
+
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        match self.binding.as_ref().and_then(|b| b.hub.clone()) {
+            Some(hub) => hub
+                .read(cx)
+                .state
+                .items(todos::COLLECTION)
+                .iter()
+                .map(|i| Row { key: i.id.clone(), text: i.title.clone().into(), done: i.active })
+                .collect(),
+            None => self
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| Row { key: i.to_string(), text: item.text.clone().into(), done: item.done })
+                .collect(),
+        }
+    }
+
+    fn run(&mut self, action: &str, pairs: &[(&str, &str)], cx: &mut Context<Self>) {
+        let Some(b) = self.binding.clone() else { return };
+        let args: Args = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let result = b.invoke(action, &args, cx);
+        self.error = (!result.ok).then(|| result.message.unwrap_or_default().into());
+    }
+
+    fn add(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.binding.is_some() {
+            self.run(actions::ADD, &[("text", &text)], cx);
+        } else {
+            self.items.push(Item { text, done: false });
+        }
+    }
+
+    fn set_done(&mut self, key: &str, done: bool, cx: &mut Context<Self>) {
+        if self.binding.is_some() {
+            self.run(actions::UPDATE, &[(actions::ITEM, key), ("done", if done { "true" } else { "false" })], cx);
+        } else if let Some(item) = key.parse::<usize>().ok().and_then(|i| self.items.get_mut(i)) {
+            item.done = done;
+        }
+        cx.notify();
+    }
+
+    fn remove(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.binding.is_some() {
+            self.run(actions::REMOVE, &[(actions::ITEM, key)], cx);
+        } else if let Some(i) = key.parse::<usize>().ok().filter(|i| *i < self.items.len()) {
+            self.items.remove(i);
+        }
+        cx.notify();
     }
 }
 
 impl Render for TodoWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let left = self.items.iter().filter(|i| !i.done).count();
-        let rows = self.items.iter().enumerate().map(|(i, item)| {
-            let text: SharedString = item.text.clone().into();
+        let danger = cx.theme().danger;
+        let rows = self.rows(cx);
+        let left = rows.iter().filter(|r| !r.done).count();
+        let missing = self.binding.as_ref().filter(|b| b.hub.is_none()).map(|b| b.missing_text());
+        let lines = rows.into_iter().enumerate().map(|(i, row)| {
+            let (k1, k2) = (row.key.clone(), row.key);
             div()
                 .flex()
                 .items_center()
@@ -81,24 +162,14 @@ impl Render for TodoWidget {
                 .py_0p5()
                 .child(
                     Checkbox::new(("todo", i))
-                        .checked(item.done)
-                        .label(text)
-                        .on_click(cx.listener(move |this, checked: &bool, _w, cx| {
-                            if let Some(item) = this.items.get_mut(i) {
-                                item.done = *checked;
-                                cx.notify();
-                            }
-                        })),
+                        .checked(row.done)
+                        .label(row.text)
+                        .on_click(cx.listener(move |this, checked: &bool, _w, cx| this.set_done(&k1, *checked, cx))),
                 )
                 .child(
                     div().px_1().text_color(muted).cursor_pointer().child("×").on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
-                            if i < this.items.len() {
-                                this.items.remove(i);
-                                cx.notify();
-                            }
-                        }),
+                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.remove(&k2, cx)),
                     ),
                 )
         });
@@ -108,7 +179,9 @@ impl Render for TodoWidget {
             .flex_col()
             .gap_2()
             .child(div().text_xs().text_color(muted).child(format!("남은 일 {left}개")))
-            .child(div().id("todo-list").flex_1().overflow_y_scroll().children(rows))
+            .children(missing.map(|m| div().text_xs().text_color(muted).child(m)))
+            .child(div().id("todo-list").flex_1().overflow_y_scroll().children(lines))
+            .children(self.error.clone().map(|e| div().text_xs().text_color(danger).child(e)))
             .child(Input::new(&self.input).small())
     }
 }

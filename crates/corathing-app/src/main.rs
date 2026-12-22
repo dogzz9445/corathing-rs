@@ -6,13 +6,16 @@
 //! `corathing --check-plugins` 는 창을 띄우지 않고 플러그인만 불러 보고 끝낸다 (CI 용).
 //! `corathing --show-quickbar` 는 켜자마자 빠른 실행 바를 연다 (화면 캡처용).
 //! `corathing --show-settings` 는 켜자마자 설정창을 연다 (화면 캡처용).
+//! `corathing --show-sources` 는 켜자마자 데이터소스 창을 연다 (화면 캡처용).
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
 
 mod app_settings;
+mod data_sources;
 mod desktop;
 mod plugins;
 mod quick_bar;
 mod settings_view;
+mod sources_view;
 mod theme;
 mod workspace_view;
 
@@ -70,6 +73,7 @@ fn main() {
     let smoke = args.iter().any(|a| a == "--smoke");
     let show_quickbar = args.iter().any(|a| a == "--show-quickbar");
     let show_settings = args.iter().any(|a| a == "--show-settings");
+    let show_sources = args.iter().any(|a| a == "--show-sources");
 
     let registry = Rc::new(loaded.registry);
     let (mut workspace, store, notice) = load_workspace();
@@ -82,6 +86,7 @@ fn main() {
         theme::apply_neon(cx);
         cx.set_global(quick_bar::QuickActions(workspace.quick_bar.clone()));
         cx.set_global(app_settings::AppSettings(workspace.settings.clone()));
+        data_sources::start_all(&workspace.data_sources, registry.clone(), cx);
 
         let bounds = app_settings::startup_bounds(&workspace.settings, cx);
         let options = WindowOptions {
@@ -107,6 +112,9 @@ fn main() {
             });
             if show_settings {
                 let _ = cx.update(settings_view::open);
+            }
+            if show_sources {
+                let _ = cx.update(|cx| sources_view::open(None, cx));
             }
             if show_quickbar {
                 let _ = cx.update(quick_bar::open_bar);

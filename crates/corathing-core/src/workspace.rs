@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
+use crate::datasource::DataSourceDef;
 use crate::quick::QuickAction;
 use crate::settings::Settings;
 
@@ -25,6 +26,9 @@ pub struct Workspace {
     /// 창 자리 같은 앱 설정.
     #[serde(default)]
     pub settings: Settings,
+    /// 여러 위젯이 함께 쓰는 데이터 (변수, 할 일, 시스템 지표 …).
+    #[serde(default)]
+    pub data_sources: Vec<DataSourceDef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,10 +60,11 @@ impl Workspace {
     pub fn sample() -> Self {
         let daily = Board::sample();
         let device = Board::tools();
+        let linked = Board::linked();
         Workspace {
             format: WORKSPACE_FORMAT,
             projects: vec![
-                Project { name: "기본".into(), workflows: vec![daily, device], selected_workflow: 0 },
+                Project { name: "기본".into(), workflows: vec![daily, device, linked], selected_workflow: 0 },
                 Project {
                     name: "회사".into(),
                     workflows: vec![Board::empty("보드 1")],
@@ -69,7 +74,45 @@ impl Workspace {
             selected_project: 0,
             quick_bar: Vec::new(),
             settings: Settings::default(),
+            data_sources: Self::sample_sources(),
         }
+    }
+
+    /// 처음 실행할 때 들어 있는 데이터소스. `Board::linked` 가 이 id 를 쓴다.
+    pub fn sample_sources() -> Vec<DataSourceDef> {
+        let def = |id: &str, kind: &str, name: &str, config: serde_json::Value| DataSourceDef {
+            id: id.into(),
+            kind: kind.into(),
+            name: name.into(),
+            config,
+        };
+        vec![
+            def("ds1", "basics.variables", "내 변수", serde_json::to_value(crate::variables::Variables::sample()).unwrap_or_default()),
+            def(
+                "ds2",
+                "basics.todos",
+                "할 일 목록",
+                serde_json::to_value(crate::todos::Todos::from_texts(&[
+                    ("위젯 하나 추가해 보기", false),
+                    ("데이터소스 창 열어 보기", false),
+                    ("보드 둘러보기", true),
+                ]))
+                .unwrap_or_default(),
+            ),
+            def("ds3", "basics.system", "내 PC", serde_json::json!({ "interval_ms": 1000, "history": 60 })),
+            def(
+                "ds4",
+                "basics.apps",
+                "실행 앱",
+                serde_json::json!({ "apps": [
+                    { "name": "메모장", "path": if cfg!(windows) { "notepad.exe" } else { "xdg-open" }, "args": "" }
+                ] }),
+            ),
+        ]
+    }
+
+    pub fn source(&self, id: &str) -> Option<&DataSourceDef> {
+        self.data_sources.iter().find(|d| d.id == id)
     }
 
     pub fn from_json(text: &str) -> Result<Self, LoadError> {
@@ -182,8 +225,8 @@ mod tests {
         ws.add_workflow();
         ws.add_workflow();
         let names: Vec<_> = ws.projects[0].workflows.iter().map(|b| b.name.clone()).collect();
-        assert_eq!(names, vec!["일상", "도구", "보드 1", "보드 2"]);
-        assert_eq!(ws.projects[0].selected_workflow, 3);
+        assert_eq!(names, vec!["일상", "도구", "연결", "보드 1", "보드 2"]);
+        assert_eq!(ws.projects[0].selected_workflow, 4);
     }
 
     #[test]
