@@ -117,19 +117,6 @@ pub fn snap(rect: Rect, x_edges: Edges, y_edges: Edges, others: &[Rect], thresho
     Snapped { dx, dy, guides }
 }
 
-/// 여러 사각형을 감싸는 사각형.
-pub fn union(rects: &[Rect]) -> Option<Rect> {
-    let first = rects.first()?;
-    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.right(), first.bottom());
-    for r in &rects[1..] {
-        x0 = x0.min(r.x);
-        y0 = y0.min(r.y);
-        x1 = x1.max(r.right());
-        y1 = y1.max(r.bottom());
-    }
-    Some(Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,11 +152,5 @@ mod tests {
         let s = snap(Rect::new(296, 150, 101, 50), Edges::END, Edges::NONE, &[other], THRESHOLD);
         assert_eq!((s.dx, s.dy), (3, 0));
         assert_eq!(s.guides.len(), 1);
-    }
-
-    #[test]
-    fn union_covers_all() {
-        assert_eq!(union(&[Rect::new(10, 10, 10, 10), Rect::new(50, 0, 10, 40)]), Some(Rect::new(10, 0, 50, 40)));
-        assert_eq!(union(&[]), None);
     }
 }

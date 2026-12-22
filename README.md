@@ -104,7 +104,7 @@
 | GPUI 창과 캔버스 위 위젯 | `crates/corathing-app` | 리눅스(Xvfb)에서 화면 확인 (`scripts/screenshot.sh`) |
 | dylib 플러그인 불러오기 | `crates/corathing-app/src/plugins.rs` | 리눅스 확인, 윈도우는 CI |
 | 버전이 다른 플러그인 거절 | `corathing-core::abi` | 리눅스에서 SDK 버전만 바꾼 복사본이 거절됨 |
-| 한글 입력 (메모 위젯) | `plugins/basics/src/memo.rs` | **윈도우에서 직접 확인 필요** |
+| 한글 입력 (메모 위젯) | `plugins/basics/src/widgets/memo.rs` | **윈도우에서 직접 확인 필요** |
 | 트레이 아이콘, Ctrl+Alt+C·Ctrl+Alt+Space 핫키, 화면 색 고르기, 창 옮기기·항상 위 | `crates/corathing-app/src/desktop.rs` | **윈도우에서 직접 확인 필요** |
 | Mica 배경 | — | 아직 없음 |
 | 웹 페이지 위젯 | — | 당분간 넣지 않음 |
@@ -130,13 +130,23 @@ CI 의 `windows` 작업이 묶음을 만든 뒤 돌리고, 캡처를 `corathing-
 ## 구조
 
 ```
-crates/corathing-core   UI 없는 부분: 보드 상태, ABI 정보 (리눅스 테스트)
-crates/corathing-sdk    플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
-crates/corathing-app    본체 (실행 파일 corathing)
-plugins/basics          기본 위젯·데이터소스 플러그인
-scripts/screenshot.sh   리눅스 가상 화면에서 화면 찍기
-scripts/sim             화면 확인용 가짜 장치 (TCP, HTTP)
+crates/corathing-core            UI 없는 부분: 보드 상태, 값과 id 규칙, 일정·HTTP·OBS 해석, ABI 정보 (리눅스 테스트)
+  src/samples.rs                 처음 실행할 때 들어 있는 예제 보드와 데이터소스
+crates/corathing-sdk             플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
+crates/corathing-app             본체 (실행 파일 corathing)
+  src/workspace_view/            작업 공간 창: 캔버스, 끌기 계산(drag), 고치기, 되돌리기, 도구줄, 레이어 창, 카드 설정
+  src/settings_view.rs           설정창
+  src/sources_view/              데이터소스 창 (mod 는 상태, render 는 그리기)
+  src/ui.rs                      창들이 같이 쓰는 색 모음, 버튼, 패널
+plugins/basics                   기본 위젯·데이터소스 플러그인
+  src/widgets/                   위젯. 파일 하나가 위젯 하나, 같이 쓰는 것은 common.rs
+  src/sources/                   데이터소스. 파일이나 폴더 하나가 종류 하나, 같이 쓰는 것은 common.rs
+scripts/screenshot.sh            리눅스 가상 화면에서 화면 찍기
+scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP)
 ```
+
+위젯이나 데이터소스를 더할 때는 `plugins/basics/src` 의 `widgets/` 나 `sources/` 에 파일을 하나 만들고 `lib.rs` 에서 등록한다.
+보드·값·글자 해석처럼 화면과 상관없는 규칙은 `corathing-core` 에 두고 거기서 테스트한다.
 
 ## 플러그인 규약
 

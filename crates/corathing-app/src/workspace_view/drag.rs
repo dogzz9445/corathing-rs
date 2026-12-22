@@ -123,7 +123,7 @@ impl Drag {
         if self.modifiers.alt {
             return Some(((dx, dy), Vec::new()));
         }
-        let group = guides::union(origins)?;
+        let group = Rect::bounds(origins.iter().copied())?;
         let group = Rect { x: group.x + dx, y: group.y + dy, ..group };
         let (raw_dx, raw_dy) = self.delta();
         let lock_y = self.modifiers.shift && raw_dx.abs() >= raw_dy.abs();

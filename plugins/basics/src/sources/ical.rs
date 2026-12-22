@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use corathing_sdk::corathing_core::ical::{self, Occurrence, SimpleEvent, VEvent, When};
+use corathing_sdk::corathing_core::ids;
 use corathing_sdk::live::{
     ActionInfo, ActionResult, Args, CollectionInfo, ConfigField, DataSource, DataSourceFactory, FieldInfo, Hub, Item,
     PointInfo, Value, ValueKind, actions,
@@ -430,7 +431,7 @@ impl IcalSource {
         let item = arg(args, actions::ITEM);
         let events = &mut self.config.borrow_mut().events;
         let index = events.iter().position(|e| e.id == item);
-        let next_id = |events: &[MyEvent]| (1..).map(|i| format!("e{i}")).find(|id| !events.iter().any(|e| &e.id == id)).unwrap_or_default();
+        let next_id = |events: &[MyEvent]| ids::next("e", events.iter().map(|e| e.id.as_str()));
         let apply = |e: &mut MyEvent, args: &Args| {
             for (k, v) in args {
                 match k.as_str() {

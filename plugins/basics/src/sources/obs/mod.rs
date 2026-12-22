@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use corathing_sdk::corathing_core::{link, obs};
+use corathing_sdk::corathing_core::{ids, link, obs};
 use corathing_sdk::live::{
     ActionInfo, ActionResult, Args, CollectionInfo, ConfigField, DataSource, DataSourceFactory, FieldInfo, Hub, Item,
     PointInfo, Value, ValueKind, actions,
@@ -229,7 +229,7 @@ impl ObsSource {
         let mut problems = Vec::new();
         let mut seen: Vec<&str> = RESERVED.to_vec();
         for i in &self.config.audio_inputs {
-            if !link::valid_point_id(&i.id) || seen.contains(&i.id.as_str()) {
+            if !ids::valid(&i.id) || seen.contains(&i.id.as_str()) {
                 problems.push(format!("오디오 입력 id '{}' 는 쓸 수 없어요", i.id));
                 continue;
             }
@@ -439,14 +439,14 @@ impl ObsSource {
         let inputs = &mut self.config.audio_inputs;
         Some(match action {
             actions::ADD => {
-                let id = (1..).map(|n| format!("mic{n}")).find(|id| !inputs.iter().any(|i| &i.id == id)).unwrap_or_default();
+                let id = ids::next("mic", inputs.iter().map(|i| i.id.as_str()));
                 inputs.push(AudioInput { id, input: args.get("input").cloned().unwrap_or_else(|| "마이크/AUX".into()) });
                 Ok(())
             }
             actions::UPDATE => {
                 let i = index?;
                 if let Some(id) = args.get("id").map(|s| s.trim().to_string()) {
-                    if !link::valid_point_id(&id) || RESERVED.contains(&id.as_str()) || inputs.iter().enumerate().any(|(j, o)| j != i && o.id == id) {
+                    if !ids::valid(&id) || RESERVED.contains(&id.as_str()) || inputs.iter().enumerate().any(|(j, o)| j != i && o.id == id) {
                         return Some(Err(format!("포인트 id '{id}' 는 쓸 수 없어요")));
                     }
                     inputs[i].id = id;

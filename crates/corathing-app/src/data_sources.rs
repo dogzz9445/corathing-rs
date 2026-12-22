@@ -7,7 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use corathing_sdk::Registry;
-use corathing_sdk::corathing_core::datasource::{self, DataSourceDef};
+use corathing_sdk::corathing_core::datasource::DataSourceDef;
+use corathing_sdk::corathing_core::ids;
 use corathing_sdk::live::{self, Hub, Running, Sources};
 use gpui_kit::{App, Global};
 use serde_json::Value as Json;
@@ -66,7 +67,7 @@ pub fn add(kind: &str, cx: &mut App) -> Option<String> {
     let registry = registry(cx)?;
     let factory = registry.find_source(kind)?;
     let existing = list_ids(cx);
-    let id = datasource::new_id(existing.iter().map(String::as_str));
+    let id = ids::next("ds", existing.iter().map(String::as_str));
     let names = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
     let base = factory.default_name();
     let name = std::iter::once(base.to_string())

@@ -1,6 +1,7 @@
 //! 장치 포인트 목록 고치기와 값 바꾸기. 소켓·시리얼·HTTP 장치가 같이 쓴다.
 //! 포인트의 뜻과 읽기·쓰기 규칙은 `corathing_core::link` 에 있다.
 
+use corathing_sdk::corathing_core::ids;
 use corathing_sdk::corathing_core::link::{self, DevicePoint, DevicePoints};
 use corathing_sdk::live::{Args, CollectionInfo, FieldInfo, Hub, Item, Value, ValueKind, actions};
 use gpui_kit::{App, Entity};
@@ -40,7 +41,7 @@ pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Op
     let index = defs.iter().position(|d| d.id == item);
     let result = match action {
         actions::ADD if collection.is_empty() || collection == POINTS => {
-            let id = link::next_point_id(defs.iter().map(|d| d.id.as_str()));
+            let id = ids::next("point", defs.iter().map(|d| d.id.as_str()));
             let mut d = DevicePoint::new(&id);
             let mut fields = new_item_fields(args);
             fields.remove("id");
@@ -72,7 +73,7 @@ pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Op
         }
         actions::DUPLICATE => {
             let mut d = defs[index?].clone();
-            d.id = link::next_point_id(defs.iter().map(|d| d.id.as_str()));
+            d.id = ids::next("point", defs.iter().map(|d| d.id.as_str()));
             defs.push(d);
             Ok(())
         }

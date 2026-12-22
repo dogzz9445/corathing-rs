@@ -123,19 +123,16 @@ impl Rect {
             height: round_len(self.height, MIN_HEIGHT),
         }
     }
-}
 
-impl WidgetPlacement {
-    pub fn new(widget: &str, rect: Rect, state: Value) -> Self {
-        WidgetPlacement { widget: widget.into(), rect, title: None, state, locked: false, hidden: false, group: None }
-    }
-}
-
-impl Rect {
     /// 두 사각형을 감싸는 사각형.
     pub fn union(&self, other: &Rect) -> Rect {
         let (x, y) = (self.x.min(other.x), self.y.min(other.y));
         Rect::new(x, y, (self.right().max(other.right()) - x) as u32, (self.bottom().max(other.bottom()) - y) as u32)
+    }
+
+    /// 여러 사각형을 감싸는 사각형. 하나도 없으면 None.
+    pub fn bounds(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
+        rects.into_iter().reduce(|a, b| a.union(&b))
     }
 
     /// 두 점으로 만드는 사각형 (끌어서 고르는 영역).
@@ -143,6 +140,12 @@ impl Rect {
         let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
         let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
         Rect::new(x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32)
+    }
+}
+
+impl WidgetPlacement {
+    pub fn new(widget: &str, rect: Rect, state: Value) -> Self {
+        WidgetPlacement { widget: widget.into(), rect, title: None, state, locked: false, hidden: false, group: None }
     }
 }
 
@@ -168,14 +171,6 @@ pub fn remove_indices<T>(items: &mut Vec<T>, indices: &[usize]) {
 impl Board {
     pub fn empty(name: impl Into<String>) -> Self {
         Board { name: name.into(), snap: 1, widgets: Vec::new() }
-    }
-
-    /// 위젯을 옮기거나 크기를 바꾼다. 실제로 놓인 사각형을 돌려준다.
-    pub fn place(&mut self, index: usize, rect: Rect) -> Option<Rect> {
-        let snap = self.snap;
-        let placement = self.widgets.get_mut(index)?;
-        placement.rect = rect.normalized(snap);
-        Some(placement.rect)
     }
 
     /// 새 위젯을 둘 자리: 위에서 아래, 왼쪽에서 오른쪽으로 `area_width` 안에서 처음 비는 곳.
@@ -378,7 +373,7 @@ impl Board {
                 Some(g) => {
                     seen.push(g);
                     let members = self.expand_groups(&[i]);
-                    let rect = members.iter().skip(1).fold(self.widgets[members[0]].rect, |r, &m| r.union(&self.widgets[m].rect));
+                    let rect = Rect::bounds(members.iter().map(|&m| self.widgets[m].rect)).unwrap_or(w.rect);
                     units.push((members, rect));
                 }
                 None => units.push((vec![i], w.rect)),
@@ -460,84 +455,6 @@ impl Board {
             .iter()
             .fold((0, 0), |(w, h), p| (w.max(p.rect.right()), h.max(p.rect.bottom())))
     }
-
-    /// 등록되지 않은 위젯은 건너뛰되 상태는 지우지 않는다 (플러그인이 빠져도 배치를 잃지 않게).
-    pub fn known_widgets<'a>(
-        &'a self,
-        is_known: impl Fn(&str) -> bool + 'a,
-    ) -> impl Iterator<Item = &'a WidgetPlacement> + 'a {
-        self.widgets.iter().filter(move |w| is_known(&w.widget))
-    }
-
-    /// 처음 실행할 때 들어 있는 두 번째 보드: 도구 위젯 모음.
-    pub fn tools() -> Self {
-        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement::new(widget, rect, state);
-        Board {
-            name: "도구".into(),
-            snap: 1,
-            widgets: vec![
-                w("basics.clipboard", Rect::new(0, 0, 320, 300), serde_json::json!({ "keep": false })),
-                w("basics.color", Rect::new(336, 0, 300, 196), Value::Null),
-                w("basics.qr", Rect::new(652, 0, 248, 300), serde_json::json!({ "text": "https://corathing.com" })),
-                w(
-                    "basics.opener",
-                    Rect::new(336, 212, 300, 188),
-                    serde_json::json!({ "entries": [
-                        { "kind": "link", "target": "https://github.com/dogzz9445/corathing-rs" },
-                        { "kind": "link", "target": "https://corathing.com" }
-                    ] }),
-                ),
-                w("basics.calendar", Rect::new(0, 316, 320, 250), Value::Null),
-                w(
-                    "basics.web_query",
-                    Rect::new(652, 316, 248, 150),
-                    serde_json::json!({ "urls": "https://www.google.com/search?q={query} | https://search.naver.com/search.naver?query={query}" }),
-                ),
-            ],
-        }
-    }
-
-    /// 처음 실행할 때 들어 있는 세 번째 보드: 데이터소스에 붙은 위젯 모음 (`Workspace::sample_sources` 의 id 를 쓴다).
-    pub fn linked() -> Self {
-        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement::new(widget, rect, state);
-        Board {
-            name: "연결".into(),
-            snap: 1,
-            widgets: vec![
-                w("basics.system_monitor", Rect::new(0, 0, 360, 236), serde_json::json!({ "source": "ds3" })),
-                w("basics.value", Rect::new(376, 0, 220, 110), serde_json::json!({ "source": "ds3", "point": "cpu", "label": "CPU", "warn": 70, "critical": 90 })),
-                w("basics.value", Rect::new(612, 0, 220, 110), serde_json::json!({ "source": "ds3", "point": "memory", "label": "메모리", "warn": 80, "critical": 95 })),
-                w("basics.toggle", Rect::new(376, 126, 220, 110), serde_json::json!({ "source": "ds1", "point": "lights" })),
-                w("basics.slider", Rect::new(612, 126, 300, 110), serde_json::json!({ "source": "ds1", "point": "brightness" })),
-                w("basics.item_list", Rect::new(0, 252, 360, 220), serde_json::json!({ "source": "ds1", "collection": "variables" })),
-                w("basics.text_input", Rect::new(376, 252, 300, 150), serde_json::json!({ "source": "ds1", "point": "message" })),
-                w("basics.action", Rect::new(692, 252, 220, 110), serde_json::json!({ "source": "ds1", "action": "toggle", "label": "조명 켜고 끄기", "args": { "point": "lights" } })),
-                w("basics.todo", Rect::new(376, 418, 300, 240), serde_json::json!({ "source": "ds2" })),
-                w("basics.item_list", Rect::new(692, 378, 220, 160), serde_json::json!({ "source": "ds4", "collection": "apps" })),
-            ],
-        }
-    }
-
-    /// 처음 실행할 때 보이는 예제 보드.
-    pub fn sample() -> Self {
-        let w = |widget: &str, rect: Rect, state: Value| WidgetPlacement::new(widget, rect, state);
-        Board {
-            name: "일상".into(),
-            snap: 1,
-            widgets: vec![
-                w("basics.memo", Rect::new(0, 0, 360, 260), serde_json::json!({ "text": "한글 입력을 시험해 보세요." })),
-                w("basics.todo", Rect::new(376, 0, 300, 260), serde_json::json!({ "items": [
-                    { "text": "위젯 하나 추가해 보기", "done": false },
-                    { "text": "카드 끌어서 옮겨 보기", "done": false },
-                    { "text": "보드 둘러보기", "done": true }
-                ] })),
-                w("basics.timer", Rect::new(692, 0, 220, 124), serde_json::json!({ "minutes": 25 })),
-                w("basics.toggle", Rect::new(692, 136, 220, 124), serde_json::json!({ "label": "조명", "on": true })),
-                w("basics.slider", Rect::new(0, 276, 360, 110), serde_json::json!({ "label": "밝기", "value": 70 })),
-                w("missing.widget", Rect::new(376, 276, 220, 110), Value::Null),
-            ],
-        }
-    }
 }
 
 #[cfg(test)]
@@ -617,17 +534,13 @@ mod tests {
     }
 
     #[test]
-    fn place_is_pixel_exact_without_snap() {
-        let mut board = Board::sample();
-        assert_eq!(board.place(1, Rect::new(377, 3, 301, 255)), Some(Rect::new(377, 3, 301, 255)));
+    fn normalized_is_pixel_exact_without_snap() {
+        assert_eq!(Rect::new(377, 3, 301, 255).normalized(1), Rect::new(377, 3, 301, 255));
     }
 
     #[test]
-    fn place_snaps_clamps_and_keeps_min_size() {
-        let mut board = Board::sample();
-        board.snap = 8;
-        assert_eq!(board.place(1, Rect::new(13, -20, 301, 10)), Some(Rect::new(16, 0, 304, MIN_HEIGHT)));
-        assert_eq!(board.place(99, Rect::new(0, 0, 100, 100)), None);
+    fn normalized_snaps_clamps_and_keeps_min_size() {
+        assert_eq!(Rect::new(13, -20, 301, 10).normalized(8), Rect::new(16, 0, 304, MIN_HEIGHT));
     }
 
     #[test]
@@ -637,6 +550,12 @@ mod tests {
         let padded = Rect::new(rect.x - 16, rect.y - 16, rect.width + 32, rect.height + 32);
         assert!(board.widgets.iter().all(|w| !w.rect.overlaps(&padded)));
         assert!(rect.right() <= 1000);
+    }
+
+    #[test]
+    fn bounds_covers_all() {
+        assert_eq!(Rect::bounds([Rect::new(10, 10, 10, 10), Rect::new(50, 0, 10, 40)]), Some(Rect::new(10, 0, 50, 40)));
+        assert_eq!(Rect::bounds([]), None);
     }
 
     #[test]
@@ -722,12 +641,5 @@ mod tests {
         b.widgets[1].hidden = true;
         let text = serde_json::to_string(&b).unwrap();
         assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
-    }
-
-    #[test]
-    fn unknown_widgets_are_skipped_but_kept() {
-        let board = Board::sample();
-        let shown = board.known_widgets(|key| key.starts_with("basics.")).count();
-        assert_eq!(shown, board.widgets.len() - 1);
     }
 }

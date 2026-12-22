@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ids;
 use crate::live::{Args, CollectionInfo, FieldInfo, Item, PointInfo, Value, ValueKind, actions};
 
 pub const COLLECTION: &str = "variables";
@@ -31,12 +32,6 @@ pub struct Variable {
 pub struct Variables {
     #[serde(default)]
     pub variables: Vec<Variable>,
-}
-
-pub fn valid_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 impl Variable {
@@ -147,7 +142,7 @@ impl Variables {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for v in &self.variables {
-            if !valid_id(&v.id) {
+            if !ids::valid(&v.id) {
                 problems.push(format!("변수 id '{}' 는 쓸 수 없어요 (영문자로 시작, 영문자·숫자·_ - . 만)", v.id));
             } else if !seen.insert(v.id.as_str()) {
                 problems.push(format!("변수 id '{}' 가 두 번 있어요", v.id));
@@ -205,11 +200,11 @@ impl Variables {
     pub fn add(&mut self, args: &Args) -> Result<String, String> {
         let id = args.get("id").map(|s| s.trim().to_string()).unwrap_or_default();
         let id = if id.is_empty() {
-            (1..).map(|n| format!("var{n}")).find(|c| self.find(c).is_none()).unwrap_or_default()
+            ids::next("var", self.variables.iter().map(|v| v.id.as_str()))
         } else {
             id
         };
-        if !valid_id(&id) {
+        if !ids::valid(&id) {
             return Err(format!("변수 id '{id}' 는 쓸 수 없어요 (영문자로 시작, 영문자·숫자·_ - . 만)"));
         }
         if self.find(&id).is_some() {
@@ -227,7 +222,7 @@ impl Variables {
         let pos = self.variables.iter().position(|v| v.id == id).ok_or_else(|| format!("변수 '{id}' 가 없어요"))?;
         let mut var = self.variables[pos].clone();
         if let Some(new_id) = args.get("id").map(|s| s.trim()).filter(|s| *s != id) {
-            if !valid_id(new_id) || self.find(new_id).is_some() {
+            if !ids::valid(new_id) || self.find(new_id).is_some() {
                 return Err(format!("변수 id '{new_id}' 는 쓸 수 없거나 이미 있어요"));
             }
             var.id = new_id.to_string();
@@ -249,15 +244,6 @@ impl Variables {
 mod tests {
     use super::*;
     use crate::live::args;
-
-    #[test]
-    fn ids_follow_the_csharp_rule() {
-        assert!(valid_id("room.temp"));
-        assert!(valid_id("a_b-c1"));
-        assert!(!valid_id("1abc"));
-        assert!(!valid_id("한글"));
-        assert!(!valid_id(""));
-    }
 
     #[test]
     fn set_checks_kind_and_range() {
