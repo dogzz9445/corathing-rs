@@ -26,13 +26,14 @@ use gpui_kit::{AnyElement, App, Empty, Entity, EntityId, Render, View, ViewEleme
 #[cfg(test)]
 const PLUGIN_API: &str = "3";
 
-/// `plugin_api|rustc|sdk|gpui_kit`. 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
+/// `plugin_api|rustc|sdk|gpui_kit`. sdk 는 버전 번호에 소스 지문을 붙인 것이다 (`0.0.1+…`).
+/// 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
 pub const ABI_LINE: &str = concat!(
     "3",
     "|",
     env!("CORATHING_RUSTC"),
     "|",
-    env!("CARGO_PKG_VERSION"),
+    env!("CORATHING_SDK"),
     "|",
     env!("CORATHING_GPUI_KIT")
 );
@@ -43,7 +44,7 @@ pub const ABI_LINE_NUL: &str = concat!(
     "|",
     env!("CORATHING_RUSTC"),
     "|",
-    env!("CARGO_PKG_VERSION"),
+    env!("CORATHING_SDK"),
     "|",
     env!("CORATHING_GPUI_KIT"),
     "\0"
@@ -292,5 +293,9 @@ mod tests {
         assert_eq!(info.plugin_api, corathing_core::abi::PLUGIN_API_VERSION);
         assert_eq!(format!("{ABI_LINE}\0"), ABI_LINE_NUL);
         assert!(info.rustc.starts_with("rustc "));
+        // 버전 번호가 같아도 소스가 다르면 구별되어야 한다.
+        let (version, fingerprint) = info.sdk.split_once('+').expect("version+fingerprint");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(fingerprint.len(), 16);
     }
 }

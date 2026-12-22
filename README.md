@@ -152,8 +152,11 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP)
 
 - 플러그인은 `crate-type = ["dylib"]` 이고 이 워크스페이스에서 같은 컴파일러(`rust-toolchain.toml`)로 빌드한다.
 - `corathing_sdk::declare_plugin!(MyPlugin);` 이 진입점 두 개를 연다.
-- 본체는 `corathing_abi_line` 을 먼저 불러 `플러그인 규약|rustc|SDK|gpui-kit` 버전이 하나라도 다르면 불러오지 않는다.
-- 플러그인 함수는 `catch_unwind` 안에서 부른다. 불러온 플러그인은 내리지 않는다(끄기·지우기는 재시작 후).
+- 본체는 `corathing_abi_line` 을 먼저 불러 `플러그인 규약|rustc|SDK|gpui-kit` 이 하나라도 다르면 불러오지 않는다.
+  SDK 는 버전 번호에 SDK·core 소스와 `Cargo.lock` 의 지문을 붙여 비교한다. 그래서 SDK 를 조금이라도 고치면 플러그인도 다시 빌드해야 한다.
+- 위젯을 만들고 그리고 저장하는 함수, 데이터소스를 띄우고 일을 시키고 설정을 바꾸는 함수는 panic 을 잡는다. 그 카드나 그 일만 멈추고, 멈춘 카드는 "다시 켜기" 로 되살린다.
+  버튼을 눌렀을 때 도는 함수와 `cx.spawn` 으로 띄운 일, 그림을 직접 칠하는 함수의 panic 은 아직 잡지 못해 앱이 꺼진다.
+- 불러온 플러그인은 내리지 않는다(끄기·지우기는 재시작 후).
 - 위젯은 바뀌지 않는 key(`basics.memo`)로 보드 파일에 저장된다. 모르는 key 는 건너뛰고 상태는 지우지 않는다.
 - 규약 버전 3: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
   (3 에서 데이터소스 설정 칸에 `choices` 가 생겼다.)
