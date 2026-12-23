@@ -10,6 +10,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::field::Field;
 use crate::ids;
 use crate::live::{PointInfo, Value, ValueKind};
 
@@ -374,19 +375,21 @@ impl DevicePoints {
 }
 
 /// 장치 포인트를 항목 목록으로 고칠 때의 필드 (id, 이름, 종류).
-pub const POINT_FIELDS: [(&str, &str, ValueKind); 11] = [
-    ("id", "id", ValueKind::Text),
-    ("name", "이름", ValueKind::Text),
-    ("kind", "종류", ValueKind::Text),
-    ("unit", "단위", ValueKind::Text),
-    ("min", "최소", ValueKind::Text),
-    ("max", "최대", ValueKind::Text),
-    ("set", "바꿀 때 보낼 글자", ValueKind::Text),
-    ("query", "물을 때 보낼 글자", ValueKind::Text),
-    ("read", "읽는 정규식", ValueKind::Text),
-    ("on", "켬 글자", ValueKind::Text),
-    ("off", "끔 글자", ValueKind::Text),
-];
+pub fn point_fields() -> Vec<Field> {
+    vec![
+        Field::text("id", "id"),
+        Field::text("name", "이름"),
+        Field::text("kind", "종류"),
+        Field::text("unit", "단위"),
+        Field::text("min", "최소"),
+        Field::text("max", "최대"),
+        Field::text("set", "바꿀 때 보낼 글자"),
+        Field::text("query", "물을 때 보낼 글자"),
+        Field::text("read", "읽는 정규식"),
+        Field::text("on", "켬 글자"),
+        Field::text("off", "끔 글자"),
+    ]
+}
 
 fn kind_name(kind: ValueKind) -> &'static str {
     match kind {

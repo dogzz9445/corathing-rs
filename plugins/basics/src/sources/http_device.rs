@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use corathing_sdk::corathing_core::http_line::{self, RequestLine};
 use corathing_sdk::corathing_core::link::{DevicePoint, DevicePoints};
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, ConfigField, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
+    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
 };
 use gpui_kit::{App, AsyncApp, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -58,13 +59,13 @@ impl DataSourceFactory for HttpDeviceFactory {
     fn default_config(&self) -> Json {
         serde_json::json!({ "base_url": "", "headers": "", "poll_seconds": 10, "timeout_seconds": 5, "history": 50, "points": [] })
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
+    fn config_fields(&self) -> Vec<Field> {
         vec![
-            ConfigField::new("base_url", "기본 주소", ValueKind::Text).hint("예: http://192.168.0.30"),
-            ConfigField::new("headers", "헤더", ValueKind::Text).hint("Authorization: Bearer … | X-Key: …"),
-            ConfigField::new("poll_seconds", "물어보는 간격 (초)", ValueKind::Number).hint("0 이면 안 물어봐요"),
-            ConfigField::new("timeout_seconds", "기다리는 시간 (초)", ValueKind::Number),
-            ConfigField::new("history", "그래프에 남길 개수", ValueKind::Number),
+            Field::text("base_url", "기본 주소").hint("예: http://192.168.0.30"),
+            Field::text("headers", "헤더").hint("Authorization: Bearer … | X-Key: …"),
+            Field::number("poll_seconds", "물어보는 간격 (초)").hint("0 이면 안 물어봐요"),
+            Field::number("timeout_seconds", "기다리는 시간 (초)"),
+            Field::number("history", "그래프에 남길 개수"),
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
@@ -220,10 +221,10 @@ impl HttpDeviceSource {
 impl DataSource for HttpDeviceSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
-            ActionInfo::new(SEND, "요청 보내기", &[actions::VALUE]),
-            ActionInfo::new(actions::SET, "값 바꾸기", &[actions::POINT, actions::VALUE]),
-            ActionInfo::new(actions::TOGGLE, "뒤집기", &[actions::POINT]),
-            ActionInfo::new(actions::REFRESH, "지금 물어보기", &[]),
+            ActionInfo::new(SEND, "요청 보내기", vec![Field::text(actions::VALUE, "요청 ([메서드] 경로 [본문])")]),
+            ActionInfo::set("값 바꾸기"),
+            ActionInfo::toggle("뒤집기"),
+            ActionInfo::new(actions::REFRESH, "지금 물어보기", vec![]),
         ]
     }
 

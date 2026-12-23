@@ -7,6 +7,7 @@
 //! - 불러온 플러그인은 내리지 않는다. 끄기·지우기는 다음 시작부터 적용된다.
 
 pub use corathing_core;
+pub use corathing_core::field::{Field, FieldKind, PointFilter};
 pub use gpui_kit;
 pub use serde_json;
 
@@ -131,45 +132,6 @@ impl<V: Render> View for Guarded<V> {
     }
 }
 
-/// 카드 설정 창의 입력칸 하나. 값은 위젯 상태 JSON 의 같은 key 에 들어간다.
-#[derive(Debug, Clone)]
-pub struct OptionField {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub kind: OptionKind,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum OptionKind {
-    Text,
-    Number,
-    Bool,
-    /// 데이터소스 고르기. 비면 어떤 종류든. 값은 데이터소스 id.
-    Source(&'static [&'static str]),
-    /// `source` 로 고른 데이터소스의 포인트 고르기.
-    Point(PointFilter),
-    /// `source` 로 고른 데이터소스의 액션 고르기.
-    Action,
-    /// `source` 로 고른 데이터소스의 항목 목록 고르기.
-    Collection,
-    /// 정해진 값 중 고르기 (값, 보이는 이름).
-    Choice(&'static [(&'static str, &'static str)]),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PointFilter {
-    Any,
-    Number,
-    Boolean,
-    Writable,
-}
-
-impl OptionField {
-    pub const fn new(key: &'static str, label: &'static str, kind: OptionKind) -> Self {
-        OptionField { key, label, kind }
-    }
-}
-
 /// 위젯 종류 하나. 지금의 `[EntryCoraWidget]` 속성 자리다.
 pub trait WidgetFactory: 'static {
     /// 바뀌지 않는 key. 보드 파일에 이 값이 저장된다 (예: `basics.memo`).
@@ -184,8 +146,8 @@ pub trait WidgetFactory: 'static {
     fn default_state(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
-    /// 카드 설정 창에 보여 줄 입력칸. 바꾸면 본체가 상태를 고치고 위젯을 새로 만든다.
-    fn options(&self) -> Vec<OptionField> {
+    /// 카드 설정 창에 보여 줄 입력칸. 값은 위젯 상태 JSON 의 같은 id 에 들어간다. 바꾸면 본체가 상태를 고치고 위젯을 새로 만든다.
+    fn options(&self) -> Vec<Field> {
         Vec::new()
     }
     /// 보드에 놓인 위젯 하나를 만든다. `state` 는 보드 파일의 위젯 옵션이다.
@@ -228,6 +190,19 @@ impl Registry {
 
     pub fn find(&self, key: &str) -> Option<&dyn WidgetFactory> {
         self.widgets.iter().find(|w| w.key() == key).map(|w| w.as_ref())
+    }
+
+    /// 등록된 위젯과 데이터소스, 그 설정 칸을 적은 JSON (`corathing --describe`).
+    pub fn describe(&self) -> serde_json::Value {
+        let widgets = self.widgets.iter().map(|w| serde_json::json!({ "key": w.key(), "name": w.display_name(), "fields": w.options() }));
+        let sources = self.sources.iter().map(|s| {
+            serde_json::json!({ "key": s.key(), "name": s.display_name(), "description": s.description(), "fields": s.config_fields() })
+        });
+        serde_json::json!({
+            "plugin_api": corathing_core::abi::PLUGIN_API_VERSION,
+            "widgets": widgets.collect::<Vec<_>>(),
+            "data_sources": sources.collect::<Vec<_>>(),
+        })
     }
 
     /// 다른 레지스트리(플러그인 하나 분량)를 합친다. 이미 있는 key 는 버리고 그 key 를 돌려준다.

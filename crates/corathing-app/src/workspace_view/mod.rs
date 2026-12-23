@@ -32,6 +32,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::board::{Board, WidgetPlacement};
+use corathing_sdk::corathing_core::field::SOURCE;
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live;
@@ -82,10 +83,10 @@ pub struct WorkspaceView {
     nudging: bool,
     /// 카드 설정 창이 보여 주는 카드 (번호).
     options_for: Option<u64>,
-    option_inputs: Vec<(&'static str, Entity<InputState>)>,
+    option_inputs: Vec<(String, Entity<InputState>)>,
     title_input: Option<Entity<InputState>>,
     /// 같은 칸을 잇달아 고치면 되돌리기 기록을 한 번만 남긴다.
-    last_option_key: Option<(u64, &'static str)>,
+    last_option_key: Option<(u64, String)>,
     store: Option<PathBuf>,
     last_saved: String,
     notice: Option<SharedString>,
@@ -221,7 +222,7 @@ impl WorkspaceView {
 
     fn rebind(&self, mut slots: Vec<Slot>, (project, board): (usize, usize), window: &mut Window, cx: &mut Context<Self>) -> Vec<Slot> {
         for (slot, placement) in slots.iter_mut().zip(&self.ws.projects[project].workflows[board].widgets) {
-            if placement.state.get("source").is_some() {
+            if placement.state.get(SOURCE).is_some() {
                 slot.card = self.make_card(placement, window, cx);
             }
         }

@@ -1,7 +1,7 @@
 //! 값 타일 위젯: 데이터소스의 값 하나를 크게, 주의·위험 색과 작은 그래프와 함께 (C# 판 ValueTile).
 
 use corathing_sdk::live::{self, Binding, Value};
-use corathing_sdk::{OptionField, OptionKind, PointFilter, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, SharedString, Window, div};
@@ -21,16 +21,16 @@ impl WidgetFactory for ValueFactory {
     fn default_size(&self) -> (u32, u32) {
         (220, 120)
     }
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("label", "이름 (비우면 값 이름)", OptionKind::Text),
-            OptionField::new("source", "데이터소스", OptionKind::Source(&[])),
-            OptionField::new("point", "보여 줄 값", OptionKind::Point(PointFilter::Any)),
-            OptionField::new("decimals", "소수 자리 (비우면 알아서)", OptionKind::Number),
-            OptionField::new("warn", "주의 기준", OptionKind::Number),
-            OptionField::new("critical", "위험 기준", OptionKind::Number),
-            OptionField::new("below", "기준보다 낮을 때 알리기", OptionKind::Bool),
-            OptionField::new("graph", "그래프 보이기", OptionKind::Bool),
+            Field::text("label", "이름 (비우면 값 이름)"),
+            Field::source("데이터소스", &[]),
+            Field::point("point", "보여 줄 값", PointFilter::Any),
+            Field::number("decimals", "소수 자리 (비우면 알아서)"),
+            Field::number("warn", "주의 기준"),
+            Field::number("critical", "위험 기준"),
+            Field::boolean("below", "기준보다 낮을 때 알리기"),
+            Field::boolean("graph", "그래프 보이기"),
         ]
     }
     fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {

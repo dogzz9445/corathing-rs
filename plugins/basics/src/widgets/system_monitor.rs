@@ -1,7 +1,7 @@
 //! 시스템 모니터 위젯: CPU·메모리·디스크·네트워크를 막대로 (C# 판 SystemMonitor).
 
 use corathing_sdk::live::{self, Binding, Hub};
-use corathing_sdk::{OptionField, OptionKind, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Hsla, Window, div, px};
@@ -21,14 +21,14 @@ impl WidgetFactory for MonitorFactory {
     fn default_size(&self) -> (u32, u32) {
         (360, 236)
     }
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("source", "시스템 지표", OptionKind::Source(&["basics.system"])),
-            OptionField::new("cpu", "CPU", OptionKind::Bool),
-            OptionField::new("memory", "메모리", OptionKind::Bool),
-            OptionField::new("disk", "디스크", OptionKind::Bool),
-            OptionField::new("network", "네트워크", OptionKind::Bool),
-            OptionField::new("graph", "CPU 그래프", OptionKind::Bool),
+            Field::source("시스템 지표", &["basics.system"]),
+            Field::boolean("cpu", "CPU"),
+            Field::boolean("memory", "메모리"),
+            Field::boolean("disk", "디스크"),
+            Field::boolean("network", "네트워크"),
+            Field::boolean("graph", "CPU 그래프"),
         ]
     }
     fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {

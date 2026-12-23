@@ -155,8 +155,10 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP)
 - 불러온 플러그인은 내리지 않는다(끄기·지우기는 재시작 후).
 - 위젯은 바뀌지 않는 key(`basics.memo`)로 보드 파일에 저장된다. 모르는 key 는 건너뛰고 상태는 지우지 않는다.
 - 규약 버전 3: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
-  (3 에서 데이터소스 설정 칸에 `choices` 가 생겼다.)
-  데이터소스는 `live::Hub` 엔티티에 값을 내고, 위젯은 `live::Binding::from_state` 로 붙어 `cx.observe` 로 지켜본다.
+- 입력칸은 모두 `Field` 하나로 적는다: 카드 설정(`options`), 데이터소스 설정(`config_fields`), 항목의 칸(`CollectionInfo::fields`), 할 일의 인자(`ActionInfo::params`).
+  예: `Field::number("port", "포트").range(0.0, 65535.0)`, `Field::source("데이터소스", &[])`, `Field::point("point", "보여 줄 값", PointFilter::Any)`.
+  범위를 벗어난 숫자는 본체가 막는다. `corathing --describe` 가 모든 위젯·데이터소스와 그 칸을 JSON 으로 낸다.
+- 데이터소스는 `live::Hub` 엔티티에 값을 내고, 위젯은 `live::Binding::from_state` 로 붙어 `cx.observe` 로 지켜본다.
   바꾸는 일은 모두 액션(`live::invoke`)이다. 모르는 종류의 데이터소스는 띄우지 않고 설정을 그대로 둔다.
 - 운영체제 API 를 부르는 크레이트(sysinfo, ureq, tungstenite, serialport, chrono 의 지역 시각)는 플러그인이 직접 쓰지 않고
   SDK 의 `system`, `net`, `clock` 모듈을 거친다. 플러그인 DLL 이 이것들을 직접 부르면 윈도우에서 열리지 않았다(os error 127).
@@ -169,6 +171,7 @@ Rust 는 `rust-toolchain.toml` 의 버전이 자동으로 쓰인다 (GPUI 는 �
 cargo build --workspace
 cargo run -p corathing-app                       # 창 열기
 cargo run -p corathing-app -- --check-plugins    # 창 없이 플러그인만 불러 보기
+cargo run -p corathing-app -- --describe         # 위젯·데이터소스와 설정 칸을 JSON 으로
 cargo test --workspace
 ```
 

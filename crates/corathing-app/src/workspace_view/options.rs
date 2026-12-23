@@ -1,11 +1,11 @@
 //! 카드 설정 창: 고른 카드 하나의 제목과 위젯 설정, 데이터소스 연결.
 
-use corathing_sdk::live::{self, Hub, ValueKind};
-use corathing_sdk::{OptionField, OptionKind, PointFilter};
+use corathing_sdk::live::{self, Hub};
+use corathing_sdk::{Field, FieldKind};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px};
 use serde_json::Value as Json;
 
 use super::WorkspaceView;
@@ -32,34 +32,22 @@ impl WorkspaceView {
         self.option_inputs.clear();
         let fields = self.registry.find(&placement.widget).map(|f| f.options()).unwrap_or_default();
         for field in fields {
-            if !matches!(field.kind, OptionKind::Text | OptionKind::Number) {
+            if !field.is_typed() {
                 continue;
             }
-            let value = match placement.state.get(field.key) {
-                Some(Json::String(s)) => s.clone(),
-                Some(Json::Null) | None => String::new(),
-                Some(other) => other.to_string(),
-            };
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.label).default_value(value));
-            let (key, kind) = (field.key, field.kind.clone());
+            let text = field.to_text(placement.state.get(&field.id));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.name.clone()).default_value(text));
+            let key = field.id.clone();
             cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
                 if let InputEvent::Change = event {
-                    let text = input.read(cx).value().trim().to_string();
-                    let value = if text.is_empty() {
-                        Json::Null
-                    } else if kind == OptionKind::Number {
-                        match text.parse::<f64>() {
-                            Ok(n) => serde_json::json!(n),
-                            Err(_) => return,
-                        }
-                    } else {
-                        Json::String(text)
-                    };
-                    this.set_option(id, key, value, window, cx);
+                    // 비운 칸은 상태에서 뺀다.
+                    let Some(value) = field.parse(&input.read(cx).value()) else { return };
+                    let value = if value == "" { Json::Null } else { value };
+                    this.set_option(id, &field.id, value, window, cx);
                 }
             })
             .detach();
-            self.option_inputs.push((field.key, input));
+            self.option_inputs.push((key, input));
         }
         cx.notify();
     }
@@ -73,23 +61,30 @@ impl WorkspaceView {
 
     pub(super) fn set_title(&mut self, id: u64, title: String, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
-        if self.last_option_key != Some((id, "title")) {
+        if !self.is_last_option(id, "title") {
             self.record(cx);
-            self.last_option_key = Some((id, "title"));
+            self.last_option_key = Some((id, "title".into()));
         }
         self.ws.current_board_mut().widgets[index].title = (!title.is_empty()).then_some(title);
         cx.notify();
     }
 
+    /// 바로 앞에 고친 칸과 같은 칸인가.
+    fn is_last_option(&self, id: u64, key: &str) -> bool {
+        self.last_option_key.as_ref().is_some_and(|(last, k)| *last == id && k == key)
+    }
+
     /// 카드 설정 한 칸을 바꾸고 위젯을 새로 만든다.
-    pub(super) fn set_option(&mut self, id: u64, key: &'static str, value: Json, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_option(&mut self, id: u64, key: &str, value: Json, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
-        if self.last_option_key != Some((id, key)) {
+        if !self.is_last_option(id, key) {
             self.record(cx);
-            self.last_option_key = Some((id, key));
+            self.last_option_key = Some((id, key.to_string()));
         } else {
             self.sync_states(cx);
         }
+        let widget = &self.ws.current_board().widgets[index].widget;
+        let fields = self.registry.find(widget).map(|f| f.options()).unwrap_or_default();
         {
             let placement = &mut self.ws.current_board_mut().widgets[index];
             if !placement.state.is_object() {
@@ -103,11 +98,9 @@ impl WorkspaceView {
                 placement.state[key] = value;
             }
             // 데이터소스를 바꾸면 그 소스에 딸린 고르기(포인트·액션·목록)는 비운다.
-            if key == "source"
-                && let Some(map) = placement.state.as_object_mut()
-            {
-                for dependent in ["point", "action", "collection"] {
-                    map.remove(dependent);
+            if let Some(map) = placement.state.as_object_mut() {
+                for follower in fields.iter().filter(|f| f.follows() == Some(key)) {
+                    map.remove(&follower.id);
                 }
             }
         }
@@ -117,8 +110,8 @@ impl WorkspaceView {
     }
 }
 
-fn section_label(text: &'static str, p: &Palette) -> AnyElement {
-    div().pt_2().text_xs().text_color(p.muted).child(text).into_any_element()
+fn section_label(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
+    div().pt_2().text_xs().text_color(p.muted).child(text.into()).into_any_element()
 }
 
 fn note(text: &'static str, p: &Palette) -> AnyElement {
@@ -139,23 +132,11 @@ fn chip(text: SharedString, on: bool, p: &Palette) -> Div {
         .child(text)
 }
 
-fn matches_filter(filter: &PointFilter, kind: ValueKind, writable: bool) -> bool {
-    match filter {
-        PointFilter::Any => true,
-        PointFilter::Number => kind == ValueKind::Number,
-        PointFilter::Boolean => kind == ValueKind::Boolean,
-        PointFilter::Writable => writable,
-    }
-}
-
 /// 설정 창이 보여 주는 카드의 지금 값.
 struct CardOptions<'a> {
     /// 카드 번호 (자리가 아니라 `Slot::id`).
     id: u64,
     state: &'a Json,
-    /// 고른 데이터소스 id. 없으면 빈 글자.
-    source: &'a str,
-    hub: Option<Entity<Hub>>,
 }
 
 impl CardOptions<'_> {
@@ -163,58 +144,66 @@ impl CardOptions<'_> {
         self.state.get(key).and_then(Json::as_str).unwrap_or("")
     }
 
+    /// 데이터소스 칸 `source` 에서 고른 데이터소스.
+    fn hub(&self, source: &str, cx: &App) -> Option<Entity<Hub>> {
+        Some(self.get(source)).filter(|id| !id.is_empty()).and_then(|id| live::hub(cx, id))
+    }
+
     /// 누르면 설정 한 칸을 `value` 로 바꾸는 칩.
-    fn pick(&self, key: &'static str, value: Json, text: impl Into<SharedString>, on: bool, p: &Palette, cx: &Context<WorkspaceView>) -> AnyElement {
-        let id = self.id;
+    fn pick(&self, key: &str, value: Json, text: impl Into<SharedString>, on: bool, p: &Palette, cx: &Context<WorkspaceView>) -> AnyElement {
+        let (id, key) = (self.id, key.to_string());
         chip(text.into(), on, p)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
-                    this.set_option(id, key, value.clone(), w, cx);
+                    this.set_option(id, &key, value.clone(), w, cx);
                 }),
             )
             .into_any_element()
     }
 
     /// 칩으로 고르는 칸의 칩들. 글자·숫자 칸은 입력칸이라 여기로 오지 않는다.
-    fn chips(&self, field: &OptionField, p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
-        let key = field.key;
+    fn chips(&self, field: &Field, p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
+        let key = field.id.as_str();
         let current = self.get(key);
         let pick_id = |id: &str, name: &str| self.pick(key, Json::from(id), name.to_string(), current == id, p, cx);
+        let first_source = || vec![note("먼저 데이터소스를 고르세요", p)];
         match &field.kind {
-            OptionKind::Text | OptionKind::Number => Vec::new(),
-            OptionKind::Bool => {
-                let on = self.state.get(key).and_then(Json::as_bool).unwrap_or(false);
-                vec![self.pick(key, Json::Bool(true), "예", on, p, cx), self.pick(key, Json::Bool(false), "아니요", !on, p, cx)]
+            FieldKind::Boolean | FieldKind::Choice { .. } => {
+                let now = self.state.get(key).unwrap_or(&Json::Null);
+                let is_on = |value: &Json| now == value || (*value == Json::Bool(false) && *now != Json::Bool(true));
+                field.fixed_choices().into_iter().map(|(value, name)| self.pick(key, value.clone(), name, is_on(&value), p, cx)).collect()
             }
-            OptionKind::Choice(choices) => choices.iter().map(|(value, text)| pick_id(value, text)).collect(),
-            OptionKind::Source(kinds) => self.source_chips(key, kinds, p, cx),
-            OptionKind::Point(filter) => {
-                let Some(hub) = &self.hub else { return vec![note("먼저 데이터소스를 고르세요", p)] };
+            FieldKind::Source { kinds } => self.source_chips(key, kinds, p, cx),
+            FieldKind::Point { source, filter } => {
+                let Some(hub) = self.hub(source, cx) else { return first_source() };
                 let points = hub.read(cx).state.points();
-                let chips = points.iter().filter(|x| matches_filter(filter, x.kind, x.writable)).map(|x| pick_id(&x.id, &x.name)).collect();
+                let chips = points.iter().filter(|x| filter.accepts(x.kind, x.writable)).map(|x| pick_id(&x.id, &x.name)).collect();
                 or_note(chips, "고를 수 있는 값이 없어요", p)
             }
-            OptionKind::Action => {
-                if self.source.is_empty() {
-                    return vec![note("먼저 데이터소스를 고르세요", p)];
+            FieldKind::Action { source } => {
+                let source = self.get(source);
+                if source.is_empty() {
+                    return first_source();
                 }
-                live::actions_of(cx, self.source).iter().map(|a| pick_id(&a.id, &a.name)).collect()
+                live::actions_of(cx, source).iter().map(|a| pick_id(&a.id, &a.name)).collect()
             }
-            OptionKind::Collection => {
-                let Some(hub) = &self.hub else { return vec![note("먼저 데이터소스를 고르세요", p)] };
+            FieldKind::Collection { source } => {
+                let Some(hub) = self.hub(source, cx) else { return first_source() };
                 let chips = hub.read(cx).state.collections().iter().map(|c| pick_id(&c.id, &c.name)).collect();
                 or_note(chips, "이 데이터소스에는 목록이 없어요", p)
             }
+            // 글자·숫자는 입력칸이고, 항목과 새 값은 할 일의 인자에만 쓴다.
+            FieldKind::Text | FieldKind::Number { .. } | FieldKind::Item { .. } | FieldKind::ValueOf { .. } => Vec::new(),
         }
     }
 
-    fn source_chips(&self, key: &'static str, kinds: &[&str], p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
+    fn source_chips(&self, key: &str, kinds: &[String], p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
         let current = self.get(key);
         let mut chips: Vec<AnyElement> = live::list(cx)
             .into_iter()
-            .filter(|(_, _, kind)| kinds.is_empty() || kinds.contains(&kind.as_str()))
+            .filter(|(_, _, kind)| kinds.is_empty() || kinds.contains(kind))
             .map(|(id, name, _)| {
                 let on = current == id;
                 self.pick(key, Json::String(id), name, on, p, cx)
@@ -249,9 +238,7 @@ impl WorkspaceView {
         let placement = &self.ws.current_board().widgets[index];
         let factory = self.registry.find(&placement.widget);
         let kind_name = factory.map(|f| f.display_name()).unwrap_or(&placement.widget);
-        let source = placement.state.get("source").and_then(Json::as_str).unwrap_or("");
-        let hub = if source.is_empty() { None } else { live::hub(cx, source) };
-        let card = CardOptions { id, state: &placement.state, source, hub };
+        let card = CardOptions { id, state: &placement.state };
 
         let mut body: Vec<AnyElement> = Vec::new();
         if let Some(title) = &self.title_input {
@@ -259,9 +246,9 @@ impl WorkspaceView {
             body.push(Input::new(title).small().into_any_element());
         }
         for field in factory.map(|f| f.options()).unwrap_or_default() {
-            body.push(section_label(field.label, p));
-            if matches!(field.kind, OptionKind::Text | OptionKind::Number) {
-                let input = self.option_inputs.iter().find(|(k, _)| *k == field.key);
+            body.push(section_label(field.name.clone(), p));
+            if field.is_typed() {
+                let input = self.option_inputs.iter().find(|(k, _)| *k == field.id);
                 body.extend(input.map(|(_, input)| Input::new(input).small().into_any_element()));
             } else {
                 body.push(div().flex().flex_wrap().gap_1().children(card.chips(&field, p, cx)).into_any_element());

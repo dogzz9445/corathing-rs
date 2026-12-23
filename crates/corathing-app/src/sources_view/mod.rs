@@ -3,11 +3,11 @@
 
 mod render;
 
-use corathing_sdk::live::{self, Args, ConfigField, Hub, ValueKind, actions};
+use corathing_sdk::FieldKind;
+use corathing_sdk::live::{self, Args, Hub, actions};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, Global, SharedString, Subscription, Window, px, size};
-use serde_json::Value as Json;
 
 use crate::data_sources;
 
@@ -50,7 +50,7 @@ struct ItemRow {
 pub struct SourcesView {
     selected: Option<String>,
     name: Option<Entity<InputState>>,
-    config: Vec<(&'static str, Entity<InputState>)>,
+    config: Vec<(String, Entity<InputState>)>,
     /// 값 하나를 받는 액션(보내기 등)의 입력칸.
     action_inputs: Vec<(String, Entity<InputState>)>,
     /// 설정 글자를 고치면 잠깐 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
@@ -60,11 +60,6 @@ pub struct SourcesView {
     add_open: bool,
     message: Option<SharedString>,
     watch: Option<Subscription>,
-}
-
-/// 고르는 칸과 참거짓은 입력칸 대신 칩으로 그린다.
-fn is_chip_field(field: &ConfigField) -> bool {
-    !field.choices.is_empty() || field.kind == ValueKind::Boolean
 }
 
 fn row_ids(hub: &Hub) -> Vec<(String, String)> {
@@ -121,47 +116,34 @@ impl SourcesView {
         let fields = data_sources::config_fields(&id, cx);
         let config = data_sources::config(&id, cx);
         for field in fields {
-            if is_chip_field(&field) {
+            if !field.is_typed() {
                 continue;
             }
-            let value = match config.get(field.key) {
-                Some(Json::String(s)) => s.clone(),
-                Some(Json::Null) | None => String::new(),
-                Some(other) => other.to_string(),
-            };
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.hint.unwrap_or("")).default_value(value));
-            let (sid, key, kind) = (id.clone(), field.key, field.kind);
+            let text = field.to_text(config.get(&field.id));
+            let hint = field.hint.clone().unwrap_or_default();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
+            let (sid, key) = (id.clone(), field.id.clone());
             cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
                 if let InputEvent::Change = event {
-                    let text = input.read(cx).value().trim().to_string();
-                    let value = match kind {
-                        ValueKind::Number if text.is_empty() => Json::Null,
-                        ValueKind::Number => match text.parse::<f64>() {
-                            Ok(n) if n.fract() == 0.0 => Json::from(n as i64),
-                            Ok(n) => Json::from(n),
-                            Err(_) => return,
-                        },
-                        ValueKind::Boolean => Json::Bool(matches!(text.as_str(), "true" | "1" | "on")),
-                        ValueKind::Text => Json::String(text),
-                    };
-                    let sid = sid.clone();
+                    let Some(value) = field.parse(&input.read(cx).value()) else { return };
+                    let (sid, field) = (sid.clone(), field.clone());
                     this.pending = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
                         let _ = this.update(cx, |this, cx| {
-                            this.message = data_sources::set_config_value(&sid, key, value, cx).map(Into::into);
+                            this.message = data_sources::set_config_value(&sid, &field, value, cx).map(Into::into);
                             cx.notify();
                         });
                     }));
                 }
             })
             .detach();
-            self.config.push((field.key, input));
+            self.config.push((key, input));
         }
 
         // 값 하나를 받는 액션 (보내기 같은 것)
         self.action_inputs.clear();
         for action in live::actions_of(cx, &id) {
-            if action.params != [actions::VALUE] {
+            if !action.takes_one_value() {
                 continue;
             }
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{} — 적고 Enter", action.name)));
@@ -199,7 +181,7 @@ impl SourcesView {
             let items = hub.read(cx).state.items(&collection.id).to_vec();
             for item in items {
                 let mut inputs = Vec::new();
-                for field in collection.fields.iter().filter(|f| f.kind != ValueKind::Boolean) {
+                for field in collection.fields.iter().filter(|f| f.kind != FieldKind::Boolean) {
                     let value = item.fields.get(&field.id).cloned().unwrap_or_default();
                     let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.name.clone()).default_value(value));
                     let (sid, field_id) = (id.clone(), field.id.clone());

@@ -1,5 +1,6 @@
 //! 데이터소스 창 그리기: 왼쪽은 목록과 추가, 오른쪽은 고른 데이터소스의 설정·할 수 있는 일·항목·값.
 
+use corathing_sdk::FieldKind;
 use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Item, LiveState, ValueKind, actions};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
@@ -7,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Window, div, px};
 use serde_json::Value as Json;
 
-use super::{ItemRow, SourcesView, is_chip_field};
+use super::{ItemRow, SourcesView};
 use crate::data_sources;
 use crate::ui::{Palette, action_pill, panel, pill};
 
@@ -149,28 +150,23 @@ impl SourcesView {
         let fields = data_sources::config_fields(id, cx);
         let config = data_sources::config(id, cx);
         let inputs = self.config.iter().map(|(key, state)| {
-            let label = fields.iter().find(|f| f.key == *key).map_or(*key, |f| f.label);
-            labeled(label, 140.0, input(state), p)
+            let label = fields.iter().find(|f| f.id == *key).map_or(key, |f| &f.name);
+            labeled(label.clone(), 140.0, input(state), p)
         });
-        let choices = fields.iter().filter(|f| is_chip_field(f)).map(|field| {
-            let current = config.get(field.key).unwrap_or(&Json::Null);
-            let options: Vec<(&str, Json)> = if field.choices.is_empty() {
-                vec![("예", Json::Bool(true)), ("아니요", Json::Bool(false))]
-            } else {
-                field.choices.iter().map(|c| (*c, Json::from(*c))).collect()
-            };
-            let chips = options.into_iter().map(|(label, value)| {
+        let choices = fields.iter().filter(|f| !f.is_typed()).map(|field| {
+            let current = config.get(&field.id).unwrap_or(&Json::Null);
+            let chips = field.fixed_choices().into_iter().map(|(value, label)| {
                 let on = *current == value || (value == Json::Bool(false) && current.is_null());
-                let (id, key) = (id.to_string(), field.key);
-                pill(label.to_string(), on, p.border, p).on_mouse_down(
+                let (id, field) = (id.to_string(), field.clone());
+                pill(label, on, p.border, p).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
-                        data_sources::set_config_value(&id, key, value.clone(), cx);
+                        data_sources::set_config_value(&id, &field, value.clone(), cx);
                         cx.notify();
                     }),
                 )
             });
-            labeled(field.label, 140.0, div().flex().flex_wrap().gap_1().children(chips), p)
+            labeled(field.name.clone(), 140.0, div().flex().flex_wrap().gap_1().children(chips), p)
         });
         let remove = action_pill("이 데이터소스 지우기", p.danger, p)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| this.remove_source(w, cx)));
@@ -249,7 +245,7 @@ impl SourcesView {
             .when(wide, |d| d.flex_wrap().pb_2().border_b_1().border_color(p.border))
             .when(item.is_some_and(|i| i.active), |d| d.child(div().text_xs().text_color(p.accent).child("●")));
         for field in &collection.fields {
-            if field.kind == ValueKind::Boolean {
+            if field.kind == FieldKind::Boolean {
                 let on = item.and_then(|i| i.fields.get(&field.id)).is_some_and(|v| v == "true");
                 let args = live::args(&[(actions::ITEM, &row.item), (&field.id, if on { "false" } else { "true" })]);
                 let chip = pill(if on { "예" } else { "아니요" }, on, p.border, p)

@@ -10,8 +10,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::netprofile::{self, Adapter, Profile};
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, ConfigField, DataSource, DataSourceFactory, FieldInfo, Hub, Item,
+    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item,
     PointInfo, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
@@ -63,8 +64,8 @@ impl DataSourceFactory for NetProfilesFactory {
     fn default_config(&self) -> Json {
         serde_json::json!({ "default_adapter": "", "profiles": [] })
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
-        vec![ConfigField::new("default_adapter", "기본 어댑터", ValueKind::Text).hint("예: 이더넷, Wi-Fi. 비우면 인터넷에 연결된 어댑터")]
+    fn config_fields(&self) -> Vec<Field> {
+        vec![Field::text("default_adapter", "기본 어댑터").hint("예: 이더넷, Wi-Fi. 비우면 인터넷에 연결된 어댑터")]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let config: Config = first_config(config);
@@ -123,15 +124,15 @@ fn publish_state(config: &Config, adapters: &[Adapter], hub: &Entity<Hub>, cx: &
             id: PROFILES.into(),
             name: "프로필".into(),
             fields: vec![
-                FieldInfo::new(netprofile::NAME, "이름", ValueKind::Text),
-                FieldInfo::new(netprofile::ADAPTER, "어댑터", ValueKind::Text),
-                FieldInfo::new(netprofile::DHCP, "IP 자동", ValueKind::Boolean),
-                FieldInfo::new(netprofile::ADDRESS, "주소", ValueKind::Text),
-                FieldInfo::new(netprofile::MASK, "마스크", ValueKind::Text),
-                FieldInfo::new(netprofile::GATEWAY, "게이트웨이", ValueKind::Text),
-                FieldInfo::new(netprofile::DNS_DHCP, "DNS 자동", ValueKind::Boolean),
-                FieldInfo::new(netprofile::DNS1, "DNS 1", ValueKind::Text),
-                FieldInfo::new(netprofile::DNS2, "DNS 2", ValueKind::Text),
+                Field::text(netprofile::NAME, "이름"),
+                Field::text(netprofile::ADAPTER, "어댑터"),
+                Field::boolean(netprofile::DHCP, "IP 자동"),
+                Field::text(netprofile::ADDRESS, "주소"),
+                Field::text(netprofile::MASK, "마스크"),
+                Field::text(netprofile::GATEWAY, "게이트웨이"),
+                Field::boolean(netprofile::DNS_DHCP, "DNS 자동"),
+                Field::text(netprofile::DNS1, "DNS 1"),
+                Field::text(netprofile::DNS2, "DNS 2"),
             ],
             item_actions: vec![actions::APPLY.into()],
             editable: true,
@@ -223,9 +224,9 @@ impl NetSource {
 impl DataSource for NetSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
-            ActionInfo::new(actions::APPLY, "프로필 적용", &[actions::ITEM]),
-            ActionInfo::new(CAPTURE, "지금 설정 저장", &["name"]),
-            ActionInfo::new(actions::REFRESH, "다시 읽기", &[]),
+            ActionInfo::new(actions::APPLY, "프로필 적용", vec![Field::item(actions::ITEM, "프로필", PROFILES)]),
+            ActionInfo::new(CAPTURE, "지금 설정 저장", vec![Field::text("name", "프로필 이름")]),
+            ActionInfo::new(actions::REFRESH, "다시 읽기", vec![]),
         ]
     }
 

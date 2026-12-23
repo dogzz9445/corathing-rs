@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use corathing_sdk::{Registry, guard};
+use corathing_sdk::{Field, Registry, guard};
 use corathing_sdk::corathing_core::datasource::{DataSourceDef, SOURCE_PREFIX};
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live::{self, Hub, Running, Sources};
@@ -109,14 +109,19 @@ pub fn config(id: &str, cx: &App) -> Json {
 }
 
 /// 설정 창에 보일 칸들. 종류를 모르면(플러그인이 없으면) 비어 있다.
-pub fn config_fields(id: &str, cx: &App) -> Vec<live::ConfigField> {
+pub fn config_fields(id: &str, cx: &App) -> Vec<Field> {
     let kind = live::list(cx).into_iter().find(|(i, _, _)| i == id).map(|(_, _, kind)| kind);
     kind.and_then(|kind| registry(cx)?.find_source(&kind).map(|f| f.config_fields())).unwrap_or_default()
 }
 
-/// 설정 한 칸을 바꾸고 데이터소스에 알린다. 데이터소스가 그 숫자를 받지 않았으면 그렇다고 알려 준다.
-pub fn set_config_value(id: &str, key: &str, value: Json, cx: &mut App) -> Option<String> {
+/// 설정 한 칸을 바꾸고 데이터소스에 알린다. 칸의 범위를 벗어났거나 데이터소스가 그 숫자를 받지 않았으면 그렇다고 알려 준다.
+pub fn set_config_value(id: &str, field: &Field, value: Json, cx: &mut App) -> Option<String> {
+    let key = field.id.as_str();
     let mut config = config(id, cx);
+    if let Err(problem) = field.check(&value) {
+        let now = config.get(key).cloned().unwrap_or(Json::Null);
+        return Some(format!("{problem} (지금 쓰는 값: {now})"));
+    }
     if !config.is_object() {
         config = Json::Object(Default::default());
     }

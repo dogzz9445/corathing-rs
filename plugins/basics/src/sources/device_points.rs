@@ -3,7 +3,7 @@
 
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::corathing_core::link::{self, DevicePoint, DevicePoints};
-use corathing_sdk::live::{Args, CollectionInfo, FieldInfo, Hub, Item, Value, ValueKind, actions};
+use corathing_sdk::live::{Args, CollectionInfo, Hub, Item, Value, ValueKind, actions};
 use gpui_kit::{App, Entity};
 
 use super::common::{arg, new_item_fields};
@@ -16,7 +16,7 @@ pub fn points_collection() -> CollectionInfo {
     CollectionInfo {
         id: POINTS.into(),
         name: "장치 포인트".into(),
-        fields: link::POINT_FIELDS.iter().map(|(id, name, kind)| FieldInfo::new(id, name, *kind)).collect(),
+        fields: link::point_fields(),
         item_actions: vec![],
         editable: true,
     }

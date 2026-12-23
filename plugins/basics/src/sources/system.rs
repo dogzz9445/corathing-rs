@@ -3,8 +3,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, ConfigField, DataSource, DataSourceFactory, Hub, PointInfo, ValueKind, actions,
+    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, ValueKind, actions,
 };
 use corathing_sdk::system::{Sampler, Snapshot};
 use gpui_kit::{App, Entity, Task};
@@ -46,10 +47,10 @@ impl DataSourceFactory for SystemFactory {
     fn default_config(&self) -> Json {
         serde_json::json!({ "interval_ms": 1000, "history": 60 })
     }
-    fn config_fields(&self) -> Vec<ConfigField> {
+    fn config_fields(&self) -> Vec<Field> {
         vec![
-            ConfigField::new("interval_ms", "재는 간격 (ms)", ValueKind::Number).hint("250 ~ 60000"),
-            ConfigField::new("history", "그래프에 남길 개수", ValueKind::Number).hint("10 ~ 600"),
+            Field::number("interval_ms", "재는 간격 (ms)").hint("250 ~ 60000"),
+            Field::number("history", "그래프에 남길 개수").hint("10 ~ 600"),
         ]
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
@@ -124,7 +125,7 @@ impl SystemSource {
 
 impl DataSource for SystemSource {
     fn actions(&self) -> Vec<ActionInfo> {
-        vec![ActionInfo::new(actions::REFRESH, "지금 재기", &[])]
+        vec![ActionInfo::new(actions::REFRESH, "지금 재기", vec![])]
     }
 
     fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {

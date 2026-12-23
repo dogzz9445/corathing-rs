@@ -2,7 +2,7 @@
 //! 붙이지 않으면 자기 값만 바꾼다. 범위는 붙은 값의 최소·최대를 따른다.
 
 use corathing_sdk::live::{self, Binding};
-use corathing_sdk::{OptionField, OptionKind, PointFilter, WidgetFactory, WidgetInstance};
+use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::prelude::*;
@@ -54,14 +54,14 @@ impl WidgetFactory for SliderFactory {
         serde_json::json!({ "label": "값", "value": 50 })
     }
 
-    fn options(&self) -> Vec<OptionField> {
+    fn options(&self) -> Vec<Field> {
         vec![
-            OptionField::new("label", "이름", OptionKind::Text),
-            OptionField::new("min", "최소 (연결하면 값의 범위를 씀)", OptionKind::Number),
-            OptionField::new("max", "최대", OptionKind::Number),
-            OptionField::new("step", "한 칸", OptionKind::Number),
-            OptionField::new("source", "데이터소스", OptionKind::Source(&[])),
-            OptionField::new("point", "숫자 값", OptionKind::Point(PointFilter::Number)),
+            Field::text("label", "이름"),
+            Field::number("min", "최소 (연결하면 값의 범위를 씀)"),
+            Field::number("max", "최대"),
+            Field::number("step", "한 칸"),
+            Field::source("데이터소스", &[]),
+            Field::point("point", "숫자 값", PointFilter::Number),
         ]
     }
 
