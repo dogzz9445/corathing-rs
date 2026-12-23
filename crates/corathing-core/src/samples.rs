@@ -34,6 +34,7 @@ impl Workspace {
             id: id.into(),
             kind: kind.into(),
             name: name.into(),
+            version: 1,
             config,
         };
         vec![

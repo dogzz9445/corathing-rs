@@ -114,9 +114,9 @@ impl MyEvent {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Config {
-    /// 구독 주소·파일 경로. ` | ` 나 줄바꿈으로 여러 개.
+    /// 구독 주소·파일 경로.
     #[serde(default)]
-    sources: String,
+    sources: Vec<String>,
     #[serde(default = "thirty")]
     refresh_minutes: u64,
     #[serde(default = "thirty")]
@@ -127,7 +127,8 @@ struct Config {
     events: Vec<MyEvent>,
 }
 
-pub fn split_sources(text: &str) -> Vec<String> {
+/// 1 버전의 설정은 ` | ` 나 줄바꿈으로 여러 개를 한 글자에 적었다.
+fn split_sources(text: &str) -> Vec<String> {
     text.split(['\n', '|']).map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect()
 }
 
@@ -247,15 +248,24 @@ impl DataSourceFactory for IcalFactory {
         "내 일정"
     }
     fn default_config(&self) -> Json {
-        serde_json::json!({ "sources": "", "refresh_minutes": 30, "days_ahead": 30, "export_path": "", "events": [] })
+        serde_json::json!({ "sources": [], "refresh_minutes": 30, "days_ahead": 30, "export_path": "", "events": [] })
     }
     fn config_fields(&self) -> Vec<Field> {
         vec![
-            Field::text("sources", "구독 주소·파일").hint("https://… .ics 또는 C:\\일정.ics, 여러 개는 | 로"),
+            Field::secret_addresses("sources", "구독 주소·파일").hint("https://… .ics 또는 C:\\일정.ics"),
             Field::number("refresh_minutes", "다시 읽는 간격 (분)"),
             Field::number("days_ahead", "며칠 뒤까지 보기"),
             Field::text("export_path", "내보낼 파일").hint("비우면 문서 폴더의 corathing-일정.ics"),
         ]
+    }
+    fn config_version(&self) -> u32 {
+        2
+    }
+    fn migrate(&self, _from: u32, mut config: Json) -> Result<Json, String> {
+        if let Some(text) = config.get("sources").and_then(Json::as_str) {
+            config["sources"] = split_sources(text).into();
+        }
+        Ok(config)
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source =
@@ -306,7 +316,7 @@ fn publish(config: &Config, remote: &(Vec<VEvent>, Vec<String>), hub: &Entity<Hu
         }
     }
     let status = if remote.1.is_empty() {
-        if split_sources(&config.sources).is_empty() { "구독 주소가 없어요".to_string() } else { "읽는 중".to_string() }
+        if config.sources.is_empty() { "구독 주소가 없어요".to_string() } else { "읽는 중".to_string() }
     } else {
         remote.1.join(" / ")
     };
@@ -370,7 +380,7 @@ impl IcalSource {
     fn start(&mut self, hub: &Entity<Hub>, cx: &mut App) {
         self.remote.replace((Vec::new(), Vec::new()));
         self.republish(hub, cx);
-        let sources = split_sources(&self.config.borrow().sources);
+        let sources = self.config.borrow().sources.clone();
         self.task = (!sources.is_empty()).then(|| {
             let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
             cx.spawn(async move |cx| {
@@ -525,6 +535,16 @@ impl DataSource for IcalSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_settings_turn_into_a_list_of_addresses() {
+        let old = serde_json::json!({ "sources": "https://a.test/x.ics | C:\\cal.ics", "days_ahead": 7 });
+        let config: Config = first_config(&IcalFactory.migrate(1, old).unwrap());
+        assert_eq!(config.sources, ["https://a.test/x.ics", "C:\\cal.ics"]);
+        assert_eq!(config.days_ahead, 7);
+        // 이 PC 에서 열지 못해 빈 채로 와도 옮길 수 있어야 한다.
+        assert!(IcalFactory.migrate(1, serde_json::json!({ "sources": null })).is_ok());
+    }
 
     #[test]
     fn describes_times_in_korean() {

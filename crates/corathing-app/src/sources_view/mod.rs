@@ -3,11 +3,12 @@
 
 mod render;
 
-use corathing_sdk::FieldKind;
+use corathing_sdk::{Field, FieldKind, SecretShape};
 use corathing_sdk::live::{self, Args, Hub, actions};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, Global, SharedString, Subscription, Window, px, size};
+use serde_json::Value as Json;
 
 use crate::data_sources;
 
@@ -51,6 +52,10 @@ pub struct SourcesView {
     selected: Option<String>,
     name: Option<Entity<InputState>>,
     config: Vec<(String, Entity<InputState>)>,
+    /// 비밀 값 칸과 새 값을 적는 입력칸. 저장된 값은 입력칸에 넣지 않는다.
+    secrets: Vec<(Field, Entity<InputState>)>,
+    /// "바꾸기" 를 눌러 입력칸을 연 비밀 값 칸.
+    replacing: Option<String>,
     /// 값 하나를 받는 액션(보내기 등)의 입력칸.
     action_inputs: Vec<(String, Entity<InputState>)>,
     /// 설정 글자를 고치면 잠깐 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
@@ -78,6 +83,8 @@ impl SourcesView {
             selected: None,
             name: None,
             config: Vec::new(),
+            secrets: Vec::new(),
+            replacing: None,
             action_inputs: Vec::new(),
             pending: None,
             scroll: gpui_kit::ScrollHandle::new(),
@@ -113,9 +120,16 @@ impl SourcesView {
 
         // 설정 입력칸
         self.config.clear();
+        self.secrets.clear();
+        self.replacing = None;
         let fields = data_sources::config_fields(&id, cx);
         let config = data_sources::config(&id, cx);
         for field in fields {
+            if let FieldKind::Secret { shape } = field.kind {
+                let input = self.secret_input(&id, &field, shape, window, cx);
+                self.secrets.push((field, input));
+                continue;
+            }
             if !field.is_typed() {
                 continue;
             }
@@ -169,6 +183,40 @@ impl SourcesView {
             })
         });
         self.build_rows(window, cx);
+        cx.notify();
+    }
+
+    /// 새 비밀 값을 적는 칸. Enter 를 누르거나 칸을 떠나면 넣고 비운다.
+    fn secret_input(&self, id: &str, field: &Field, shape: SecretShape, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let hint = field.hint.as_ref().map_or("적고 Enter".to_string(), |hint| format!("{hint} — 적고 Enter"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(shape == SecretShape::Password));
+        let (id, field) = (id.to_string(), field.clone());
+        cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let text = input.read(cx).value().trim().trim_matches('"').to_string();
+            if text.is_empty() {
+                return;
+            }
+            let value = match shape {
+                SecretShape::Addresses => {
+                    let mut all = data_sources::config(&id, cx)[&field.id].as_array().cloned().unwrap_or_default();
+                    all.push(text.into());
+                    Json::Array(all)
+                }
+                SecretShape::Password | SecretShape::Headers => text.into(),
+            };
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            this.set_secret(&id, &field, value, cx);
+        })
+        .detach();
+        input
+    }
+
+    fn set_secret(&mut self, id: &str, field: &Field, value: Json, cx: &mut Context<Self>) {
+        self.replacing = None;
+        self.message = data_sources::set_secret(id, field, value, cx).map(Into::into);
         cx.notify();
     }
 
@@ -240,6 +288,7 @@ impl SourcesView {
         self.pending = None;
         self.action_inputs.clear();
         self.config.clear();
+        self.secrets.clear();
         self.rows.clear();
         self.watch = None;
         if let Some((next, _, _)) = live::list(cx).first().cloned() {

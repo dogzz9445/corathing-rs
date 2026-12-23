@@ -4,13 +4,15 @@
 //! 종류를 모르는 데이터소스(플러그인이 빠짐)는 띄우지 않고 설정만 그대로 둔다.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use corathing_sdk::{Field, Registry, guard};
-use corathing_sdk::corathing_core::datasource::{DataSourceDef, SOURCE_PREFIX};
+use corathing_sdk::corathing_core::datasource::{self, DataSourceDef, SOURCE_PREFIX};
+use corathing_sdk::corathing_core::secrets::Secrets;
 use corathing_sdk::corathing_core::workspace::Workspace;
-use corathing_sdk::live::{self, Hub, Running, Sources};
-use gpui_kit::{App, Global};
+use corathing_sdk::live::{self, DataSource, Hub, Running, Sources};
+use gpui_kit::{App, Entity, Global};
 use serde_json::Value as Json;
 
 /// 본체가 불러온 플러그인 목록. 데이터소스 창이 종류를 고를 때 쓴다.
@@ -26,28 +28,47 @@ pub fn registry(cx: &App) -> Option<Rc<Registry>> {
     cx.try_global::<AppRegistry>().map(|r| r.0.clone())
 }
 
+/// 데이터소스 하나의 저장할 설정. 비밀 값이 들어 있어서 플러그인이 볼 수 없게 본체 안에만 둔다.
+struct Saved {
+    version: u32,
+    /// 띄운 데이터소스는 비밀 값까지 채운 설정, 띄우지 못한 것은 파일에 있던 그대로.
+    config: Json,
+}
+
+#[derive(Default)]
+struct SavedConfigs(HashMap<String, Saved>);
+impl Global for SavedConfigs {}
+
+struct SecretStore(Secrets);
+impl Global for SecretStore {}
+
+/// 비밀 값을 채우고 지금 모양으로 옮긴 설정으로 띄운다. 어느 하나라도 안 되면 파일에 있던 설정을 그대로 들고 있는다.
+fn try_start(def: &DataSourceDef, registry: &Registry, hub: &Entity<Hub>, cx: &mut App) -> Result<(Box<dyn DataSource>, Saved), String> {
+    let factory = registry.find_source(&def.kind).ok_or_else(|| format!("'{}' 종류를 띄울 플러그인이 없어요", def.kind))?;
+    let filled = cx.global_mut::<SecretStore>().0.fill(&def.id, &def.config);
+    let version = factory.config_version();
+    let config = datasource::upgrade(def.version, version, filled, |from, config| guard::catch(|| factory.migrate(from, config))?)?;
+    let source = guard::run(cx, |cx| factory.create(&config, hub.clone(), cx)).map_err(|_| "데이터소스를 띄우다 멈췄어요".to_string())?;
+    Ok((source, Saved { version, config }))
+}
+
 fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
     let hub = Hub::new(cx);
-    let source = registry.find_source(&def.kind).map(|factory| {
-        guard::run(cx, |cx| factory.create(&def.config, hub.clone(), cx)).ok()
-    });
-    let source = match source {
-        Some(Some(s)) => Some(Rc::new(RefCell::new(s))),
-        Some(None) => {
-            hub.update(cx, |h, _| h.state.status = Some("데이터소스를 띄우다 멈췄어요".into()));
-            None
-        }
-        None => {
-            hub.update(cx, |h, _| h.state.status = Some(format!("'{}' 종류를 띄울 플러그인이 없어요", def.kind)));
-            None
+    let (source, saved) = match try_start(def, registry, &hub, cx) {
+        Ok((source, saved)) => (Some(Rc::new(RefCell::new(source))), saved),
+        Err(problem) => {
+            hub.update(cx, |h, _| h.state.status = Some(problem));
+            (None, Saved { version: def.version, config: def.config.clone() })
         }
     };
-    Running { id: def.id.clone(), kind: def.kind.clone(), name: def.name.clone(), hub, source, config: def.config.clone() }
+    cx.default_global::<SavedConfigs>().0.insert(def.id.clone(), saved);
+    Running { id: def.id.clone(), kind: def.kind.clone(), name: def.name.clone(), hub, source }
 }
 
 /// 처음 켤 때: 작업 공간의 데이터소스를 모두 띄운다.
-pub fn start_all(ws: &Workspace, registry: Rc<Registry>, cx: &mut App) {
+pub fn start_all(ws: &Workspace, registry: Rc<Registry>, secrets: Secrets, cx: &mut App) {
     cx.set_global(LastNumber(ws.last_source_number()));
+    cx.set_global(SecretStore(secrets));
     let running: Vec<Running> = ws.data_sources.iter().map(|d| start(d, &registry, cx)).collect();
     cx.set_global(Sources(running));
     cx.set_global(AppRegistry(registry));
@@ -55,21 +76,50 @@ pub fn start_all(ws: &Workspace, registry: Rc<Registry>, cx: &mut App) {
 }
 
 /// 데이터소스가 내는 지금 설정(바뀐 값 포함). 내지 못하면 마지막으로 받은 것.
-fn current_config(r: &Running) -> Json {
+fn current_config(r: &Running, cx: &App) -> Json {
     let given = r.source.as_ref().and_then(|s| guard::catch(|| s.try_borrow().ok()?.config()).ok().flatten());
-    given.unwrap_or_else(|| r.config.clone())
+    given.unwrap_or_else(|| cx.try_global::<SavedConfigs>().and_then(|s| s.0.get(&r.id)).map_or(Json::Null, |s| s.config.clone()))
 }
 
-/// 저장할 목록.
-pub fn collect(cx: &mut App) -> Vec<DataSourceDef> {
-    let sources = &mut cx.default_global::<Sources>().0;
-    sources
-        .iter_mut()
-        .map(|r| {
-            r.config = current_config(r);
-            DataSourceDef { id: r.id.clone(), kind: r.kind.clone(), name: r.name.clone(), config: r.config.clone() }
-        })
-        .collect()
+/// 저장할 목록. 비밀 값은 자리만 남기고 따로 저장한다. 비밀 값을 저장하지 못했으면 그 까닭도 준다.
+pub fn collect(cx: &mut App) -> (Vec<DataSourceDef>, Result<(), String>) {
+    let registry = registry(cx);
+    let now: Vec<(String, String, String, bool, Json)> = cx
+        .try_global::<Sources>()
+        .map(|s| s.0.iter().map(|r| (r.id.clone(), r.kind.clone(), r.name.clone(), r.source.is_some(), current_config(r, cx))).collect())
+        .unwrap_or_default();
+    let mut defs = Vec::new();
+    for (id, kind, name, running, mut config) in now {
+        let saved = cx.default_global::<SavedConfigs>().0.entry(id.clone()).or_insert(Saved { version: 1, config: Json::Null });
+        saved.config = config.clone();
+        let version = saved.version;
+        // 띄우지 못한 데이터소스의 설정은 파일에 있던 그대로라 손대지 않는다.
+        if running && let Some(factory) = registry.as_ref().and_then(|r| r.find_source(&kind)) {
+            cx.global_mut::<SecretStore>().0.strip(&id, &factory.config_fields(), &mut config);
+        }
+        defs.push(DataSourceDef { id, kind, name, version, config });
+    }
+    let saved = cx.global_mut::<SecretStore>().0.save();
+    (defs, saved)
+}
+
+/// 이 PC 에서 열지 못해 다시 적어야 하는 비밀 값의 수.
+pub fn locked_secrets(cx: &App) -> usize {
+    let Some(registry) = registry(cx) else { return 0 };
+    let fields = |kind: &str| registry.find_source(kind).map(|f| f.config_fields()).unwrap_or_default();
+    live::list(cx).iter().map(|(id, _, kind)| fields(kind).iter().filter(|f| is_locked(id, f, cx)).count()).sum()
+}
+
+pub fn is_locked(id: &str, field: &Field, cx: &App) -> bool {
+    cx.try_global::<SecretStore>().is_some_and(|s| s.0.is_locked(id, &field.id))
+}
+
+/// 비밀 값 한 칸을 바꾼다. 빈 값이면 지운다.
+pub fn set_secret(id: &str, field: &Field, value: Json, cx: &mut App) -> Option<String> {
+    if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+        cx.global_mut::<SecretStore>().0.forget(id, &field.id);
+    }
+    set_config_value(id, field, value, cx)
 }
 
 /// 새 데이터소스를 만든다. 새 id 를 돌려준다.
@@ -85,7 +135,7 @@ pub fn add(kind: &str, cx: &mut App) -> Option<String> {
         .chain((2..).map(|n| format!("{base} {n}")))
         .find(|n| !names.contains(n))
         .unwrap_or_else(|| base.to_string());
-    let def = DataSourceDef { id: id.clone(), kind: kind.into(), name, config: factory.default_config() };
+    let def = DataSourceDef { id: id.clone(), kind: kind.into(), name, version: factory.config_version(), config: factory.default_config() };
     let running = start(&def, &registry, cx);
     cx.default_global::<Sources>().0.push(running);
     live::bump_generation(cx);
@@ -94,6 +144,8 @@ pub fn add(kind: &str, cx: &mut App) -> Option<String> {
 
 pub fn remove(id: &str, cx: &mut App) {
     cx.default_global::<Sources>().0.retain(|r| r.id != id);
+    cx.default_global::<SavedConfigs>().0.remove(id);
+    cx.global_mut::<SecretStore>().0.forget_owner(id);
     live::bump_generation(cx);
 }
 
@@ -105,7 +157,7 @@ pub fn rename(id: &str, name: &str, cx: &mut App) {
 
 /// 지금 설정 (데이터소스가 내는 것 우선).
 pub fn config(id: &str, cx: &App) -> Json {
-    cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)).map(current_config).unwrap_or(Json::Null)
+    cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)).map(|r| current_config(r, cx)).unwrap_or(Json::Null)
 }
 
 /// 설정 창에 보일 칸들. 종류를 모르면(플러그인이 없으면) 비어 있다.
@@ -138,8 +190,8 @@ pub fn set_config_value(id: &str, field: &Field, value: Json, cx: &mut App) -> O
                 }
             }
         }
-        if let Some(r) = cx.default_global::<Sources>().0.iter_mut().find(|r| r.id == id) {
-            r.config = config;
+        if let Some(saved) = cx.default_global::<SavedConfigs>().0.get_mut(id) {
+            saved.config = config;
         }
     }
     let kept = self::config(id, cx).get(key).cloned().unwrap_or(Json::Null);

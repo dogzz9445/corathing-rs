@@ -34,6 +34,9 @@ pub enum FieldKind {
         max: Option<f64>,
     },
     Boolean,
+    /// 비밀번호 같은 값. 작업 공간 파일에 남기지 않고 화면에도 그대로 보이지 않는다 ([`crate::secrets`]).
+    /// 지금은 데이터소스 설정에서만 쓴다.
+    Secret { shape: SecretShape },
     /// 정해진 값 중 고르기.
     Choice { choices: Vec<Choice> },
     /// 데이터소스 고르기. 값은 데이터소스 id. `kinds` 가 비면 어떤 종류든.
@@ -48,6 +51,46 @@ pub enum FieldKind {
     Item { collection: String },
     /// 칸 `point` 에서 고른 값에 새로 넣을 값. 종류와 범위는 그 값을 따른다.
     ValueOf { point: String },
+}
+
+/// 비밀 값의 모양. 어디까지 보여도 되는지가 다르다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretShape {
+    /// 아무것도 보이지 않는다.
+    Password,
+    /// `이름: 값 | 이름: 값`. 이름만 보인다.
+    Headers,
+    /// 주소나 파일 여러 개 (값은 글자 목록). 사이트 이름이나 파일 이름만 보인다.
+    Addresses,
+}
+
+impl SecretShape {
+    /// 저장된 값을 알아볼 만큼만 보인다. 여러 개면 하나씩.
+    pub fn shown(self, value: &Json) -> Vec<String> {
+        const HIDDEN: &str = "••••••••";
+        match (self, value) {
+            (SecretShape::Addresses, Json::Array(items)) => items.iter().filter_map(Json::as_str).map(place_of).collect(),
+            (_, Json::String(s)) if s.is_empty() => Vec::new(),
+            (SecretShape::Headers, Json::String(s)) => {
+                let names: Vec<&str> = s.split(['|', '\n']).filter_map(|h| Some(h.split_once(':')?.0.trim())).collect();
+                vec![if names.is_empty() { HIDDEN.into() } else { format!("{} {HIDDEN}", names.join(", ")) }]
+            }
+            (_, Json::String(_)) => vec![HIDDEN.into()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 주소에서 사이트 이름만, 파일 경로에서 파일 이름만.
+fn place_of(address: &str) -> String {
+    match address.split_once("://") {
+        Some((_, rest)) => {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            host.rsplit('@').next().unwrap_or(host).to_string()
+        }
+        None => address.rsplit(['/', '\\']).next().unwrap_or(address).to_string(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +134,21 @@ impl Field {
 
     pub fn boolean(id: &str, name: &str) -> Self {
         Self::new(id, name, FieldKind::Boolean)
+    }
+
+    /// 비밀번호처럼 아무것도 보이지 않는 값.
+    pub fn secret(id: &str, name: &str) -> Self {
+        Self::new(id, name, FieldKind::Secret { shape: SecretShape::Password })
+    }
+
+    /// 토큰이 들어갈 수 있는 HTTP 헤더.
+    pub fn secret_headers(id: &str, name: &str) -> Self {
+        Self::new(id, name, FieldKind::Secret { shape: SecretShape::Headers })
+    }
+
+    /// 아는 사람은 누구나 볼 수 있는 비공개 주소들. 값은 글자 목록이다.
+    pub fn secret_addresses(id: &str, name: &str) -> Self {
+        Self::new(id, name, FieldKind::Secret { shape: SecretShape::Addresses })
     }
 
     /// (값, 보이는 이름) 중 고르기.
@@ -278,6 +336,18 @@ mod tests {
         for value in [json!("글"), json!(5), json!(2.5)] {
             let field = if value.is_string() { Field::text("x", "X") } else { Field::number("x", "X") };
             assert_eq!(field.parse(&field.to_text(Some(&value))), Some(value));
+        }
+    }
+
+    #[test]
+    fn secrets_show_only_what_tells_them_apart() {
+        assert_eq!(SecretShape::Password.shown(&json!("pw")), ["••••••••"]);
+        assert_eq!(SecretShape::Headers.shown(&json!("Authorization: Bearer abc | X-Key: 1")), ["Authorization, X-Key ••••••••"]);
+        assert_eq!(SecretShape::Headers.shown(&json!("abc")), ["••••••••"]);
+        let addresses = json!(["https://me:pw@calendar.test/private-abc/basic.ics?key=1", "C:\\Users\\me\\cal.ics", "/home/me/team.ics"]);
+        assert_eq!(SecretShape::Addresses.shown(&addresses), ["calendar.test", "cal.ics", "team.ics"]);
+        for shape in [SecretShape::Password, SecretShape::Headers, SecretShape::Addresses] {
+            assert!(shape.shown(&json!("")).is_empty() && shape.shown(&Json::Null).is_empty() && shape.shown(&json!([])).is_empty());
         }
     }
 

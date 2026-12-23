@@ -54,7 +54,7 @@ corathing_sdk::declare_plugin!(BasicsPlugin);
 
 #[cfg(test)]
 mod tests {
-    use corathing_sdk::Field;
+    use corathing_sdk::{Field, FieldKind};
     use corathing_sdk::corathing_core::field::problems;
 
     use super::*;
@@ -70,6 +70,9 @@ mod tests {
         let registry = registry();
         let widgets = registry.widgets().iter().map(|w| (w.key(), w.options()));
         let sources = registry.data_sources().iter().map(|s| (s.key(), s.config_fields()));
+        for (key, fields) in widgets.clone() {
+            assert!(!fields.iter().any(|f| matches!(f.kind, FieldKind::Secret { .. })), "{key}: 위젯 상태는 파일에 그대로 저장된다");
+        }
         for (key, fields) in widgets.chain(sources) {
             assert_eq!(problems(&fields), Vec::<String>::new(), "{key}");
         }

@@ -13,7 +13,8 @@ use crate::quick::QuickAction;
 use crate::settings::Settings;
 
 /// 파일 형식 버전. 모양이 바뀌면 올리고 변환 코드를 넣는다.
-pub const WORKSPACE_FORMAT: u32 = 1;
+/// - 2: 비밀 값을 [`crate::secrets`] 로 빼고, 설정마다 버전이 있다. 1 을 그대로 읽을 수 있고, 비밀 값은 본체가 옮긴다.
+pub const WORKSPACE_FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -57,6 +58,16 @@ impl std::fmt::Display for LoadError {
     }
 }
 
+/// 임시 파일에 쓰고 바꿔 넣는다. 쓰다가 꺼져도 원래 파일이 남는다.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
 impl Workspace {
     /// 지금까지 쓴 데이터소스 번호 중 가장 큰 것. 지워진 데이터소스를 아직 가리키는 카드의 번호도 센다.
     /// 새 데이터소스는 이보다 큰 번호를 받아야 옛 카드가 엉뚱한 데이터소스에 붙지 않는다.
@@ -78,9 +89,10 @@ impl Workspace {
         self.data_sources.iter().find(|d| d.id == id)
     }
 
+    /// 예전 형식도 읽는다. 그때 `format` 은 파일에 적힌 버전이라, 본체가 옮긴 뒤에 [`WORKSPACE_FORMAT`] 으로 바꾼다.
     pub fn from_json(text: &str) -> Result<Self, LoadError> {
         let mut ws: Workspace = serde_json::from_str(text).map_err(LoadError::Parse)?;
-        if ws.format != WORKSPACE_FORMAT {
+        if ws.format != WORKSPACE_FORMAT && ws.format != 1 {
             return Err(LoadError::UnknownFormat(ws.format));
         }
         ws.fix_selection();
@@ -96,14 +108,8 @@ impl Workspace {
         Self::from_json(&text)
     }
 
-    /// 임시 파일에 쓰고 바꿔 넣어서, 쓰다가 꺼져도 원래 파일이 남게 한다.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, self.to_json())?;
-        std::fs::rename(&tmp, path)
+        write_whole(path, &self.to_json())
     }
 
     /// 빈 프로젝트·보드가 없게 하고, 선택 번호를 범위 안으로 맞춘다.

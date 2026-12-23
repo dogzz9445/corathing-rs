@@ -13,7 +13,54 @@ pub struct DataSourceDef {
     /// 플러그인이 등록한 데이터소스 종류 (예: `basics.variables`).
     pub kind: String,
     pub name: String,
+    /// 설정 모양의 버전. 플러그인이 모양을 바꾸면 올린다. 1 이면 파일에 적지 않는다.
+    #[serde(default = "first_version", skip_serializing_if = "is_first_version")]
+    pub version: u32,
     /// 종류마다 다른 설정. 데이터소스가 직접 해석한다 (변수 목록, 할 일 목록 등도 여기에 둔다).
     #[serde(default)]
     pub config: Value,
+}
+
+pub(crate) fn first_version() -> u32 {
+    1
+}
+
+pub(crate) fn is_first_version(version: &u32) -> bool {
+    *version == 1
+}
+
+/// 저장된 설정을 지금 모양으로 옮긴다. `step(from, 설정)` 은 `from` 버전을 그다음 버전으로 바꾼다.
+/// 옮기지 못하면 저장된 설정을 그대로 두어야 하므로 새 값만 돌려준다.
+pub fn upgrade(saved: u32, now: u32, config: Value, step: impl Fn(u32, Value) -> Result<Value, String>) -> Result<Value, String> {
+    if saved > now {
+        return Err("더 새 버전의 플러그인이 저장한 설정이에요".into());
+    }
+    (saved.max(1)..now).try_fold(config, |config, from| step(from, config)).map_err(|e| format!("설정을 새 모양으로 옮기지 못했어요: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn upgrades_one_version_at_a_time() {
+        let step = |from: u32, mut config: Value| {
+            config["path"].as_array_mut().ok_or("path 가 없음")?.push(json!(from));
+            Ok(config)
+        };
+        assert_eq!(upgrade(1, 4, json!({ "path": [] }), step), Ok(json!({ "path": [1, 2, 3] })));
+        assert_eq!(upgrade(4, 4, json!({ "path": [] }), step), Ok(json!({ "path": [] })));
+        assert!(upgrade(5, 4, json!({ "path": [] }), step).is_err());
+        assert!(upgrade(1, 2, json!({}), step).unwrap_err().contains("path 가 없음"));
+    }
+
+    #[test]
+    fn version_one_is_not_written() {
+        let text = r#"{"id":"ds1","kind":"k","name":"n","config":{}}"#;
+        let def: DataSourceDef = serde_json::from_str(text).unwrap();
+        assert_eq!(def.version, 1);
+        assert_eq!(serde_json::to_string(&def).unwrap(), text);
+        assert!(serde_json::to_string(&DataSourceDef { version: 2, ..def }).unwrap().contains(r#""version":2"#));
+    }
 }

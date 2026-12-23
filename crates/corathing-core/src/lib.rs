@@ -16,6 +16,7 @@ pub mod live;
 pub mod netprofile;
 pub mod obs;
 pub mod quick;
+pub mod secrets;
 pub mod settings;
 pub mod todos;
 pub mod variables;

@@ -76,7 +76,7 @@ impl DataSourceFactory for MetricFactory {
         vec![
             Field::choice_of("kind", "읽는 곳", &["http", "command"]),
             Field::text("url", "주소 (HTTP)").hint("예: https://api.example.com/status"),
-            Field::text("headers", "헤더 (HTTP)").hint("Authorization: Bearer …"),
+            Field::secret_headers("headers", "헤더 (HTTP)").hint("Authorization: Bearer …"),
             Field::text("command", "명령 (command)").hint("예: powershell"),
             Field::text("arguments", "명령 인자"),
             Field::text("value_path", "값 경로 (JSON)").hint("예: data.items[0].value, 비우면 전체"),
