@@ -135,8 +135,9 @@ CI 의 `windows` 작업이 묶음을 만든 뒤 돌리고, 캡처를 `corathing-
 ```
 crates/corathing-core            UI 없는 부분: 보드 상태, 값과 id 규칙, 일정·HTTP·OBS 해석, ABI 정보 (리눅스 테스트)
   src/samples.rs                 처음 실행할 때 들어 있는 예제 보드와 데이터소스
-crates/corathing-runtime         UI 없이 데이터소스를 돌리는 부분. 만드는 중이고 앱은 아직 SDK 의 live 로 돌린다 (리눅스 테스트)
+crates/corathing-runtime         UI 없이 데이터소스를 돌리는 부분 (리눅스 테스트). 변수·할 일 목록·실행 앱이 여기서 돌고 나머지는 옮기는 중이다
 crates/corathing-sdk             플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
+  src/engine.rs                  런타임을 화면에 잇는 곳. 띄우고 설정을 읽는 권한은 본체만 갖는다
 crates/corathing-app             본체 (실행 파일 corathing)
   src/workspace_view/            작업 공간 창: 캔버스, 끌기 계산(drag), 고치기, 되돌리기, 도구줄, 레이어 창, 카드 설정
   src/storage.rs                 작업 공간과 비밀 값 파일 열기, 예전 형식 옮기기, 윈도우 계정으로 잠그기
@@ -170,9 +171,11 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   범위를 벗어난 숫자는 본체가 막는다. `corathing --describe` 가 모든 위젯·데이터소스와 그 칸을 JSON 으로 낸다.
 - 설정 모양을 바꾸면 `config_version()` 을 하나 올리고 `migrate(옛 버전, 옛 설정)` 으로 한 버전씩 옮긴다 (위젯과 데이터소스 모두).
   옮기지 못했거나 저장된 것이 더 새 버전이면 띄우지 않고, 저장된 내용은 그대로 둔다.
-- 데이터소스의 비밀 값은 `Field::secret`, `Field::secret_headers`, `Field::secret_addresses` 로 적는다. 플러그인은 `create` 에서 채워진 값을 받고, 저장할 때는 본체가 다시 뺀다.
+- 데이터소스의 비밀 값은 `Field::secret`, `Field::secret_headers`, `Field::secret_addresses` 로 적는다. 플러그인은 `source`(예전 방식은 `create`)에서 채워진 값을 받고, 저장할 때는 본체가 다시 뺀다.
   다른 데이터소스의 설정은 읽지 않는다(아직 막혀 있지는 않다). 위젯 상태에는 비밀 값을 둘 수 없다.
-- 데이터소스는 `live::Hub` 엔티티에 값을 내고, 위젯은 `live::Binding::from_state` 로 붙어 `cx.observe` 로 지켜본다.
+- 데이터소스를 만드는 길은 옮기는 동안 둘이다. 새로 만드는 것은 `DataSourceFactory::source` 로 `corathing_runtime::Source` 를 돌려준다. 화면을 모르고, 할 수 있는 일은 모두 `Cx` 에 있다.
+  고장 나면 그 데이터소스만 멈추고, 데이터소스 창의 "다시 켜기" 로 되살린다. 예전 방식(`create` 와 `DataSource`)은 모두 옮기면 지운다.
+- 예전 방식의 데이터소스는 `live::Hub` 엔티티에 값을 낸다. 어느 쪽이든 위젯은 `live::Binding::from_state` 로 붙어 `cx.observe` 로 지켜본다.
   값의 종류는 숫자·글자·참거짓·시각·목록과 값 없음(`Value::Empty`)이다. 걸린 시간은 단위가 `DURATION` 인 숫자로 낸다.
   읽지 못했으면 `publish_results` 에 까닭을, 장치와의 연결이 바뀌면 `set_link` 를 준다. 그러면 `connected`·`online`·`status` 포인트와 옛 값 표시는 본체가 맡는다.
   정한 간격으로 읽는 값에는 `PointInfo::fresh_for` 를 준다. 위젯은 `Binding::stale_note` 로 옛 값인지 안다. 넣을 수 있는 값이 정해져 있으면 `choices` 에 적는다.
