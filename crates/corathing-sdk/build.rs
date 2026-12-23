@@ -2,13 +2,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// SDK 와 core 의 소스, 의존성 버전을 모두 섞은 지문. 이 가운데 하나라도 다르면 구조체 모양이 다를 수 있다.
+/// SDK, core, runtime 의 소스, 의존성 버전을 모두 섞은 지문. 이 가운데 하나라도 다르면 구조체 모양이 다를 수 있다.
 /// 버전 번호는 올리는 걸 잊을 수 있어서 내용으로 비교한다.
 fn fingerprint(root: &Path) -> u64 {
-    let mut files = vec![root.join("Cargo.lock"), root.join("crates/corathing-sdk/Cargo.toml"), root.join("crates/corathing-core/Cargo.toml")];
-    for dir in ["crates/corathing-sdk/src", "crates/corathing-core/src"] {
-        println!("cargo:rerun-if-changed={}", root.join(dir).display());
-        collect(&root.join(dir), &mut files);
+    let mut files = vec![root.join("Cargo.lock")];
+    for name in ["corathing-sdk", "corathing-core", "corathing-runtime"] {
+        let folder = root.join("crates").join(name);
+        files.push(folder.join("Cargo.toml"));
+        println!("cargo:rerun-if-changed={}", folder.join("src").display());
+        collect(&folder.join("src"), &mut files);
     }
     files.sort();
     // FNV-1a

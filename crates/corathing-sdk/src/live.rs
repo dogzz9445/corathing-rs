@@ -15,6 +15,7 @@ use serde_json::Value as Json;
 
 use crate::{Field, clock, guard};
 use corathing_core::field::SOURCE;
+use corathing_runtime::rules;
 
 /// 데이터소스 하나의 지금 상태. 위젯이 지켜보는 엔티티다.
 pub struct Hub {
@@ -176,42 +177,18 @@ pub fn list(cx: &App) -> Vec<(String, String, String)> {
 /// 고칠 수 있는 목록이 여러 개인 데이터소스는 어느 목록인지 알 수 있게 직접 적어야 한다.
 pub fn actions_of(cx: &App, id: &str) -> Vec<ActionInfo> {
     let Some(running) = cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)) else { return Vec::new() };
-    let mut list = running.source.as_ref().and_then(|s| guard::catch(|| s.borrow().actions()).ok()).unwrap_or_default();
-    let state = &running.hub.read(cx).state;
-    let editable: Vec<&CollectionInfo> = state.collections().iter().filter(|c| c.editable).collect();
-    if let [collection] = editable[..] {
-        for action in item_actions(collection) {
-            if !list.iter().any(|a| a.id == action.id) {
-                list.push(action);
-            }
-        }
-    }
-    list
-}
-
-fn item_actions(collection: &CollectionInfo) -> [ActionInfo; 3] {
-    let item = || Field::item(actions::ITEM, &collection.name, &collection.id);
-    let named = |what: &str| format!("{} {what}", collection.name);
-    let fields = || collection.fields.clone();
-    [
-        ActionInfo::new(actions::ADD, &named("추가"), fields()),
-        ActionInfo::new(actions::UPDATE, &named("고치기"), [vec![item()], fields()].concat()),
-        ActionInfo::new(actions::REMOVE, &named("지우기"), vec![item()]),
-    ]
+    let own = running.source.as_ref().and_then(|s| guard::catch(|| s.borrow().actions()).ok()).unwrap_or_default();
+    rules::with_item_actions(own, &running.hub.read(cx).state)
 }
 
 /// 데이터소스에 일을 시킨다. 묻고 해야 하는 일이면 본체가 묻는 동안 진행 중으로 두고, 답한 뒤에 한다.
 pub fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> Outcome {
     let Some(hub) = hub(cx, id) else { return Outcome::fail(format!("데이터소스 '{id}' 가 없어요")) };
     let info = actions_of(cx, id).into_iter().find(|a| a.id == action);
-    for field in info.iter().flat_map(|a| &a.params) {
-        if let Some(value) = args.get(&field.id)
-            && let Some(Err(problem)) = field.parse(&value.to_arg()).map(|v| field.check(&v))
-        {
-            return Outcome::fail(problem);
-        }
+    if let Some(problem) = info.as_ref().and_then(|info| rules::problem_in(args, info)) {
+        return Outcome::fail(problem);
     }
-    let Some(text) = question(&hub.read(cx).state, info.as_ref(), action, args) else { return invoke_now(cx, id, action, args) };
+    let Some(text) = rules::question(&hub.read(cx).state, info.as_ref(), action, args) else { return invoke_now(cx, id, action, args) };
     let job = hub.update(cx, |hub, cx| hub.start_job("확인을 기다리는 중", cx));
     let outcome = job.outcome();
     let question = Question { text, window: cx.active_window(), source: id.into(), action: action.into(), args: args.clone(), job };
@@ -219,27 +196,6 @@ pub fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> Outcome {
         old.job.cancel(cx);
     }
     outcome
-}
-
-/// 하기 전에 물을 글. 이미 그 상태거나 연결이 끊겨 어차피 할 수 없으면 묻지 않는다.
-fn question(state: &LiveState, info: Option<&ActionInfo>, action: &str, args: &Args) -> Option<String> {
-    if state.link().trouble().is_some() {
-        return None;
-    }
-    if let Some(text) = info.and_then(|a| a.confirm.as_ref()) {
-        let id = args.get(actions::ITEM).map(Value::to_arg).unwrap_or_default();
-        let title = state.collections().iter().flat_map(|c| state.items(&c.id)).find(|i| i.id == id).map(|i| i.title.clone());
-        return Some(text.replace("{item}", &title.unwrap_or(id)));
-    }
-    let point = args.get(actions::POINT)?.to_arg();
-    let confirm = state.point(&point)?.confirm.as_ref()?;
-    let now = state.latest(&point).and_then(Value::as_bool);
-    let on = match action {
-        actions::TOGGLE => !now.unwrap_or(false),
-        actions::SET => Value::parse_as(ValueKind::Boolean, &args.get(actions::VALUE)?.to_arg()).ok()?.as_bool()?,
-        _ => return None,
-    };
-    (now != Some(on)).then(|| if on { confirm.on.clone() } else { confirm.off.clone() })
 }
 
 /// 하기 전에 물어보는 중인 일. 본체가 창에 띄운다.
@@ -341,53 +297,5 @@ impl Binding {
     /// 데이터소스가 없을 때 보여 줄 말.
     pub fn missing_text(&self) -> String {
         format!("데이터소스 '{}' 가 없어요. 카드 설정에서 다시 골라 주세요.", self.source)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn obs(streaming: bool) -> LiveState {
-        let mut state = LiveState::new();
-        state.set_points(vec![
-            PointInfo::new("streaming", "방송 중", ValueKind::Boolean).writable().confirm("시작할까요?", "끝낼까요?"),
-            PointInfo::new("recording", "녹화 중", ValueKind::Boolean).writable(),
-        ]);
-        state.set_link(Link::Up { note: String::new() }, 0);
-        state.publish("streaming", Value::Boolean(streaming), 0);
-        state
-    }
-
-    fn asked(state: &LiveState, action: &str, value: Option<Value>) -> Option<String> {
-        let mut args = args(&[(actions::POINT, "streaming")]);
-        args.extend(value.map(|v| (actions::VALUE.to_string(), v)));
-        question(state, None, action, &args)
-    }
-
-    #[test]
-    fn asks_before_turning_a_guarded_value_on_or_off() {
-        assert_eq!(asked(&obs(false), actions::TOGGLE, None), Some("시작할까요?".into()));
-        assert_eq!(asked(&obs(true), actions::TOGGLE, None), Some("끝낼까요?".into()));
-        // 예전 카드에는 글자로 저장되어 있다.
-        assert_eq!(asked(&obs(false), actions::SET, Some(Value::Text("true".into()))), Some("시작할까요?".into()));
-        assert_eq!(asked(&obs(true), actions::SET, Some(Value::Boolean(true))), None, "이미 그 상태");
-        assert_eq!(question(&obs(false), None, actions::TOGGLE, &args(&[(actions::POINT, "recording")])), None);
-        let mut lost = obs(true);
-        lost.set_link(Link::Down { reason: "끊김".into() }, 1);
-        assert_eq!(asked(&lost, actions::TOGGLE, None), None, "끊겨서 어차피 할 수 없다");
-    }
-
-    #[test]
-    fn a_question_names_the_item() {
-        let mut state = LiveState::new();
-        let profiles = CollectionInfo { id: "profiles".into(), name: "프로필".into(), fields: vec![Field::text("name", "이름")], item_actions: vec![], editable: true };
-        state.set_items("profiles", vec![Item { id: "p1".into(), title: "사무실".into(), subtitle: None, fields: Default::default(), active: false }]);
-        state.set_collections(vec![profiles.clone()]);
-        let apply = ActionInfo::new(actions::APPLY, "적용", vec![]).confirm("'{item}' 을 적용할까요?");
-        assert_eq!(question(&state, Some(&apply), actions::APPLY, &args(&[(actions::ITEM, "p1")])), Some("'사무실' 을 적용할까요?".into()));
-        // 항목을 고치는 일은 목록의 칸 설명에서 만든다.
-        let made = item_actions(&profiles);
-        assert_eq!(made.each_ref().map(|a| (a.name.as_str(), a.params.len())), [("프로필 추가", 1), ("프로필 고치기", 2), ("프로필 지우기", 1)]);
     }
 }
