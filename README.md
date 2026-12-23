@@ -52,11 +52,12 @@
   - HTTP 장치: 요청 한 줄 `[메서드] 경로 [본문]` 으로 장치를 읽고 바꾼다 (Tasmota, Shelly, Home Assistant REST).
     `{value}` 는 경로에서는 URL 인코딩, JSON 본문에서는 JSON 이스케이프. 헤더는 `이름: 값 | 이름: 값`.
   - 지표: HTTP 주소나 명령의 출력에서 값 하나를 읽는다. JSON 이면 `data.items[0].value` 같은 경로로 고른다.
+  - 연결이 끊기거나 읽지 못하면 마지막 값을 지우지 않고 흐리게 두며 "3분 전" 처럼 언제 값인지 붙인다. 그래프는 그동안을 빈칸으로 둔다.
   - OBS: obs-websocket 5 (OBS 28 이상)로 장면 전환, 방송·녹화 시작/정지, 오디오 입력 음소거. 아무 요청이나 보내는 `request` 도 있다.
   - 일정 (iCal): 구글 캘린더의 "iCal 형식의 비공개 주소", 아웃룩의 게시한 일정, `webcal://` 주소, .ics 파일에서 일정을 읽는다 (RFC 5545).
     하루 종일, 시간대(IANA 이름, 흔한 윈도우 이름, 모르면 파일의 VTIMEZONE), 반복(일·주·월·년, 간격·횟수·끝 날짜·요일·날짜),
     빼는 날, 한 번만 바꾼 날, 취소된 일정을 읽는다. 여기서 적은 일정은 `export` 로 .ics 파일로 내보내 다른 앱에서 가져간다.
-    포인트 `next`·`next_title`·`next_time`·`next_in_minutes`·`today_count`, 목록 `upcoming`·`all`·`events`(내가 적은 일정).
+    포인트 `next`·`next_title`·`next_time`·`next_start`·`next_in_minutes`·`today_count`, 목록 `upcoming`·`all`·`events`(내가 적은 일정).
     지금은 읽기만 한다 (CalDAV 로 서버에 쓰기는 나중에).
   - 네트워크 프로필: 고정 IP·DHCP·DNS 묶음을 저장해 두고 `apply` 로 바꾼다 (netsh, 관리자 확인 창). 윈도우에서만 된다.
     지금 설정과 맞는 프로필에 표시가 붙고, `capture` 로 지금 설정을 새 프로필로 저장한다.
@@ -65,7 +66,7 @@
     설정 글자를 고치면 0.7초 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
   - 비밀 값(OBS 비밀번호, HTTP 헤더, 일정 주소)은 저장한 뒤에는 점, 헤더 이름, 사이트 이름만 보인다. "바꾸기" 로 새로 적고 "지우기" 로 지운다.
 - **카드 설정** (카드 머리의 ⚙, 또는 카드를 고르고 "카드 설정"): 제목, 위젯 옵션, 데이터소스·값·할 일·목록 고르기.
-- 데이터소스에 붙는 위젯: 값 타일(주의·위험 색, 작은 그래프), 글 입력(Enter 로 set), 실행 버튼(액션과 인자),
+- 데이터소스에 붙는 위젯: 값 타일(주의·위험 색, 작은 그래프), 글 입력(Enter 로 set, OBS 장면처럼 정해진 값은 고르기), 실행 버튼(액션과 인자),
   시스템 모니터(CPU·메모리·디스크·네트워크), 항목 목록(누르면 기본 동작, 추가·삭제). 토글·슬라이더·할 일도 붙일 수 있다.
   처음 켜면 "연결" 보드에 예제가 있다.
 - 달력 (한 주의 시작: 일·월요일, 오늘 표시, 일정 데이터소스를 고르면 일정 있는 날에 점과 고른 날의 일정), 웹 열기 (주소 여러 개를 한 번에, `{query}` 가 있으면 적은 글로 채워 연다). "도구" 보드에 있다.
@@ -144,7 +145,7 @@ plugins/basics                   기본 위젯·데이터소스 플러그인
   src/widgets/                   위젯. 파일 하나가 위젯 하나, 같이 쓰는 것은 common.rs
   src/sources/                   데이터소스. 파일이나 폴더 하나가 종류 하나, 같이 쓰는 것은 common.rs
 scripts/screenshot.sh            리눅스 가상 화면에서 화면 찍기
-scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP)
+scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
 ```
 
 위젯이나 데이터소스를 더할 때는 `plugins/basics/src` 의 `widgets/` 나 `sources/` 에 파일을 하나 만들고 `lib.rs` 에서 등록한다.
@@ -169,6 +170,9 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP)
 - 데이터소스의 비밀 값은 `Field::secret`, `Field::secret_headers`, `Field::secret_addresses` 로 적는다. 플러그인은 `create` 에서 채워진 값을 받고, 저장할 때는 본체가 다시 뺀다.
   다른 데이터소스의 설정은 읽을 수 없다. 위젯 상태에는 비밀 값을 둘 수 없다.
 - 데이터소스는 `live::Hub` 엔티티에 값을 내고, 위젯은 `live::Binding::from_state` 로 붙어 `cx.observe` 로 지켜본다.
+  값의 종류는 숫자·글자·참거짓·시각·목록과 값 없음(`Value::Empty`)이다. 걸린 시간은 단위가 `DURATION` 인 숫자로 낸다.
+  읽지 못했으면 `publish_results` 에 까닭을, 장치와의 연결이 바뀌면 `set_link` 를 준다. 그러면 `connected`·`online`·`status` 포인트와 옛 값 표시는 본체가 맡는다.
+  정한 간격으로 읽는 값에는 `PointInfo::fresh_for` 를 준다. 위젯은 `Binding::stale_note` 로 옛 값인지 안다. 넣을 수 있는 값이 정해져 있으면 `choices` 에 적는다.
   바꾸는 일은 모두 액션(`live::invoke`)이다. 모르는 종류의 데이터소스는 띄우지 않고 설정을 그대로 둔다.
 - 운영체제 API 를 부르는 크레이트(sysinfo, ureq, tungstenite, serialport, chrono 의 지역 시각)는 플러그인이 직접 쓰지 않고
   SDK 의 `system`, `net`, `clock` 모듈을 거친다. 플러그인 DLL 이 이것들을 직접 부르면 윈도우에서 열리지 않았다(os error 127).
