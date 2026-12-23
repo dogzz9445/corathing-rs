@@ -178,7 +178,7 @@ impl SourcesView {
             .children(self.name.as_ref().map(|name| labeled("이름", 60.0, input(name), p)))
             .children(inputs)
             .children(choices)
-            .children(state.status.clone().map(|status| div().text_xs().text_color(p.warning).child(status)))
+            .children(state.link().trouble().map(str::to_string).into_iter().chain(state.status.clone()).map(|text| div().text_xs().text_color(p.warning).child(text)))
             .child(div().flex().justify_end().child(remove))
     }
 
@@ -312,6 +312,8 @@ impl SourcesView {
 fn points_section(id: &str, state: &LiveState, p: &Palette, cx: &Context<SourcesView>) -> Div {
     let rows = state.points().iter().map(|point| {
         let value = live::format(state.latest(&point.id), point.unit.as_deref(), None);
+        let stale = live::stale_note(state, &point.id);
+        let color = if stale.is_some() { p.muted } else { p.accent };
         let change = if point.writable && point.kind == ValueKind::Boolean {
             let args = live::args(&[(actions::POINT, &point.id)]);
             div().child(
@@ -326,7 +328,7 @@ fn points_section(id: &str, state: &LiveState, p: &Palette, cx: &Context<Sources
             .text_xs()
             .child(div().w(px(150.0)).text_color(p.muted).child(point.id.clone()))
             .child(div().flex_1().child(point.name.clone()))
-            .child(div().w(px(120.0)).text_color(p.accent).child(value))
+            .child(div().w(px(120.0)).text_color(color).child(value).children(stale.map(|note| div().text_color(p.muted).child(note))))
             .child(change.w(px(80.0)))
     });
     section("값 (위젯이 읽는 포인트)", p).children(rows)

@@ -6,14 +6,14 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::{extract, http_line};
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
+    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, STATUS, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::command::run_command;
-use super::common::{STATUS, first_config, next_config, ten, thirty};
+use super::common::{first_config, fresh_for, next_config, ten, thirty};
 
 const VALUE: &str = "value";
 
@@ -101,39 +101,29 @@ struct MetricSource {
 }
 
 /// 한 번 읽는다 (백그라운드에서).
-fn read_metric(config: &MetricConfig) -> (Value, String) {
+fn read_metric(config: &MetricConfig) -> Result<Value, String> {
     let timeout = Duration::from_secs(config.timeout_seconds.clamp(1, 300));
     let output = if config.kind == "command" {
         if config.command.trim().is_empty() {
-            return (Value::Error("명령을 정해 주세요".into()), "명령을 정해 주세요".into());
+            return Err("명령을 정해 주세요".into());
         }
         run_command(&config.command, &config.arguments, timeout)
     } else {
         if config.url.trim().is_empty() {
-            return (Value::Error("주소를 정해 주세요".into()), "주소를 정해 주세요".into());
+            return Err("주소를 정해 주세요".into());
         }
         let (headers, _) = http_line::parse_headers(&config.headers);
         corathing_sdk::net::http("GET", config.url.trim(), &headers, None, timeout).and_then(|r| {
             if r.status < 400 { Ok(r.body) } else { Err(format!("HTTP {}", r.status)) }
         })
     };
-    match output {
-        Err(e) => (Value::Error(e.clone()), e),
-        Ok(text) => {
-            let value = extract::extract(&text, &config.value_path);
-            let status = match &value {
-                Value::Error(e) => e.clone(),
-                _ => "읽음".into(),
-            };
-            (value, status)
-        }
-    }
+    extract::extract(&output?, &config.value_path)
 }
 
 impl MetricSource {
     fn start(&mut self, hub: &Entity<Hub>, cx: &mut App) {
         let config = self.config.clone();
-        let mut value = PointInfo::new(VALUE, "값", ValueKind::Number).range(config.min, config.max);
+        let mut value = PointInfo::new(VALUE, "값", ValueKind::Number).range(config.min, config.max).fresh_for(fresh_for(config.interval_seconds.max(1), config.timeout_seconds));
         if !config.unit.is_empty() {
             value = value.unit(&config.unit);
         }
@@ -145,10 +135,11 @@ impl MetricSource {
         self.task = Some(cx.spawn(async move |cx| {
             loop {
                 let c = config.clone();
-                let (value, status) = cx.background_executor().spawn(async move { read_metric(&c) }).await;
+                let value = cx.background_executor().spawn(async move { read_metric(&c) }).await;
+                let status = value.as_ref().err().cloned().unwrap_or_else(|| "읽음".into());
                 if hub
                     .downgrade()
-                    .update(cx, |hub, cx| hub.publish_all([(VALUE.to_string(), value), (STATUS.to_string(), Value::Text(status))], cx))
+                    .update(cx, |hub, cx| hub.publish_results([(VALUE.to_string(), value), (STATUS.to_string(), Ok(Value::Text(status)))], cx))
                     .is_err()
                 {
                     return;
@@ -191,7 +182,7 @@ mod tests {
         #[cfg(unix)]
         {
             let c: MetricConfig = first_config(&serde_json::json!({ "kind": "command", "command": "printf", "arguments": "[1,2.5]", "value_path": "[1]" }));
-            assert_eq!(read_metric(&c).0, Value::Number(2.5));
+            assert_eq!(read_metric(&c), Ok(Value::Number(2.5)));
         }
     }
 }

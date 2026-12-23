@@ -1,6 +1,6 @@
 //! 값 타일 위젯: 데이터소스의 값 하나를 크게, 주의·위험 색과 작은 그래프와 함께 (C# 판 ValueTile).
 
-use corathing_sdk::live::{self, Binding, Value};
+use corathing_sdk::live::{self, Binding};
 use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
@@ -69,30 +69,30 @@ impl Render for ValueWidget {
         let note = binding_note(&self.binding, point.as_deref(), "값");
         let point = point.unwrap_or_default();
         let info = self.binding.as_ref().and_then(|b| b.point(&point, cx));
-        let latest = self.binding.as_ref().and_then(|b| b.latest(&point, cx));
+        let reading = self.binding.as_ref().and_then(|b| b.reading(&point, cx));
+        let latest = reading.as_ref().map(|r| &r.value);
+        let stale = self.binding.as_ref().and_then(|b| b.stale_note(&point, cx));
         let history = self.binding.as_ref().and_then(|b| b.hub.clone()).map(|h| h.read(cx).state.history(&point)).unwrap_or_default();
         let decimals = number(&self.state, "decimals").map(|d| d.max(0.0) as usize);
         let unit = info.as_ref().and_then(|p| p.unit.clone());
-        let shown = live::format(latest.as_ref(), unit.as_deref(), decimals);
+        let shown = live::format(latest, unit.as_deref(), decimals);
         let label: SharedString = text(&self.state, "label")
             .or_else(|| info.as_ref().map(|p| p.name.clone()))
             .unwrap_or_else(|| "값".into())
             .into();
         let lvl = latest
-            .as_ref()
             .map(|v| v.as_f64())
             .filter(|v| v.is_finite())
             .map(|v| level(v, number(&self.state, "warn"), number(&self.state, "critical"), flag(&self.state, "below", false)))
             .unwrap_or(0);
+        // 옛 값은 흐리게 두고 언제 것인지 적는다. 위험 색도 쓰지 않는다.
         let color = match lvl {
+            _ if stale.is_some() => muted.opacity(0.7),
             2 => danger,
             1 => warning,
             _ => accent,
         };
-        let error = match &latest {
-            Some(Value::Error(e)) => Some(e.clone()),
-            _ => None,
-        };
+        let error = reading.as_ref().and_then(|r| r.problem.clone());
         let max_hint = info.as_ref().and_then(|p| p.max);
         div()
             .size_full()
@@ -100,9 +100,9 @@ impl Render for ValueWidget {
             .flex_col()
             .justify_between()
             .gap_1()
-            .child(div().text_xs().text_color(muted).child(label))
+            .child(div().flex().justify_between().gap_2().text_xs().text_color(muted).child(div().min_w_0().truncate().child(label)).children(stale.map(|note| div().flex_none().child(note))))
             .child(div().text_3xl().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(color).child(shown))
-            .children(error.map(|e| div().text_xs().text_color(danger).child(e)))
+            .children(error.map(|e| div().text_xs().text_color(danger).truncate().child(e)))
             .children(note_el(note, muted))
             .when(flag(&self.state, "graph", true) && history.len() > 1, |d| d.child(sparkline(&history, max_hint, color, 26.0)))
     }

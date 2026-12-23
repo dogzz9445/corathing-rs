@@ -2,7 +2,7 @@
 //!
 //! - 구글 캘린더의 "iCal 형식의 비공개 주소", 아웃룩의 게시한 일정 주소, `webcal://` 주소, 내 PC 의 .ics 파일.
 //! - Corathing 에서 직접 적은 일정(`events`)도 함께 보여 주고, `export` 로 .ics 파일로 내보낸다 (다른 앱에서 가져가기).
-//! - 포인트: `next` (다음 일정 한 줄), `next_title`, `next_time`, `next_in_minutes`, `today_count`, `upcoming_count`, `status`.
+//! - 포인트: `next` (다음 일정 한 줄), `next_title`, `next_time`, `next_start` (시각), `next_in_minutes`, `today_count`, `upcoming_count`, `status`.
 //! - 항목 목록: `upcoming` (다가오는 일정), `all` (달력 위젯용, 지난 한 달 포함), `events` (내가 적은 일정, 고칠 수 있음).
 //! - 액션: `refresh`, `export` (value: 파일 경로, 비우면 문서 폴더), `add`·`update`·`remove`·`duplicate` (내 일정).
 
@@ -306,13 +306,15 @@ fn publish(config: &Config, remote: &(Vec<VEvent>, Vec<String>), hub: &Entity<Hu
             updates.push(("next".into(), Value::Text(format!("{when} {}", o.summary))));
             updates.push(("next_title".into(), Value::Text(o.summary.clone())));
             updates.push(("next_time".into(), Value::Text(when)));
+            updates.push(("next_start".into(), Value::Time(o.start)));
             updates.push(("next_in_minutes".into(), Value::Number(((o.start - now).max(0) / 60) as f64)));
         }
         None => {
             for p in ["next", "next_title", "next_time"] {
                 updates.push((p.into(), Value::Text("일정 없음".into())));
             }
-            updates.push(("next_in_minutes".into(), Value::Error("일정 없음".into())));
+            updates.push(("next_start".into(), Value::Empty));
+            updates.push(("next_in_minutes".into(), Value::Empty));
         }
     }
     let status = if remote.1.is_empty() {
@@ -340,6 +342,7 @@ fn publish(config: &Config, remote: &(Vec<VEvent>, Vec<String>), hub: &Entity<Hu
             PointInfo::new("next", "다음 일정", ValueKind::Text),
             PointInfo::new("next_title", "다음 일정 제목", ValueKind::Text),
             PointInfo::new("next_time", "다음 일정 시각", ValueKind::Text),
+            PointInfo::new("next_start", "다음 일정 시작", ValueKind::Time),
             PointInfo::new("next_in_minutes", "다음 일정까지", ValueKind::Number).unit("분"),
             PointInfo::new("today_count", "오늘 남은 일정", ValueKind::Number),
             PointInfo::new("upcoming_count", "다가오는 일정", ValueKind::Number),

@@ -63,9 +63,10 @@ pub fn check(response: &Json) -> Result<(), String> {
     Err(format!("{kind} 실패{code}{comment}"))
 }
 
-/// "01:02:03.456" → "01:02:03".
-pub fn timecode(text: &str) -> String {
-    text.split('.').next().unwrap_or("").to_string()
+/// "01:02:03.456" → 3723초.
+pub fn timecode(text: &str) -> Option<f64> {
+    let whole = text.split('.').next()?;
+    whole.split(':').try_fold(0.0, |total, part| Some(total * 60.0 + f64::from(part.trim().parse::<u32>().ok()?)))
 }
 
 #[cfg(test)]
@@ -90,6 +91,7 @@ mod tests {
         assert_eq!(check(&d).unwrap_err(), "X 실패 (600): no");
         assert!(parse("[]").is_none());
         assert_eq!(request("GetSceneList", "1", None)["d"]["requestType"], "GetSceneList");
-        assert_eq!(timecode("01:02:03.456"), "01:02:03");
+        assert_eq!(timecode("01:02:03.456"), Some(3723.0));
+        assert_eq!(timecode(""), None);
     }
 }

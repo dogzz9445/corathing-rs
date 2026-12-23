@@ -231,16 +231,13 @@ impl DevicePoint {
     }
 
     /// 받은 글자를 이 포인트의 값으로.
-    pub fn parse(&self, text: &str) -> Value {
+    pub fn parse(&self, text: &str) -> Result<Value, String> {
         match self.kind {
-            ValueKind::Boolean => self
-                .parse_bool(text)
-                .map(Value::Boolean)
-                .unwrap_or_else(|| Value::Error(format!("'{text}' 는 {}/{} 가 아니에요", self.on, self.off))),
-            ValueKind::Number => {
-                parse_number(text).map(Value::Number).unwrap_or_else(|| Value::Error(format!("'{text}' 는 숫자가 아니에요")))
+            ValueKind::Boolean => {
+                self.parse_bool(text).map(Value::Boolean).ok_or_else(|| format!("'{text}' 는 {}/{} 가 아니에요", self.on, self.off))
             }
-            ValueKind::Text => Value::Text(text.to_string()),
+            ValueKind::Number => parse_number(text).map(Value::Number).ok_or_else(|| format!("'{text}' 는 숫자가 아니에요")),
+            _ => Ok(Value::Text(text.to_string())),
         }
     }
 
@@ -260,7 +257,7 @@ impl DevicePoint {
                 }
                 Ok((format_number(n), Value::Number(n)))
             }
-            ValueKind::Text => Ok((text.to_string(), Value::Text(text.to_string()))),
+            _ => Ok((text.to_string(), Value::Text(text.to_string()))),
         }
     }
 
@@ -312,6 +309,10 @@ impl DevicePoints {
                 });
                 continue;
             }
+            if !matches!(d.kind, ValueKind::Number | ValueKind::Text | ValueKind::Boolean) {
+                problems.push(format!("포인트 '{}': 종류는 숫자·글자·참거짓 중 하나예요", d.id));
+                continue;
+            }
             let read = if d.read.is_empty() {
                 None
             } else {
@@ -352,12 +353,18 @@ impl DevicePoints {
         out
     }
 
-    pub fn points(&self) -> Vec<PointInfo> {
-        self.definitions().map(DevicePoint::point_info).collect()
+    /// `fresh_for`: 물어서 읽는 포인트가 낡기까지의 시간(초). 정한 간격으로 묻지 않으면 None.
+    pub fn points(&self, fresh_for: Option<u64>) -> Vec<PointInfo> {
+        self.definitions().map(|d| d.point_info().fresh_for(fresh_for.filter(|_| !d.query.is_empty()))).collect()
+    }
+
+    /// `query` 를 보내 읽는 포인트들. 그 물음이 실패하면 이 포인트들을 읽지 못한 것이다.
+    pub fn asked_by(&self, query: &str) -> Vec<String> {
+        self.definitions().filter(|d| !d.query.is_empty() && d.query == query).map(|d| d.id.clone()).collect()
     }
 
     /// 받은 글자에 맞는 포인트 값들.
-    pub fn read(&self, message: &str) -> Vec<(String, Value)> {
+    pub fn read(&self, message: &str) -> Vec<(String, Result<Value, String>)> {
         let mut out = Vec::new();
         for (d, read) in &self.entries {
             let Some(read) = read else { continue };
@@ -396,6 +403,8 @@ fn kind_name(kind: ValueKind) -> &'static str {
         ValueKind::Number => "number",
         ValueKind::Text => "text",
         ValueKind::Boolean => "boolean",
+        ValueKind::Time => "time",
+        ValueKind::List => "list",
     }
 }
 
@@ -517,13 +526,13 @@ mod tests {
         assert_eq!(map.problems.len(), 2);
         assert_eq!(map.queries(), vec!["POWER?".to_string()]);
         let read = map.read("POWER=ON T:21.5");
-        assert_eq!(read, vec![("power".into(), Value::Boolean(true)), ("temp".into(), Value::Number(21.5))]);
+        assert_eq!(read, vec![("power".into(), Ok(Value::Boolean(true))), ("temp".into(), Ok(Value::Number(21.5)))]);
         let p = map.find("power").unwrap();
         assert_eq!(p.format_set("false").unwrap().0, "POWER OFF");
         assert_eq!(p.format_set("on").unwrap().0, "POWER ON");
         assert!(map.find("temp").unwrap().format_set("31").is_err());
         assert_eq!(map.find("temp").unwrap().format_set("20").unwrap().0, "T20");
-        assert!(map.points()[0].writable);
+        assert!(map.points(None)[0].writable);
     }
 
     #[test]

@@ -18,14 +18,14 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::link::{self, DevicePoints, Format, Framer, LineEnding};
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
+    ActionInfo, ActionResult, Args, CONNECTED, DataSource, DataSourceFactory, Hub, Link, PointInfo, STATUS, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
 use serde_json::Value as Json;
 
 use self::config::{Common, Parse, common_fields, common_json, parse_serial, parse_socket};
 use self::transport::{Conn, Transport};
-use super::common::{CONNECTED, SEND, STATUS, arg, publish_connection};
+use super::common::{SEND, arg, fresh_for, link_down, link_up, set_link};
 use super::device_points::{POINTS, edit_points, point_items, points_collection, settable_value};
 
 const RECEIVED: &str = "received";
@@ -176,7 +176,7 @@ impl LinkSource {
             poll: None,
         };
         source.apply_points(&hub, cx);
-        publish_connection(&hub, false, "연결 안 됨", cx);
+        set_link(&hub, link_down("연결 안 됨"), cx);
         if source.common.auto_connect {
             source.connect(&hub, cx);
         }
@@ -190,7 +190,7 @@ impl LinkSource {
             devices.problems.push("장치 포인트는 '글자' 모양에서만 써요".into());
         }
         let mut points = base_points();
-        points.extend(devices.points());
+        points.extend(devices.points(fresh_for(self.common.poll_seconds, 0)));
         let items = point_items(&self.common.points);
         let problems = devices.problems.clone();
         let history = self.common.history.clamp(2, 1000);
@@ -199,9 +199,7 @@ impl LinkSource {
             hub.state.set_history_capacity(history);
             hub.state.set_collections(vec![points_collection()]);
             hub.state.set_items(POINTS, items);
-            if !problems.is_empty() {
-                hub.state.status = Some(problems.join(" / "));
-            }
+            hub.state.status = (!problems.is_empty()).then(|| problems.join(" / "));
             cx.notify();
         });
         *self.devices.borrow_mut() = devices;
@@ -212,7 +210,7 @@ impl LinkSource {
         self.shared.borrow_mut().disconnect();
         self.shared.borrow_mut().wanted = true;
         if let Some(problem) = self.transport.validate() {
-            publish_connection(hub, false, &problem, cx);
+            set_link(hub, link_down(problem), cx);
             self.task = None;
             return;
         }
@@ -227,13 +225,13 @@ impl LinkSource {
                 if hub_entity.downgrade().update(cx, |_, _| ()).is_err() {
                     return;
                 }
-                cx.update(|cx| publish_connection(&hub_entity, false, &format!("{target} 에 연결하는 중"), cx));
+                cx.update(|cx| set_link(&hub_entity, Link::Connecting { note: format!("{target} 에 연결하는 중") }, cx));
                 let t = transport.clone();
                 let timeout = Duration::from_secs(common.connect_timeout_seconds.clamp(1, 60));
                 let opened = cx.background_executor().spawn(async move { Conn::open(&t, timeout) }).await;
                 match opened {
                     Err(e) => {
-                        cx.update(|cx| publish_connection(&hub_entity, false, &format!("{target}: {e}"), cx));
+                        cx.update(|cx| set_link(&hub_entity, link_down(format!("{target}: {e}")), cx));
                     }
                     Ok((mut reader, mut writer)) => {
                         let stop = Arc::new(AtomicBool::new(false));
@@ -273,7 +271,7 @@ impl LinkSource {
                             s.writer = Some(write_tx);
                             s.stop = Some(stop);
                         }
-                        cx.update(|cx| publish_connection(&hub_entity, true, &format!("{target} 에 연결됨"), cx));
+                        cx.update(|cx| set_link(&hub_entity, link_up(format!("{target} 에 연결됨")), cx));
                         let ending = if transport.is_stream() && common.format == Format::Text { common.line_ending } else { LineEnding::None };
                         let mut framer = Framer::new(ending);
                         let reason = loop {
@@ -283,9 +281,9 @@ impl LinkSource {
                                     for message in framer.push(&bytes) {
                                         let text = link::decode(&message, common.format);
                                         updates.extend(devices.borrow().read(&text));
-                                        updates.insert(0, (RECEIVED.to_string(), Value::Text(text)));
+                                        updates.insert(0, (RECEIVED.to_string(), Ok(Value::Text(text))));
                                     }
-                                    if !updates.is_empty() && hub_entity.downgrade().update(cx, |hub, cx| hub.publish_all(updates, cx)).is_err() {
+                                    if !updates.is_empty() && hub_entity.downgrade().update(cx, |hub, cx| hub.publish_results(updates, cx)).is_err() {
                                         return;
                                     }
                                 }
@@ -294,7 +292,7 @@ impl LinkSource {
                             }
                         };
                         shared.borrow_mut().disconnect();
-                        cx.update(|cx| publish_connection(&hub_entity, false, &format!("{target}: {reason}"), cx));
+                        cx.update(|cx| set_link(&hub_entity, link_down(format!("{target}: {reason}")), cx));
                     }
                 }
                 if !shared.borrow().wanted || common.reconnect_seconds == 0 {
@@ -316,7 +314,7 @@ impl LinkSource {
             s.disconnect();
         }
         self.task = None;
-        publish_connection(hub, false, "끊음", cx);
+        set_link(hub, link_down("끊음"), cx);
     }
 
     fn restart_poll(&mut self, cx: &mut App) {
@@ -462,7 +460,7 @@ impl DataSource for LinkSource {
                 self.connect(hub, cx);
             } else {
                 self.disconnect(hub, cx);
-                publish_connection(hub, false, "연결 안 됨", cx);
+                set_link(hub, link_down("연결 안 됨"), cx);
             }
         }
     }

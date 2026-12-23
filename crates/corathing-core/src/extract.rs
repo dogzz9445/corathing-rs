@@ -52,17 +52,17 @@ pub fn parse_path(path: &str) -> Result<Vec<Segment>, String> {
     Ok(out)
 }
 
-pub fn extract(output: &str, path: &str) -> Value {
+pub fn extract(output: &str, path: &str) -> Result<Value, String> {
     if path.trim().is_empty() {
-        return whole(output);
+        return Ok(whole(output));
     }
     let mut node: Json = match serde_json::from_str(output) {
         Ok(n) => n,
-        Err(e) => return Value::Error(format!("출력이 JSON 이 아니에요: {e}")),
+        Err(e) => return Err(format!("출력이 JSON 이 아니에요: {e}")),
     };
     let segments = match parse_path(path) {
         Ok(s) => s,
-        Err(e) => return Value::Error(e),
+        Err(e) => return Err(e),
     };
     for segment in segments {
         let next = match (&segment, &mut node) {
@@ -72,15 +72,15 @@ pub fn extract(output: &str, path: &str) -> Value {
         };
         match next {
             Some(n) => node = n,
-            None => return Value::Error(format!("경로 '{path}' 를 찾지 못했어요")),
+            None => return Err(format!("경로 '{path}' 를 찾지 못했어요")),
         }
     }
     match node {
-        Json::Null => Value::Error("값이 null 이에요".into()),
-        Json::Bool(b) => Value::Boolean(b),
-        Json::Number(n) => n.as_f64().map(Value::Number).unwrap_or_else(|| Value::Error("숫자가 너무 커요".into())),
-        Json::String(s) => Value::guess(&s),
-        other => Value::Text(other.to_string()),
+        Json::Null => Err("값이 null 이에요".into()),
+        Json::Bool(b) => Ok(Value::Boolean(b)),
+        Json::Number(n) => n.as_f64().map(Value::Number).ok_or_else(|| "숫자가 너무 커요".into()),
+        Json::String(s) => Ok(Value::guess(&s)),
+        other => Ok(Value::Text(other.to_string())),
     }
 }
 
@@ -114,12 +114,12 @@ mod tests {
     #[test]
     fn extracts_values() {
         let json = r#"{"data":{"items":[{"value":"42"},{"value":true}],"name":"x"},"list":[1,2]}"#;
-        assert_eq!(extract(json, "data.items[0].value"), Value::Number(42.0));
-        assert_eq!(extract(json, "data.items[1].value"), Value::Boolean(true));
-        assert_eq!(extract(json, "list"), Value::Text("[1,2]".into()));
-        assert!(!extract(json, "data.nope").is_good());
-        assert!(!extract("not json", "a").is_good());
-        assert_eq!(extract(" 12.5\n", ""), Value::Number(12.5));
-        assert_eq!(extract("\"hello\"", ""), Value::Text("hello".into()));
+        assert_eq!(extract(json, "data.items[0].value"), Ok(Value::Number(42.0)));
+        assert_eq!(extract(json, "data.items[1].value"), Ok(Value::Boolean(true)));
+        assert_eq!(extract(json, "list"), Ok(Value::Text("[1,2]".into())));
+        assert!(extract(json, "data.nope").is_err());
+        assert!(extract("not json", "a").is_err());
+        assert_eq!(extract(" 12.5\n", ""), Ok(Value::Number(12.5)));
+        assert_eq!(extract("\"hello\"", ""), Ok(Value::Text("hello".into())));
     }
 }

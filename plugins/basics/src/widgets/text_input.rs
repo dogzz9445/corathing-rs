@@ -5,10 +5,10 @@ use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Window, div};
+use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Window, div};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, flag, note_el, text, watch};
+use super::common::{binding_note, flag, note_el, text, watch, with_age};
 
 pub struct TextInputFactory;
 
@@ -88,17 +88,42 @@ impl TextInputWidget {
 impl Render for TextInputWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (accent, muted, danger) = (theme.primary, theme.muted_foreground, theme.danger);
+        let (accent, on_accent, muted, danger) = (theme.primary, theme.primary_foreground, theme.muted_foreground, theme.danger);
         let point = text(&self.state, "point");
         let target = point.clone().or_else(|| text(&self.state, "action"));
         let note = binding_note(&self.binding, target.as_deref(), "값이나 할 일");
-        let current = point.as_ref().and_then(|p| {
-            let b = self.binding.as_ref()?;
-            let info = b.point(p, cx);
-            Some(live::format(b.latest(p, cx).as_ref(), info.and_then(|i| i.unit).as_deref(), None))
+        let bound = point.as_ref().and_then(|p| Some((self.binding.as_ref()?, p)));
+        let info = bound.and_then(|(b, p)| b.point(p, cx));
+        let latest = bound.and_then(|(b, p)| b.latest(p, cx));
+        let stale = bound.and_then(|(b, p)| b.stale_note(p, cx));
+        let current_color = if stale.is_some() { muted } else { accent };
+        let current = bound.map(|_| with_age(live::format(latest.as_ref(), info.as_ref().and_then(|i| i.unit.as_deref()), None), stale));
+        // 넣을 수 있는 값이 정해져 있으면(OBS 장면 등) 적지 않고 고른다.
+        let choices = info.as_ref().map(|i| i.choices.clone()).unwrap_or_default();
+        let picker = (!choices.is_empty()).then(|| {
+            let now = latest.as_ref().map(live::Value::to_arg);
+            div().flex().flex_wrap().gap_1().children(choices.into_iter().map(|choice| {
+                let on = now.as_deref() == Some(choice.value.as_str());
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(accent).text_color(on_accent))
+                    .when(!on, |d| d.border_1().border_color(muted.opacity(0.4)).hover(|d| d.opacity(0.8)))
+                    .child(choice.name)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                            this.send(choice.value.clone(), cx);
+                            cx.notify();
+                        }),
+                    )
+            }))
         });
         let label = text(&self.state, "label")
-            .or_else(|| point.as_ref().and_then(|p| self.binding.as_ref()?.point(p, cx).map(|i| i.name)))
+            .or_else(|| info.map(|i| i.name))
             .unwrap_or_else(|| "글 입력".into());
         div()
             .size_full()
@@ -111,9 +136,12 @@ impl Render for TextInputWidget {
                     .justify_between()
                     .text_xs()
                     .child(div().text_color(muted).child(label))
-                    .children(current.map(|c| div().text_color(accent).truncate().child(c))),
+                    .children(current.map(|c| div().text_color(current_color).truncate().child(c))),
             )
-            .child(Input::new(&self.input).small())
+            .map(|d| match picker {
+                Some(picker) => d.child(picker),
+                None => d.child(Input::new(&self.input).small()),
+            })
             .children(note_el(note, muted))
             .child(
                 div().id("text-input-log").flex_1().overflow_y_scroll().flex().flex_col().children(

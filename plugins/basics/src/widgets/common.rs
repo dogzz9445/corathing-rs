@@ -24,6 +24,17 @@ pub fn watch<T: 'static>(binding: &Option<Binding>, cx: &mut Context<T>) {
     }
 }
 
+/// 옛 값을 보이는 부분의 흐린 정도.
+pub const STALE_OPACITY: f32 = 0.45;
+
+/// 옛 값이면 글 뒤에 언제 것인지 붙인다: "거실 장치 · 3분 전".
+pub fn with_age(text: String, stale: Option<String>) -> String {
+    match stale {
+        Some(age) => format!("{text} · {age}"),
+        None => text,
+    }
+}
+
 /// 연결이 비었거나 데이터소스가 없을 때 보여 줄 말.
 pub fn binding_note(binding: &Option<Binding>, need: Option<&str>, what: &str) -> Option<String> {
     match binding {

@@ -12,16 +12,15 @@ use corathing_sdk::corathing_core::http_line::{self, RequestLine};
 use corathing_sdk::corathing_core::link::{DevicePoint, DevicePoints};
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, Value, ValueKind, actions,
+    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, ONLINE, PointInfo, STATUS, Value, ValueKind, actions,
 };
 use gpui_kit::{App, AsyncApp, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{SEND, STATUS, arg, fifty, five, first_config, next_config, ten, truncate};
+use super::common::{SEND, arg, fifty, five, first_config, fresh_for, link_down, link_up, next_config, ten, truncate};
 use super::device_points::{POINTS, edit_points, point_items, points_collection, settable_value};
 
-const ONLINE: &str = "online";
 const RESPONSE: &str = "response";
 const RESERVED: [&str; 3] = [ONLINE, STATUS, RESPONSE];
 /// `response` 포인트에 남길 최대 글자 수.
@@ -81,13 +80,15 @@ struct HttpDeviceSource {
     poll: Option<Task<()>>,
 }
 
-/// 요청 하나를 보내고 결과를 hub 에 낸다. `then` 은 성공했을 때 이어서 보낼 요청 줄.
+/// 요청 하나를 보내고 결과를 hub 에 낸다. `query` 는 이 요청이 장치 포인트를 묻는 것이면 그 물음,
+/// `then` 은 성공했을 때 이어서 물을 것.
 fn send_request(
     line: RequestLine,
+    query: Option<String>,
     config: &DeviceConfig,
     devices: Rc<RefCell<DevicePoints>>,
     hub: Entity<Hub>,
-    then: Option<RequestLine>,
+    then: Option<String>,
     cx: &mut AsyncApp,
 ) -> Task<()> {
     let url = line.resolve(&config.base_url);
@@ -109,25 +110,27 @@ fn send_request(
             .await;
         let ok = matches!(&result, Ok(r) if r.status < 400);
         let mut updates = Vec::new();
-        match result {
+        let link = match result {
             Ok(r) => {
-                updates.push((ONLINE.to_string(), Value::Boolean(true)));
-                updates.push((STATUS.to_string(), Value::Text(format!("{} {}", r.status, if r.status < 400 { "OK" } else { "오류" }))));
-                updates.push((RESPONSE.to_string(), Value::Text(truncate(&r.body, MAX_RESPONSE))));
-                if r.status < 400 {
+                updates.push((RESPONSE.to_string(), Ok(Value::Text(truncate(&r.body, MAX_RESPONSE)))));
+                if ok {
                     updates.extend(devices.borrow().read(&r.body));
+                } else if let Some(query) = &query {
+                    updates.extend(devices.borrow().asked_by(query).into_iter().map(|id| (id, Err(format!("HTTP {}", r.status)))));
                 }
+                link_up(format!("{} {}", r.status, if ok { "OK" } else { "오류" }))
             }
-            Err(e) => {
-                updates.push((ONLINE.to_string(), Value::Boolean(false)));
-                updates.push((STATUS.to_string(), Value::Text(e)));
-            }
-        }
-        if hub.downgrade().update(cx, |hub, cx| hub.publish_all(updates, cx)).is_err() {
+            Err(e) => link_down(e),
+        };
+        let published = hub.downgrade().update(cx, |hub, cx| {
+            hub.set_link(link, cx);
+            hub.publish_results(updates, cx);
+        });
+        if published.is_err() {
             return;
         }
-        if ok && let Some(next) = then {
-            send_request(next, &config, devices, hub, None, cx).await;
+        if ok && let Some(query) = then && let Ok(line) = RequestLine::parse(&query) {
+            send_request(line, Some(query), &config, devices, hub, None, cx).await;
         }
     })
 }
@@ -140,7 +143,7 @@ impl HttpDeviceSource {
             PointInfo::new(STATUS, "상태", ValueKind::Text),
             PointInfo::new(RESPONSE, "마지막 응답", ValueKind::Text),
         ];
-        points.extend(devices.points());
+        points.extend(devices.points(fresh_for(self.config.poll_seconds, self.config.timeout_seconds)));
         let mut problems = devices.problems.clone();
         problems.extend(http_line::parse_headers(&self.config.headers).1);
         let items = point_items(&self.config.points);
@@ -169,7 +172,7 @@ impl HttpDeviceSource {
             loop {
                 for q in &queries {
                     if let Ok(line) = RequestLine::parse(q) {
-                        send_request(line, &config, devices.clone(), hub.clone(), None, cx).await;
+                        send_request(line, Some(q.clone()), &config, devices.clone(), hub.clone(), None, cx).await;
                     }
                 }
                 if seconds == 0 {
@@ -180,9 +183,9 @@ impl HttpDeviceSource {
         }));
     }
 
-    fn fire(&self, line: RequestLine, then: Option<RequestLine>, hub: &Entity<Hub>, cx: &mut App) {
+    fn fire(&self, line: RequestLine, query: Option<String>, then: Option<String>, hub: &Entity<Hub>, cx: &mut App) {
         let (config, devices, hub) = (self.config.clone(), self.devices.clone(), hub.clone());
-        cx.spawn(async move |cx| send_request(line, &config, devices, hub, then, cx).await).detach();
+        cx.spawn(async move |cx| send_request(line, query, &config, devices, hub, then, cx).await).detach();
     }
 
     fn set_point(&self, toggle: bool, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
@@ -210,10 +213,10 @@ impl HttpDeviceSource {
             hub.update(cx, |hub, cx| hub.publish_all([(point.clone(), value)], cx));
             None
         } else {
-            RequestLine::parse(&def.query).ok()
+            Some(def.query.clone()).filter(|q| !q.is_empty())
         };
         let text = format!("{} {}", line.method, line.target);
-        self.fire(line, then, hub, cx);
+        self.fire(line, None, then, hub, cx);
         ActionResult::ok_with(format!("{point}: {text}"))
     }
 }
@@ -243,7 +246,7 @@ impl DataSource for HttpDeviceSource {
                 Ok(line) => match line.resolve(&self.config.base_url) {
                     Ok(url) => {
                         let text = format!("{} {url}", line.method);
-                        self.fire(line, None, hub, cx);
+                        self.fire(line, None, None, hub, cx);
                         ActionResult::ok_with(text)
                     }
                     Err(e) => ActionResult::fail(e),
@@ -259,7 +262,7 @@ impl DataSource for HttpDeviceSource {
                 }
                 for q in &queries {
                     match RequestLine::parse(q) {
-                        Ok(line) => self.fire(line, None, hub, cx),
+                        Ok(line) => self.fire(line, Some(q.clone()), None, hub, cx),
                         Err(e) => return ActionResult::fail(e),
                     }
                 }
