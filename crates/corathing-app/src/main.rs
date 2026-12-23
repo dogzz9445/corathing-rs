@@ -47,6 +47,10 @@ fn main() {
         let widgets: Vec<_> = loaded.registry.widgets().iter().map(|w| w.key()).collect();
         println!("등록된 위젯: {}", widgets.join(", "));
         let ok = loaded.reports.iter().any(|r| matches!(r.outcome, plugins::Outcome::Loaded { .. }));
+        let make = corathing_sdk::poc::MAKE.lock().unwrap().expect("플러그인이 데이터소스를 넘기지 않았다");
+        let ran = corathing_sdk::poc::exercise(make());
+        println!("POC 본체에서 플러그인의 데이터소스: {ran:?}");
+        let ok = ok && ran.is_ok();
         std::process::exit(if ok { 0 } else { 1 });
     }
     let smoke = args.iter().any(|a| a == "--smoke");

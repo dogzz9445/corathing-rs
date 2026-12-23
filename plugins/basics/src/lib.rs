@@ -5,7 +5,7 @@
 mod sources;
 mod widgets;
 
-use corathing_sdk::{Plugin, Registry};
+use corathing_sdk::{Field, Plugin, Registry};
 
 use crate::sources::{apps, http_device, ical, link, metric, net_profiles, obs, system, todos, variables};
 use crate::widgets::{
@@ -20,6 +20,8 @@ impl Plugin for BasicsPlugin {
     }
 
     fn register(&self, registry: &mut Registry) {
+        *corathing_sdk::poc::MAKE.lock().unwrap() = Some(|| Box::new(Probe::default()));
+        println!("POC 플러그인 안에서: {:?}", in_plugin());
         registry.widget(memo::MemoFactory);
         registry.widget(todo::TodoFactory);
         registry.widget(timer::TimerFactory);
@@ -52,9 +54,117 @@ impl Plugin for BasicsPlugin {
 
 corathing_sdk::declare_plugin!(BasicsPlugin);
 
+use corathing_sdk::corathing_core::live::{ActionInfo, Args, PointInfo, Value, ValueKind};
+use corathing_sdk::corathing_runtime::{Command, Cx, Inputs, Job, Message, Now, PointRef, Reply, Runtime, Source, guard};
+use std::collections::HashMap;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::time::Duration;
+
+/// 새 방식의 데이터소스가 쓸 만한 것을 모두 한 번씩 써 본다.
+#[derive(Default)]
+struct Probe {
+    ticks: f64,
+    job: Option<Job>,
+    seen: HashMap<String, i64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+enum News {
+    Tick,
+    Slow(Result<f64, String>),
+}
+
+impl Source for Probe {
+    fn actions(&self) -> Vec<ActionInfo> {
+        vec![ActionInfo::new("slow", "느린 일", vec![Field::number("n", "수").range(0.0, 100.0)])]
+    }
+    fn start(&mut self, cx: &mut Cx) {
+        cx.state_mut().set_points(vec![PointInfo::new("ticks", "횟수", ValueKind::Number)]);
+        cx.after(Duration::from_millis(10), "tick");
+        let (outbox, stop) = (cx.outbox(), self.stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) && outbox.send(News::Tick) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+    }
+    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
+        if action == "boom" {
+            panic!("일부러 낸 오류");
+        }
+        let n = args["n"].to_arg();
+        self.job = Some(cx.start_job("하는 중"));
+        cx.work("slow", move || News::Slow(n.parse::<f64>().map(|n| n + 1.0).map_err(|e| e.to_string())));
+        Reply::Started
+    }
+    fn timer(&mut self, name: &str, cx: &mut Cx) {
+        self.seen.insert(name.into(), cx.now());
+        cx.after(Duration::from_millis(10), name);
+    }
+    fn received(&mut self, message: Message, cx: &mut Cx) {
+        match *message.downcast::<News>().expect("다른 종류의 소식") {
+            News::Tick => {
+                if self.seen.contains_key("tick") {
+                    self.ticks += 1.0;
+                    cx.publish("ticks", Value::Number(self.ticks));
+                }
+            }
+            News::Slow(result) => {
+                if let Some(job) = self.job.take() {
+                    job.finish_with(result.map(|n| n.to_string()), cx);
+                }
+            }
+        }
+    }
+}
+
+struct Double(PointRef);
+
+impl Source for Double {
+    fn inputs(&self) -> Vec<PointRef> {
+        vec![self.0.clone()]
+    }
+    fn start(&mut self, _cx: &mut Cx) {}
+    fn inputs_changed(&mut self, inputs: &Inputs, cx: &mut Cx) {
+        let value = inputs.fresh(&self.0).map(|v| Value::Number(v.as_f64() * 2.0)).ok_or("없음".to_string());
+        cx.publish_results([("value".to_string(), value)]);
+    }
+}
+
+/// 런타임까지 플러그인 안에서 만든다. JSON 도 여기서 쓴다.
+fn in_plugin() -> Result<String, String> {
+    let now = Now { utc: 0, elapsed: Duration::ZERO };
+    let mut rt = Runtime::new(now, || {});
+    rt.add("ds1", Box::new(corathing_probe_source()));
+    rt.add("ds2", Box::new(Double(PointRef::new("ds1", "n"))));
+    let command = serde_json::to_string(&Command::new("ds1", "none", Args::new())).map_err(|e| e.to_string())?;
+    let (_, status) = rt.command(serde_json::from_str(&command).map_err(|e| e.to_string())?);
+    let doubled = rt.snapshot("ds2").and_then(|s| s.latest("value").cloned());
+    let events = serde_json::to_string(&rt.take_events()).map_err(|e| e.to_string())?;
+    let caught = guard::catch(|| -> i32 { panic!("잡힘") });
+    let made = corathing_sdk::poc::exercise(Box::new(Probe::default()))?;
+    Ok(format!("{status:?} {doubled:?} {events} {caught:?} / {made}"))
+}
+
+struct Fixed;
+fn corathing_probe_source() -> Fixed {
+    Fixed
+}
+impl Source for Fixed {
+    fn start(&mut self, cx: &mut Cx) {
+        cx.publish("n", Value::Number(21.0));
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use corathing_sdk::{Field, FieldKind};
+    use corathing_sdk::FieldKind;
     use corathing_sdk::corathing_core::field::problems;
 
     use super::*;

@@ -285,3 +285,44 @@ mod tests {
         assert_eq!(fingerprint.len(), 16);
     }
 }
+
+/// 임시 확인용. 합치지 않는다.
+pub mod poc {
+    use std::sync::{Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    use corathing_core::live::{Value, args};
+    use corathing_runtime::{Command, Event, Now, Runtime, Source};
+
+    pub static MAKE: Mutex<Option<fn() -> Box<dyn Source>>> = Mutex::new(None);
+
+    /// 런타임을 진짜 시계로 돌린다. 부르는 쪽(본체, 플러그인)마다 한 번씩.
+    pub fn exercise(source: Box<dyn Source>) -> Result<String, String> {
+        let begin = Instant::now();
+        let now = move || Now { utc: crate::clock::now_utc(), elapsed: begin.elapsed() };
+        let (wake, woken) = mpsc::channel();
+        let wake = Mutex::new(wake);
+        let mut rt = Runtime::new(now(), move || {
+            let _ = wake.lock().unwrap().send(());
+        });
+        rt.add("ds1", source);
+        let (job, status) = rt.command(Command::new("ds1", "slow", args(&[("n", "41")])));
+        let mut ended = None;
+        while begin.elapsed() < Duration::from_secs(10) {
+            let _ = woken.recv_timeout(Duration::from_millis(20));
+            rt.pump(now());
+            for event in rt.take_events() {
+                if let Event::Finished { job: j, status, .. } = &event && *j == job {
+                    ended = Some(status.clone());
+                }
+            }
+            let ticks = rt.snapshot("ds1").unwrap().latest("ticks").cloned();
+            if let (Some(end), Some(Value::Number(n))) = (&ended, ticks) && n >= 3.0 {
+                rt.command(Command::new("ds1", "boom", Default::default()));
+                let broken = rt.take_events().into_iter().find(|e| matches!(e, Event::Broken { .. }));
+                return Ok(format!("{status:?} -> {end:?}, ticks {n}, {broken:?}"));
+            }
+        }
+        Err(format!("끝나지 않음: {ended:?}"))
+    }
+}
