@@ -6,18 +6,14 @@
 //! - 항목 목록: `upcoming` (다가오는 일정), `all` (달력 위젯용, 지난 한 달 포함), `events` (내가 적은 일정, 고칠 수 있음).
 //! - 액션: `refresh`, `export` (value: 파일 경로, 비우면 문서 폴더), `add`·`update`·`remove`·`duplicate` (내 일정).
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use corathing_sdk::corathing_core::ical::{self, Occurrence, SimpleEvent, VEvent, When};
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::Field;
-use corathing_sdk::live::{
-    ActionInfo, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, Job, Texts, Outcome, PointInfo, Value, ValueKind, actions, texts,
-};
-use gpui_kit::{App, Entity, Task};
+use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
+use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Texts, Value, ValueKind, actions, texts};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -151,7 +147,7 @@ fn fetch(source: &str) -> Result<String, String> {
 }
 
 /// 구독한 일정을 모두 읽는다. (일정, 읽은 곳마다 한 줄 상태)
-fn load(sources: &[String]) -> (Vec<VEvent>, Vec<String>) {
+fn load(sources: &[String]) -> Remote {
     let mut events = Vec::new();
     let mut notes = Vec::new();
     for (i, s) in sources.iter().enumerate() {
@@ -266,25 +262,28 @@ impl DataSourceFactory for IcalFactory {
         }
         Ok(config)
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let mut source =
-            IcalSource { config: Rc::new(RefCell::new(first_config(config))), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
-        source.start(None, &hub, cx);
-        Box::new(source)
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        Some(Box::new(IcalSource { config: first_config(config), remote: Remote::default(), job: None }))
     }
 }
 
 struct IcalSource {
-    /// 구독을 읽는 작업과 1분마다 고치는 작업이 같이 본다. 따로 복사해 두면 그사이 적은 일정이 빠진다.
-    config: Rc<RefCell<Config>>,
-    /// 구독에서 읽은 일정과 상태 줄.
-    remote: Rc<RefCell<(Vec<VEvent>, Vec<String>)>>,
-    task: Option<Task<()>>,
-    tick: Option<Task<()>>,
+    config: Config,
+    remote: Remote,
+    /// 다음 읽기의 결과를 기다리는 일.
+    job: Option<Job>,
 }
 
-fn publish(config: &Config, remote: &(Vec<VEvent>, Vec<String>), hub: &Entity<Hub>, cx: &mut App) {
-    let now = corathing_sdk::clock::now_utc();
+/// 구독에서 읽은 일정과, 읽은 곳마다 한 줄 상태.
+type Remote = (Vec<VEvent>, Vec<String>);
+
+/// 구독을 뒤에서 읽는 일과 다음에 읽을 때를 알리는 알람의 이름.
+const LOAD: &str = "load";
+/// 1분마다 "다음 일정까지" 와 오늘·내일 표시를 고치는 알람.
+const TICK: &str = "tick";
+
+fn publish(config: &Config, remote: &Remote, cx: &mut Cx) {
+    let now = cx.now();
     let offset = corathing_sdk::clock::local_offset();
     let mut events = remote.0.clone();
     events.extend(config.events.iter().filter_map(MyEvent::to_vevent));
@@ -336,40 +335,39 @@ fn publish(config: &Config, remote: &(Vec<VEvent>, Vec<String>), hub: &Entity<Hu
         })
         .collect();
     let text = Field::text;
-    hub.update(cx, |hub, cx| {
-        hub.state.set_points(vec![
-            PointInfo::new("next", "다음 일정", ValueKind::Text),
-            PointInfo::new("next_title", "다음 일정 제목", ValueKind::Text),
-            PointInfo::new("next_time", "다음 일정 시각", ValueKind::Text),
-            PointInfo::new("next_start", "다음 일정 시작", ValueKind::Time),
-            PointInfo::new("next_in_minutes", "다음 일정까지", ValueKind::Number).unit("분"),
-            PointInfo::new("today_count", "오늘 남은 일정", ValueKind::Number),
-            PointInfo::new("upcoming_count", "다가오는 일정", ValueKind::Number),
-            PointInfo::new("status", "상태", ValueKind::Text),
-        ]);
-        let view = |id: &str, name: &str| CollectionInfo {
-            id: id.into(),
-            name: name.into(),
-            fields: vec![text("when", "언제"), text("location", "장소"), text("date", "날짜"), text("end_date", "끝 날짜")],
+    let state = cx.state_mut();
+    state.set_points(vec![
+        PointInfo::new("next", "다음 일정", ValueKind::Text),
+        PointInfo::new("next_title", "다음 일정 제목", ValueKind::Text),
+        PointInfo::new("next_time", "다음 일정 시각", ValueKind::Text),
+        PointInfo::new("next_start", "다음 일정 시작", ValueKind::Time),
+        PointInfo::new("next_in_minutes", "다음 일정까지", ValueKind::Number).unit("분"),
+        PointInfo::new("today_count", "오늘 남은 일정", ValueKind::Number),
+        PointInfo::new("upcoming_count", "다가오는 일정", ValueKind::Number),
+        PointInfo::new("status", "상태", ValueKind::Text),
+    ]);
+    let view = |id: &str, name: &str| CollectionInfo {
+        id: id.into(),
+        name: name.into(),
+        fields: vec![text("when", "언제"), text("location", "장소"), text("date", "날짜"), text("end_date", "끝 날짜")],
+        item_actions: vec![],
+        editable: false,
+    };
+    state.set_collections(vec![
+        view(UPCOMING, "다가오는 일정"),
+        view(ALL, "달력용 일정 (지난 한 달 포함)"),
+        CollectionInfo {
+            id: EVENTS.into(),
+            name: "내가 적은 일정".into(),
+            fields: vec![text("title", "제목"), text("date", "날짜 (2026-12-24)"), text("start", "시작 (15:30)"), text("end", "끝"), text("location", "장소")],
             item_actions: vec![],
-            editable: false,
-        };
-        hub.state.set_collections(vec![
-            view(UPCOMING, "다가오는 일정"),
-            view(ALL, "달력용 일정 (지난 한 달 포함)"),
-            CollectionInfo {
-                id: EVENTS.into(),
-                name: "내가 적은 일정".into(),
-                fields: vec![text("title", "제목"), text("date", "날짜 (2026-12-24)"), text("start", "시작 (15:30)"), text("end", "끝"), text("location", "장소")],
-                item_actions: vec![],
-                editable: true,
-            },
-        ]);
-        hub.state.set_items(UPCOMING, upcoming_items);
-        hub.state.set_items(ALL, all_items);
-        hub.state.set_items(EVENTS, my_items);
-        hub.publish_all(updates, cx);
-    });
+            editable: true,
+        },
+    ]);
+    state.set_items(UPCOMING, upcoming_items);
+    state.set_items(ALL, all_items);
+    state.set_items(EVENTS, my_items);
+    cx.publish_results(updates.into_iter().map(|(point, value)| (point, Ok(value))));
 }
 
 fn default_export_path() -> std::path::PathBuf {
@@ -379,47 +377,32 @@ fn default_export_path() -> std::path::PathBuf {
 }
 
 impl IcalSource {
-    /// `job` 은 첫 번째 읽기의 결과를 기다리는 일.
-    fn start(&mut self, mut job: Option<Job>, hub: &Entity<Hub>, cx: &mut App) {
-        self.remote.replace((Vec::new(), Vec::new()));
-        self.republish(hub, cx);
-        let sources = self.config.borrow().sources.clone();
-        if sources.is_empty() && let Some(job) = job.take() {
+    /// 읽어 둔 구독을 버리고 지금 설정으로 바로 다시 읽는다.
+    fn reload(&mut self, cx: &mut Cx) {
+        self.remote = Remote::default();
+        self.republish(cx);
+        cx.cancel_timer(LOAD);
+        cx.cancel_work(LOAD);
+        if !self.config.sources.is_empty() {
+            self.load(cx);
+        } else if let Some(job) = self.job.take() {
             job.done("구독 주소가 없어요", cx);
         }
-        self.task = (!sources.is_empty()).then(|| {
-            let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
-            cx.spawn(async move |cx| {
-                loop {
-                    let s = sources.clone();
-                    let loaded = cx.background_executor().spawn(async move { load(&s) }).await;
-                    remote.replace(loaded);
-                    cx.update(|cx| publish(&config.borrow(), &remote.borrow(), &hub, cx));
-                    if let Some(job) = job.take() {
-                        job.done(remote.borrow().1.join(" / "), cx);
-                    }
-                    let minutes = config.borrow().refresh_minutes.clamp(1, 1440);
-                    cx.background_executor().timer(Duration::from_secs(minutes * 60)).await;
-                }
-            })
-        });
+    }
+
+    fn load(&self, cx: &mut Cx) {
+        let sources = self.config.sources.clone();
+        cx.work(LOAD, move || load(&sources));
     }
 
     /// 지금 설정과 읽어 둔 구독으로 다시 낸다 (구독은 다시 읽지 않는다).
-    fn republish(&mut self, hub: &Entity<Hub>, cx: &mut App) {
-        publish(&self.config.borrow(), &self.remote.borrow(), hub, cx);
-        // 1분마다 "다음 일정까지" 와 오늘·내일 표시를 고친다.
-        let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
-        self.tick = Some(cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(60)).await;
-                cx.update(|cx| publish(&config.borrow(), &remote.borrow(), &hub, cx));
-            }
-        }));
+    fn republish(&self, cx: &mut Cx) {
+        publish(&self.config, &self.remote, cx);
+        cx.after(Duration::from_secs(60), TICK);
     }
 
-    fn export(&self, path: &str) -> Outcome {
-        let config = self.config.borrow();
+    fn export(&self, path: &str, now: i64) -> Reply {
+        let config = &self.config;
         let path = if path.trim().is_empty() {
             if config.export_path.trim().is_empty() { default_export_path() } else { config.export_path.trim().into() }
         } else {
@@ -439,17 +422,17 @@ impl IcalSource {
             .zip(&dates)
             .map(|((e, uid), (date, start, end))| SimpleEvent { uid, title: &e.title, date: *date, start: *start, end: *end, location: &e.location })
             .collect();
-        let stamp = DateTime::from_timestamp(corathing_sdk::clock::now_utc(), 0).map(|d| d.naive_utc()).unwrap_or_default();
+        let stamp = DateTime::from_timestamp(now, 0).map(|d| d.naive_utc()).unwrap_or_default();
         let text = ical::write("Corathing 일정", &events, stamp);
         match std::fs::write(&path, text) {
-            Ok(()) => Outcome::done_with(format!("{}개를 {} 에 내보냈어요", events.len(), path.display())),
-            Err(e) => Outcome::fail(format!("{} 에 쓰지 못했어요: {e}", path.display())),
+            Ok(()) => Reply::done_with(format!("{}개를 {} 에 내보냈어요", events.len(), path.display())),
+            Err(e) => Reply::fail(format!("{} 에 쓰지 못했어요: {e}", path.display())),
         }
     }
 
     fn edit(&mut self, action: &str, args: &Args) -> Option<Result<(), String>> {
         let item = arg(args, actions::ITEM);
-        let events = &mut self.config.borrow_mut().events;
+        let events = &mut self.config.events;
         let index = events.iter().position(|e| e.id == item);
         let next_id = |events: &[MyEvent]| ids::next("e", events.iter().map(|e| e.id.as_str()));
         let apply = |e: &mut MyEvent, fields: &Texts| {
@@ -496,49 +479,68 @@ impl IcalSource {
     }
 }
 
-impl DataSource for IcalSource {
+impl Source for IcalSource {
+    fn start(&mut self, cx: &mut Cx) {
+        self.reload(cx);
+    }
+
+    fn timer(&mut self, name: &str, cx: &mut Cx) {
+        match name {
+            LOAD => self.load(cx),
+            _ => self.republish(cx),
+        }
+    }
+
+    fn received(&mut self, message: Message, cx: &mut Cx) {
+        let Ok(remote) = message.downcast::<Remote>() else { return };
+        self.remote = *remote;
+        publish(&self.config, &self.remote, cx);
+        if let Some(job) = self.job.take() {
+            job.done(self.remote.1.join(" / "), cx);
+        }
+        cx.after(Duration::from_secs(self.config.refresh_minutes.clamp(1, 1440) * 60), LOAD);
+    }
+
     fn actions(&self) -> Vec<ActionInfo> {
         vec![ActionInfo::new(actions::REFRESH, "지금 다시 읽기", vec![]), ActionInfo::new(EXPORT, "내 일정을 .ics 로 내보내기", vec![Field::text(actions::VALUE, "파일 (비우면 설정의 내보낼 파일)")])]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
         if let Some(result) = self.edit(action, args) {
-            return match result {
-                Ok(()) => {
-                    self.republish(hub, cx);
-                    Outcome::done()
-                }
-                Err(e) => Outcome::fail(e),
-            };
+            if result.is_ok() {
+                self.republish(cx);
+            }
+            return result.map(|()| None).into();
         }
         match action {
             actions::REFRESH => {
-                let job = hub.update(cx, |hub, cx| hub.start_job("다시 읽는 중", cx));
-                let outcome = job.outcome();
-                self.start(Some(job), hub, cx);
-                outcome
+                self.job = Some(cx.start_job("다시 읽는 중"));
+                self.reload(cx);
+                Reply::Started
             }
-            EXPORT => self.export(&arg(args, actions::VALUE)),
-            _ => Outcome::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+            EXPORT => self.export(&arg(args, actions::VALUE), cx.now()),
+            _ => Reply::fail(format!("'{action}' 는 할 수 없는 일이에요")),
         }
     }
 
     fn config(&self) -> Option<Json> {
-        serde_json::to_value(&*self.config.borrow()).ok()
+        serde_json::to_value(&self.config).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-        let mut next: Config = next_config(config, &*self.config.borrow());
-        let previous = self.config.take();
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
+        let mut next: Config = next_config(config, &self.config);
+        let previous = std::mem::take(&mut self.config);
         if next.events.is_empty() {
             next.events = previous.events;
         }
         let reload = next.sources != previous.sources || next.refresh_minutes != previous.refresh_minutes;
-        self.config.replace(next);
+        self.config = next;
         if reload {
-            self.start(None, hub, cx);
+            // 앞의 주소에서 읽던 결과를 기다리던 일은 끝을 알 수 없다.
+            self.job = None;
+            self.reload(cx);
         } else {
-            self.republish(hub, cx);
+            self.republish(cx);
         }
     }
 }

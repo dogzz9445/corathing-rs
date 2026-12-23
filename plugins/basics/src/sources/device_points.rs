@@ -3,8 +3,7 @@
 
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::corathing_core::link::{self, DevicePoint, DevicePoints};
-use corathing_sdk::live::{Args, CollectionInfo, Hub, Item, Value, ValueKind, actions, texts};
-use gpui_kit::{App, Entity};
+use corathing_sdk::live::{Args, CollectionInfo, Item, LiveState, Value, ValueKind, actions, texts};
 
 use super::common::{arg, new_item_fields};
 use super::link::RESERVED;
@@ -91,8 +90,7 @@ pub fn settable_value(
     point: &str,
     toggle: bool,
     args: &Args,
-    hub: &Entity<Hub>,
-    cx: &App,
+    state: &LiveState,
 ) -> Result<(DevicePoint, String), String> {
     let Some(def) = devices.find(point) else {
         let own = devices.definitions().filter(|d| !d.set.is_empty()).map(|d| d.id.as_str());
@@ -105,7 +103,7 @@ pub fn settable_value(
     if def.kind != ValueKind::Boolean {
         return Err(format!("'{point}' 는 참거짓 포인트가 아니라 뒤집을 수 없어요"));
     }
-    match hub.read(cx).state.latest(point).and_then(Value::as_bool) {
+    match state.latest(point).and_then(Value::as_bool) {
         Some(current) => Ok((def.clone(), (!current).to_string())),
         None => Err(format!("'{point}' 의 지금 값을 아직 몰라요. set 으로 정해 주세요")),
     }
