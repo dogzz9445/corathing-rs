@@ -53,9 +53,9 @@ scripts/screenshot.sh docs/screenshots           # 리눅스 가상 화면에서
 
 - 화면과 상관없는 규칙(배치 계산, 값·글자 해석, id)은 `crates/corathing-core` 에 두고 거기서 테스트한다.
 - 데이터소스를 돌리는 규칙(차례, 알람, 뒤에서 하는 일, 묻기, 다른 데이터소스의 값 받기)은 `crates/corathing-runtime`. 여기는 GPUI 를 쓰지 않고, 시각은 밖에서 받아 가짜 시계로 테스트한다.
-  앱은 아직 이것으로 데이터소스를 돌리지 않는다. 옮기는 차례는 백로그 "데이터소스 런타임 떼어 내기".
+  화면과 잇는 곳은 `corathing-sdk` 의 `engine.rs` 하나다. 아직 옮기지 않은 데이터소스는 예전 방식(`DataSource`)으로 돈다. 옮기는 차례는 백로그 "데이터소스 런타임 떼어 내기".
 - 플러그인이 쓰는 것은 `crates/corathing-sdk`, 창과 저장은 `crates/corathing-app`.
-- 위젯과 데이터소스는 `plugins/basics/src/widgets/`, `sources/` 에 파일 하나씩 만들고 `lib.rs` 에 등록한다. 겹치는 코드는 `common.rs` 로 모은다.
+- 위젯과 데이터소스는 `plugins/basics/src/widgets/`, `sources/` 에 파일 하나씩 만들고 `lib.rs` 에 등록한다. 새 데이터소스는 `DataSourceFactory::source` 로 만든다(`variables.rs` 참고). `create` 는 예전 방식이라 새로 쓰지 않는다. 겹치는 코드는 `common.rs` 로 모은다.
 - 자세한 구조는 README "구조", 규약은 README "플러그인 규약".
 
 ## 이미 한 번 걸린 함정
@@ -64,6 +64,7 @@ scripts/screenshot.sh docs/screenshots           # 리눅스 가상 화면에서
   직접 부르면 리눅스에서는 되고 윈도우에서만 플러그인 DLL 이 열리지 않는다(os error 127). `windows` CI 가 통과해야 확인된 것이다.
 - **SDK, core, runtime 을 고치면 플러그인도 다시 빌드한다.** ABI 줄에 소스 지문이 들어 있어서 `cargo run -p corathing-app` 만 하면 옛 플러그인이 거절된다. `cargo build --workspace` 를 먼저 한다.
 - SDK 는 dylib 이고 `prefer-dynamic` 으로 링크한다. 실행 파일만 옮기면 안 돌아간다.
+- `cargo test` 는 시험용 기능(`test-support`)을 켠 SDK 를 `target/debug` 에 덮어쓴다. 테스트한 뒤 앱을 켤 때는 실행 파일을 바로 부르지 말고 `cargo run` 이나 `cargo build --workspace` 를 거친다. 그러면 제 것으로 돌아온다.
 - `gpui-kit` 과 rustc 는 버전을 고정해 뒀다. 올리는 것은 따로 PR 로 한다.
 - 위젯·데이터소스의 key(`basics.memo`)와 데이터소스 id 는 저장 파일에 들어간다. key 는 바꾸지 않고, 지운 id 는 다시 쓰지 않는다.
 - 설정은 `sources/common.rs` 의 `read_config` 로 읽는다. 통째로 읽다 실패하면 기본값으로 바꾸는 방식은 사용자의 설정을 모두 지웠다.

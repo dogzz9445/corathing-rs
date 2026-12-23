@@ -125,6 +125,17 @@ impl Job {
         self.finish(State::Is(Status::Cancelled), cx);
     }
 
+    /// 끝난 상태를 그대로 알린다.
+    pub(crate) fn end<C: AppContext>(self, status: Status, cx: &mut C) {
+        self.finish(State::Is(status), cx);
+    }
+
+    /// 하는 동안 보일 글을 바꾼다.
+    pub(crate) fn renote<C: AppContext>(&self, note: String, cx: &mut C) {
+        *self.state.borrow_mut() = State::Is(Status::Running(note));
+        let _ = self.hub.update(cx, |_, cx| cx.notify());
+    }
+
     /// 다른 일의 결과를 그대로 따른다.
     pub(crate) fn follow<C: AppContext>(self, outcome: Outcome, cx: &mut C) {
         self.finish(State::Same(outcome), cx);

@@ -285,7 +285,8 @@ impl ObsSource {
         let history = self.config.history.clamp(2, 1000);
         hub.update(cx, |hub, cx| {
             hub.state.set_points(points);
-            hub.state.set_choices(SCENE, scene_choices(hub.state.latest(SCENES)));
+            let choices = scene_choices(hub.state.latest(SCENES));
+            hub.state.set_choices(SCENE, choices);
             hub.state.set_history_capacity(history);
             hub.state.set_collections(vec![CollectionInfo {
                 id: INPUTS.into(),

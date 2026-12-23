@@ -1,8 +1,8 @@
 //! 변수 데이터소스: 직접 정한 값 (C# 판 Variables). 규칙은 `corathing_core::variables` 에 있다.
 
 use corathing_sdk::corathing_core::variables::{self, Variables};
-use corathing_sdk::live::{ActionInfo, Args, DataSource, DataSourceFactory, Hub, Outcome, Value, actions, texts};
-use gpui_kit::{App, Entity};
+use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, Value, actions, texts};
 use serde_json::Value as Json;
 
 use super::common::{arg, first_config, next_config};
@@ -25,11 +25,8 @@ impl DataSourceFactory for VariablesFactory {
     fn default_config(&self) -> Json {
         serde_json::to_value(Variables::default()).unwrap_or_default()
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let data: Variables = first_config(config);
-        let source = VariablesSource { data };
-        source.publish(&hub, cx);
-        Box::new(source)
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        Some(Box::new(VariablesSource { data: first_config(config) }))
     }
 }
 
@@ -38,23 +35,24 @@ struct VariablesSource {
 }
 
 impl VariablesSource {
-    fn publish(&self, hub: &Entity<Hub>, cx: &mut App) {
+    fn publish(&self, cx: &mut Cx) {
         let mut problems = Vec::new();
         let valid: Vec<(String, Result<Value, String>)> =
             self.data.valid(&mut problems).into_iter().map(|v| (v.id.clone(), v.current())).collect();
-        let points = self.data.points();
-        let items = self.data.items();
-        hub.update(cx, |hub, cx| {
-            hub.state.set_points(points);
-            hub.state.set_collections(vec![Variables::collection()]);
-            hub.state.set_items(variables::COLLECTION, items);
-            hub.state.status = (!problems.is_empty()).then(|| problems.join(" / "));
-            hub.publish_results(valid, cx);
-        });
+        let state = cx.state_mut();
+        state.set_points(self.data.points());
+        state.set_collections(vec![Variables::collection()]);
+        state.set_items(variables::COLLECTION, self.data.items());
+        state.status = (!problems.is_empty()).then(|| problems.join(" / "));
+        cx.publish_results(valid);
     }
 }
 
-impl DataSource for VariablesSource {
+impl Source for VariablesSource {
+    fn start(&mut self, cx: &mut Cx) {
+        self.publish(cx);
+    }
+
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
             ActionInfo::set("값 바꾸기"),
@@ -62,7 +60,7 @@ impl DataSource for VariablesSource {
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
         // 항목 목록의 기본 동작(toggle)은 item 인자로 온다.
         let point = &arg(args, if args.contains_key(actions::POINT) { actions::POINT } else { actions::ITEM });
         let result = match action {
@@ -76,21 +74,18 @@ impl DataSource for VariablesSource {
             actions::REFRESH => Ok(None),
             other => Err(format!("'{other}' 는 변수가 할 수 없는 일이에요")),
         };
-        match result {
-            Ok(message) => {
-                self.publish(hub, cx);
-                Outcome::Done(message)
-            }
-            Err(e) => Outcome::fail(e),
+        if result.is_ok() {
+            self.publish(cx);
         }
+        result.into()
     }
 
     fn config(&self) -> Option<Json> {
         serde_json::to_value(&self.data).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         self.data = next_config(config, &self.data);
-        self.publish(hub, cx);
+        self.publish(cx);
     }
 }

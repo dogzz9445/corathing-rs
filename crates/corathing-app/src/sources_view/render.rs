@@ -191,8 +191,24 @@ impl SourcesView {
             .children(self.name.as_ref().map(|name| labeled("이름", 60.0, input(name), p)))
             .children(inputs)
             .children(choices)
+            .children(self.stopped_row(id, p, cx))
             .children(state.link().trouble().map(str::to_string).into_iter().chain(state.status.clone()).map(|text| div().text_xs().text_color(p.warning).child(text)))
             .child(div().flex().justify_end().child(remove))
+    }
+
+    /// 오류로 멈춘 데이터소스를 다시 켜는 버튼. 까닭은 바로 아래 상태 줄에 나온다.
+    fn stopped_row(&self, id: &str, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let source = id.to_string();
+        data_sources::is_stopped(id, cx).then(|| {
+            let button = action_pill("다시 켜기", p.accent, p).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
+                    data_sources::restart(&source, cx);
+                    cx.notify();
+                }),
+            );
+            div().flex().child(button)
+        })
     }
 
     /// 비밀 값 한 칸: 저장된 값은 알아볼 만큼만 보이고, 새로 적거나 지울 수 있다.

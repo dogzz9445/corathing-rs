@@ -82,6 +82,12 @@ impl Reply {
     }
 }
 
+impl From<Result<Option<String>, String>> for Reply {
+    fn from(result: Result<Option<String>, String>) -> Self {
+        result.map_or_else(Reply::Failed, Reply::Done)
+    }
+}
+
 /// 뒤에서 온 소식. 종류는 데이터소스가 정한다.
 pub type Message = Box<dyn Any + Send>;
 
