@@ -76,15 +76,14 @@ pub fn start_all(ws: &Workspace, registry: Rc<Registry>, secrets: Secrets, cx: &
     live::bump_generation(cx);
 }
 
-/// 옛 값이 있는 데이터소스를 10초마다 다시 그리게 한다. 새 값이 오지 않아도 값이 낡고 "3분 전" 이 바뀐다.
+/// 옛 값이 있거나 끝을 알리지 않은 일이 있는 데이터소스를 10초마다 다시 그리게 한다. 새 값이 오지 않아도 "3분 전" 은 바뀐다.
 fn keep_ages_fresh(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
             cx.update(|cx| {
-                let now = corathing_sdk::clock::now_utc();
                 let hubs: Vec<Entity<Hub>> = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.hub.clone()).collect()).unwrap_or_default();
-                for hub in hubs.into_iter().filter(|h| h.read(cx).state.any_stale(now)).collect::<Vec<_>>() {
+                for hub in hubs.into_iter().filter(|h| h.read(cx).needs_redraw()).collect::<Vec<_>>() {
                     hub.update(cx, |_, cx| cx.notify());
                 }
             });

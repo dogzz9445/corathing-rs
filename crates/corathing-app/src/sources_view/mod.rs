@@ -4,13 +4,14 @@
 mod render;
 
 use corathing_sdk::{Field, FieldKind, SecretShape};
-use corathing_sdk::live::{self, Args, Hub, actions};
+use corathing_sdk::live::{self, ActionInfo, Args, Hub, Outcome, Value, actions};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, Global, SharedString, Subscription, Window, px, size};
 use serde_json::Value as Json;
 
 use crate::data_sources;
+use crate::field_form::FieldForm;
 
 #[derive(Default)]
 struct OpenSources(Option<AnyWindowHandle>);
@@ -64,6 +65,10 @@ pub struct SourcesView {
     rows: Vec<ItemRow>,
     add_open: bool,
     message: Option<SharedString>,
+    /// 마지막으로 시킨 일의 결과.
+    outcome: Option<Outcome>,
+    /// 인자를 적으려고 펼친 일.
+    action_form: Option<(String, Entity<FieldForm>)>,
     watch: Option<Subscription>,
 }
 
@@ -79,6 +84,7 @@ fn row_ids(hub: &Hub) -> Vec<(String, String)> {
 impl SourcesView {
     fn new(select: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::chrome::soften_border(window, cx);
+        crate::confirm::watch(cx);
         let mut this = Self {
             selected: None,
             name: None,
@@ -91,6 +97,8 @@ impl SourcesView {
             rows: Vec::new(),
             add_open: false,
             message: None,
+            outcome: None,
+            action_form: None,
             watch: None,
         };
         let first = select.or_else(|| live::list(cx).first().map(|(id, _, _)| id.clone()));
@@ -106,6 +114,8 @@ impl SourcesView {
         }
         self.selected = Some(id.clone());
         self.message = None;
+        self.outcome = None;
+        self.action_form = None;
         let name = live::name(cx, &id).unwrap_or_default();
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("이름").default_value(name));
         let watched = id.clone();
@@ -251,26 +261,37 @@ impl SourcesView {
     fn update_field(&mut self, row: usize, source: &str, field: &str, value: String, cx: &mut Context<Self>) {
         let Some(item) = self.rows.get(row).map(|r| r.item.clone()) else { return };
         let mut args = Args::new();
-        args.insert(actions::ITEM.into(), item);
-        args.insert(field.into(), value.clone());
-        let result = live::invoke(cx, source, actions::UPDATE, &args);
-        if result.ok {
+        args.insert(actions::ITEM.into(), Value::Text(item));
+        args.insert(field.into(), Value::Text(value.clone()));
+        let outcome = live::invoke(cx, source, actions::UPDATE, &args);
+        let problem = outcome.problem();
+        if problem.is_none() {
             // id 를 바꿨으면 이 줄이 가리키는 항목도 바꾼다.
             if field == "id"
                 && let Some(r) = self.rows.get_mut(row)
             {
                 r.item = value.trim().to_string();
             }
-            self.message = None;
-        } else {
-            self.message = result.message.map(Into::into);
         }
+        self.outcome = None;
+        self.message = problem.map(Into::into);
         cx.notify();
     }
 
     fn run(&mut self, source: &str, action: &str, args: Args, cx: &mut Context<Self>) {
-        let result = live::invoke(cx, source, action, &args);
-        self.message = result.message.map(Into::into);
+        self.message = None;
+        self.outcome = Some(live::invoke(cx, source, action, &args));
+        cx.notify();
+    }
+
+    /// 인자가 있는 일을 펼치거나 접는다.
+    fn toggle_action(&mut self, source: &str, action: &ActionInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.action_form.take().is_some_and(|(id, _)| id == action.id);
+        if !open {
+            let (source, params) = (source.to_string(), action.params.clone());
+            let form = cx.new(|cx| FieldForm::new(source, params, &Json::Null, window, cx));
+            self.action_form = Some((action.id.clone(), form));
+        }
         cx.notify();
     }
 
@@ -287,6 +308,8 @@ impl SourcesView {
         self.name = None;
         self.pending = None;
         self.action_inputs.clear();
+        self.action_form = None;
+        self.outcome = None;
         self.config.clear();
         self.secrets.clear();
         self.rows.clear();

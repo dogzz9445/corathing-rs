@@ -13,6 +13,7 @@ pub use serde_json;
 
 pub mod clock;
 pub mod guard;
+mod jobs;
 pub mod live;
 pub mod net;
 pub mod system;
@@ -25,12 +26,12 @@ use gpui_kit::{AnyElement, App, Empty, Entity, EntityId, Render, View, ViewEleme
 
 /// 플러그인 규약 버전. `corathing_core::abi::PLUGIN_API_VERSION` 과 같아야 한다 (테스트가 확인).
 #[cfg(test)]
-const PLUGIN_API: &str = "3";
+const PLUGIN_API: &str = "4";
 
 /// `plugin_api|rustc|sdk|gpui_kit`. sdk 는 버전 번호에 소스 지문을 붙인 것이다 (`0.0.1+…`).
 /// 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
 pub const ABI_LINE: &str = concat!(
-    "3",
+    "4",
     "|",
     env!("CORATHING_RUSTC"),
     "|",
@@ -41,7 +42,7 @@ pub const ABI_LINE: &str = concat!(
 
 /// [`ABI_LINE`] 에 NUL 을 붙인 것. 진입점이 C 문자열로 돌려준다.
 pub const ABI_LINE_NUL: &str = concat!(
-    "3",
+    "4",
     "|",
     env!("CORATHING_RUSTC"),
     "|",

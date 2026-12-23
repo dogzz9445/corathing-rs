@@ -18,7 +18,7 @@ pub(super) enum Event {
     Connected,
     Failed(String),
     Event(Json),
-    Response { kind: String, tag: String, result: Result<Json, String> },
+    Response { id: String, kind: String, tag: String, result: Result<Json, String> },
 }
 
 /// 웹소켓 스레드. 연결부터 끝날 때까지.
@@ -104,7 +104,7 @@ pub(super) fn worker(config: ObsConfig, cmds: mpsc::Receiver<Cmd>, events: async
                     let id = d.get("requestId").and_then(Json::as_str).unwrap_or("").to_string();
                     let (kind, tag) = pending.remove(&id).unwrap_or_default();
                     let result = obs::check(&d).map(|_| d.get("responseData").cloned().unwrap_or(Json::Null));
-                    if !send(Event::Response { kind, tag, result }) {
+                    if !send(Event::Response { id, kind, tag, result }) {
                         socket.close();
                         return;
                     }

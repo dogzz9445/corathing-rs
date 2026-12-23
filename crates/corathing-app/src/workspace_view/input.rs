@@ -179,6 +179,13 @@ impl WorkspaceView {
     }
 
     pub(super) fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 묻는 동안에는 Esc 로 그만두는 것 말고는 받지 않는다.
+        if corathing_sdk::live::pending_question(cx).is_some() {
+            if event.keystroke.key == "escape" {
+                corathing_sdk::live::answer(false, cx);
+            }
+            return;
+        }
         // 카드 안의 입력칸이 키를 받고 있으면 건드리지 않는다.
         if !self.focus.is_focused(window) {
             return;

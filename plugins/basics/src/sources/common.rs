@@ -1,6 +1,6 @@
 //! 데이터소스들이 함께 쓰는 것: 인자 꺼내기, 설정 읽기와 기본값, 연결 상태 바꾸기.
 
-use corathing_sdk::live::{Args, Hub, Link, NEW_ITEM_NAME, actions};
+use corathing_sdk::live::{Args, Hub, Link, NEW_ITEM_NAME, Texts, Value, actions, texts};
 use gpui_kit::{App, Entity};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -9,14 +9,14 @@ use serde_json::{Map, Value as Json};
 /// 글자나 요청 하나를 보내는 액션.
 pub const SEND: &str = "send";
 
-/// 인자 하나. 없으면 빈 글자.
-pub fn arg<'a>(args: &'a Args, key: &str) -> &'a str {
-    args.get(key).map(String::as_str).unwrap_or("")
+/// 인자 하나를 글자로. 앞뒤 공백은 그대로 둔다. 없으면 빈 글자.
+pub fn arg(args: &Args, key: &str) -> String {
+    args.get(key).map(Value::to_arg).unwrap_or_default()
 }
 
 /// 새 항목을 더할 때 넘어온 필드들. 데이터소스 창이 채워 보내는 임시 이름과 목록 id 는 뺀다.
-pub fn new_item_fields(args: &Args) -> Args {
-    let mut fields = args.clone();
+pub fn new_item_fields(args: &Args) -> Texts {
+    let mut fields = texts(args);
     fields.retain(|k, v| k != actions::COLLECTION && k != "text" && !(k == "name" && v == NEW_ITEM_NAME));
     fields
 }

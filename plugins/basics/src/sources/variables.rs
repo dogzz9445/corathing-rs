@@ -1,8 +1,7 @@
 //! 변수 데이터소스: 직접 정한 값 (C# 판 Variables). 규칙은 `corathing_core::variables` 에 있다.
 
-use corathing_sdk::Field;
 use corathing_sdk::corathing_core::variables::{self, Variables};
-use corathing_sdk::live::{ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, Value, actions};
+use corathing_sdk::live::{ActionInfo, Args, DataSource, DataSourceFactory, Hub, Outcome, Value, actions, texts};
 use gpui_kit::{App, Entity};
 use serde_json::Value as Json;
 
@@ -60,22 +59,19 @@ impl DataSource for VariablesSource {
         vec![
             ActionInfo::set("값 바꾸기"),
             ActionInfo::toggle("켜고 끄기"),
-            ActionInfo::new(actions::ADD, "변수 추가", vec![Field::text("id", "id"), Field::text("name", "이름"), Field::text("kind", "종류 (숫자·글자·참거짓)"), Field::text("value", "값")]),
-            ActionInfo::new(actions::UPDATE, "변수 고치기", vec![Field::item(actions::ITEM, "변수", variables::COLLECTION)]),
-            ActionInfo::new(actions::REMOVE, "변수 지우기", vec![Field::item(actions::ITEM, "변수", variables::COLLECTION)]),
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         // 항목 목록의 기본 동작(toggle)은 item 인자로 온다.
-        let point = if args.contains_key(actions::POINT) { arg(args, actions::POINT) } else { arg(args, actions::ITEM) };
+        let point = &arg(args, if args.contains_key(actions::POINT) { actions::POINT } else { actions::ITEM });
         let result = match action {
-            actions::SET => self.data.set(point, arg(args, actions::VALUE)).map(|_| None),
+            actions::SET => self.data.set(point, &arg(args, actions::VALUE)).map(|_| None),
             actions::TOGGLE => self.data.toggle(point).map(|_| None),
-            actions::ADD => self.data.add(args).map(|id| Some(format!("'{id}' 를 더했어요"))),
-            actions::UPDATE => self.data.update(args).map(|_| None),
+            actions::ADD => self.data.add(&texts(args)).map(|id| Some(format!("'{id}' 를 더했어요"))),
+            actions::UPDATE => self.data.update(&texts(args)).map(|_| None),
             actions::REMOVE => {
-                if self.data.remove(arg(args, actions::ITEM)) { Ok(None) } else { Err("그런 변수가 없어요".into()) }
+                if self.data.remove(&arg(args, actions::ITEM)) { Ok(None) } else { Err("그런 변수가 없어요".into()) }
             }
             actions::REFRESH => Ok(None),
             other => Err(format!("'{other}' 는 변수가 할 수 없는 일이에요")),
@@ -83,9 +79,9 @@ impl DataSource for VariablesSource {
         match result {
             Ok(message) => {
                 self.publish(hub, cx);
-                message.map(ActionResult::ok_with).unwrap_or_else(ActionResult::ok)
+                Outcome::Done(message)
             }
-            Err(e) => ActionResult::fail(e),
+            Err(e) => Outcome::fail(e),
         }
     }
 

@@ -2,7 +2,7 @@
 //! "할 일 목록" 데이터소스에 붙이면 여러 위젯이 같은 목록을 본다. 붙이지 않으면 카드 안에 따로 저장한다.
 
 use corathing_sdk::corathing_core::todos;
-use corathing_sdk::live::{Args, Binding, actions};
+use corathing_sdk::live::{self, Binding, Outcome, actions};
 use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -11,7 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, SharedString, Window, div};
 use serde::{Deserialize, Serialize};
 
-use super::common::{state_object, watch};
+use super::common::{problem_el, state_object, watch};
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Item {
@@ -73,7 +73,7 @@ struct TodoWidget {
     items: Vec<Item>,
     binding: Option<Binding>,
     input: Entity<InputState>,
-    error: Option<SharedString>,
+    outcome: Option<Outcome>,
 }
 
 impl TodoWidget {
@@ -91,7 +91,7 @@ impl TodoWidget {
         })
         .detach();
         watch(&binding, cx);
-        Self { items, binding, input, error: None }
+        Self { items, binding, input, outcome: None }
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {
@@ -114,9 +114,7 @@ impl TodoWidget {
 
     fn run(&mut self, action: &str, pairs: &[(&str, &str)], cx: &mut Context<Self>) {
         let Some(b) = self.binding.clone() else { return };
-        let args: Args = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let result = b.invoke(action, &args, cx);
-        self.error = (!result.ok).then(|| result.message.unwrap_or_default().into());
+        self.outcome = Some(b.invoke(action, &live::args(pairs), cx));
     }
 
     fn add(&mut self, text: String, cx: &mut Context<Self>) {
@@ -181,7 +179,7 @@ impl Render for TodoWidget {
             .child(div().text_xs().text_color(muted).child(format!("남은 일 {left}개")))
             .children(missing.map(|m| div().text_xs().text_color(muted).child(m)))
             .child(div().id("todo-list").flex_1().overflow_y_scroll().children(lines))
-            .children(self.error.clone().map(|e| div().text_xs().text_color(danger).child(e)))
+            .children(problem_el(self.outcome.as_ref(), danger))
             .child(Input::new(&self.input).small())
     }
 }

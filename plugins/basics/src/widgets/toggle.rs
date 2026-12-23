@@ -1,15 +1,15 @@
 //! 토글 위젯. 데이터소스의 참거짓 값(예: 변수 "조명")에 붙이면 그 값을 보여 주고 바꾼다.
 //! 붙이지 않으면 자기 상태만 바꾼다.
 
-use corathing_sdk::live::{self, Binding};
+use corathing_sdk::live::{self, Binding, Outcome, Value};
 use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, SharedString, Window, div};
+use gpui_kit::{App, Context, Window, div};
 use serde::Deserialize;
 
-use super::common::{STALE_OPACITY, with_age, bound_label, point_note, state_object, watch};
+use super::common::{STALE_OPACITY, bound_label, point_note, problem_el, state_object, watch, with_age};
 
 #[derive(Deserialize, Default)]
 struct ToggleOption {
@@ -50,7 +50,7 @@ impl WidgetFactory for ToggleFactory {
         let point = option.point.clone().unwrap_or_default();
         let view = cx.new(|cx| {
             watch(&binding, cx);
-            ToggleWidget { label: option.label.clone(), on: option.on, binding: binding.clone(), point, error: None }
+            ToggleWidget { label: option.label.clone(), on: option.on, binding: binding.clone(), point, outcome: None }
         });
         let read = view.clone();
         let saved = state.clone();
@@ -68,7 +68,7 @@ struct ToggleWidget {
     on: bool,
     binding: Option<Binding>,
     point: String,
-    error: Option<SharedString>,
+    outcome: Option<Outcome>,
 }
 
 impl ToggleWidget {
@@ -82,8 +82,7 @@ impl ToggleWidget {
     fn set(&mut self, on: bool, cx: &mut Context<Self>) {
         match self.binding.clone() {
             Some(b) => {
-                let result = b.set(&self.point, if on { "true" } else { "false" }, cx);
-                self.error = (!result.ok).then(|| result.message.unwrap_or_default().into());
+                self.outcome = Some(b.set(&self.point, Value::Boolean(on), cx));
             }
             None => self.on = on,
         }
@@ -115,7 +114,7 @@ impl Render for ToggleWidget {
                 ),
             )
             .children(note.map(|n| div().text_xs().text_color(muted).child(n)))
-            .children(self.error.clone().map(|e| div().text_xs().text_color(danger).child(e)))
+            .children(problem_el(self.outcome.as_ref(), danger))
             .children(self.binding.as_ref().filter(|b| b.hub.is_some()).and_then(|b| live::name(cx, &b.source)).map(|n| div().text_xs().text_color(muted).child(with_age(n, stale))))
     }
 }

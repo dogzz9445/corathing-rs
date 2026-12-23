@@ -1,6 +1,6 @@
 //! 항목 목록 위젯: 데이터소스의 목록을 보여 주고, 누르면 기본 동작을 한다 (C# 판 ItemList).
 
-use corathing_sdk::live::{self, Args, Binding, actions};
+use corathing_sdk::live::{self, Args, Binding, Outcome, Value, actions};
 use corathing_sdk::{Field, FieldKind, WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Window, div, px};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, flag, note_el, text, watch};
+use super::common::{binding_note, flag, note_el, outcome_el, text, watch};
 
 pub struct ItemListFactory;
 
@@ -42,7 +42,7 @@ struct ItemListWidget {
     binding: Option<Binding>,
     state: Json,
     input: Entity<InputState>,
-    result: Option<(bool, String)>,
+    outcome: Option<Outcome>,
 }
 
 impl ItemListWidget {
@@ -59,7 +59,7 @@ impl ItemListWidget {
         })
         .detach();
         watch(&binding, cx);
-        Self { binding, state, input, result: None }
+        Self { binding, state, input, outcome: None }
     }
 
     fn collection(&self, cx: &App) -> Option<live::CollectionInfo> {
@@ -73,18 +73,19 @@ impl ItemListWidget {
 
     fn run(&mut self, action: &str, args: Args, cx: &mut Context<Self>) -> bool {
         let Some(b) = self.binding.clone() else { return false };
-        let result = b.invoke(action, &args, cx);
-        self.result = result.message.clone().map(|m| (result.ok, m)).or((!result.ok).then(|| (false, "못 했어요".into())));
-        result.ok
+        let outcome = b.invoke(action, &args, cx);
+        let ok = !outcome.failed();
+        self.outcome = Some(outcome);
+        ok
     }
 
     fn add(&mut self, title: &str, cx: &mut Context<Self>) -> bool {
         let Some(c) = self.collection(cx) else { return false };
         let mut args = Args::new();
-        args.insert(actions::COLLECTION.into(), c.id.clone());
+        args.insert(actions::COLLECTION.into(), Value::Text(c.id.clone()));
         // 첫 글자 칸에 이름을 넣는다 (할 일은 text, 앱은 name, 변수는 id).
         if let Some(first) = c.fields.iter().find(|f| f.kind != FieldKind::Boolean) {
-            args.insert(first.id.clone(), title.to_string());
+            args.insert(first.id.clone(), Value::Text(title.to_string()));
         }
         self.run(actions::ADD, args, cx)
     }
@@ -126,9 +127,7 @@ impl Render for ItemListWidget {
                             MouseButton::Left,
                             cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
                                 if let Some(action) = &action {
-                                    let mut args = Args::new();
-                                    args.insert(actions::ITEM.into(), run_id.clone());
-                                    this.run(action, args, cx);
+                                    this.run(action, live::args(&[(actions::ITEM, &run_id)]), cx);
                                     cx.notify();
                                 }
                             }),
@@ -138,9 +137,7 @@ impl Render for ItemListWidget {
                     d.child(div().px_1().text_color(muted).cursor_pointer().child("×").on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
-                            let mut args = Args::new();
-                            args.insert(actions::ITEM.into(), remove_id.clone());
-                            this.run(actions::REMOVE, args, cx);
+                            this.run(actions::REMOVE, live::args(&[(actions::ITEM, &remove_id)]), cx);
                             cx.notify();
                         }),
                     ))
@@ -152,8 +149,8 @@ impl Render for ItemListWidget {
             .flex_col()
             .gap_1()
             .children(note_el(note, muted))
-            .child(div().id("item-list").flex_1().overflow_y_scroll().children(rows))
-            .children(self.result.clone().map(|(ok, m)| div().text_xs().text_color(if ok { muted } else { danger }).child(m)))
+            .child(div().id("item-list").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .children(outcome_el(self.outcome.as_ref(), muted, danger))
             .when(editable, |d| d.child(Input::new(&self.input).small()))
     }
 }

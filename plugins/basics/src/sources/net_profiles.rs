@@ -12,8 +12,7 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::netprofile::{self, Adapter, Profile};
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item,
-    PointInfo, Value, ValueKind, actions,
+    ActionInfo, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, Outcome, PointInfo, Value, ValueKind, actions, run_job, texts,
 };
 use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -143,7 +142,7 @@ fn publish_state(config: &Config, adapters: &[Adapter], hub: &Entity<Hub>, cx: &
 }
 
 /// 어댑터를 다시 읽어 낸다 (백그라운드).
-fn reload(config: Config, adapters: Rc<RefCell<Vec<Adapter>>>, hub: Entity<Hub>, cx: &mut App) -> Task<()> {
+fn reload(config: Config, adapters: Rc<RefCell<Vec<Adapter>>>, hub: Entity<Hub>, cx: &mut App) -> Task<Result<(), String>> {
     cx.spawn(async move |cx| {
         let read = cx.background_executor().spawn(async { read_adapters() }).await;
         cx.update(|cx| match read {
@@ -151,12 +150,16 @@ fn reload(config: Config, adapters: Rc<RefCell<Vec<Adapter>>>, hub: Entity<Hub>,
                 *adapters.borrow_mut() = list;
                 hub.update(cx, |hub, _| hub.state.status = None);
                 publish_state(&config, &adapters.borrow(), &hub, cx);
+                Ok(())
             }
-            Err(e) => hub.update(cx, |hub, cx| {
-                hub.state.status = Some(e);
-                cx.notify();
-            }),
-        });
+            Err(e) => {
+                hub.update(cx, |hub, cx| {
+                    hub.state.status = Some(e.clone());
+                    cx.notify();
+                });
+                Err(e)
+            }
+        })
     })
 }
 
@@ -171,7 +174,7 @@ impl NetSource {
         self.watch = Some(cx.spawn(async move |cx| {
             loop {
                 let task = cx.update(|cx| reload(config.clone(), adapters.clone(), hub.clone(), cx));
-                task.await;
+                let _ = task.await;
                 cx.background_executor().timer(Duration::from_secs(15)).await;
             }
         }));
@@ -182,55 +185,50 @@ impl NetSource {
         self.config.profiles.iter().position(|p| p.id == item).or_else(|| self.config.profiles.iter().position(|p| p.name == item))
     }
 
-    fn apply_profile(&self, profile: &Profile, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn apply_profile(&self, profile: &Profile, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         if let Some(e) = netprofile::validate(profile) {
-            return ActionResult::fail(e);
+            return Outcome::fail(e);
         }
         if !cfg!(windows) {
-            return ActionResult::fail("IP 설정은 윈도우에서만 바꿀 수 있어요");
+            return Outcome::fail("IP 설정은 윈도우에서만 바꿀 수 있어요");
         }
         let adapter = if profile.adapter.trim().is_empty() {
             netprofile::pick_adapter(&self.adapters.borrow(), &self.config.default_adapter)
         } else {
             Some(profile.adapter.trim().to_string())
         };
-        let Some(adapter) = adapter else { return ActionResult::fail("어댑터를 찾지 못했어요. 어댑터 이름을 정해 주세요") };
+        let Some(adapter) = adapter else { return Outcome::fail("어댑터를 찾지 못했어요. 어댑터 이름을 정해 주세요") };
         let commands = match netprofile::build_commands(profile, &adapter) {
             Ok(c) => c,
-            Err(e) => return ActionResult::fail(e),
+            Err(e) => return Outcome::fail(e),
         };
         let script = netprofile::elevate_script(&commands);
         let (config, adapters, hub) = (self.config.clone(), self.adapters.clone(), hub.clone());
         let name = profile.name.clone();
-        cx.spawn(async move |cx| {
-            let result = cx.background_executor().spawn(async move { powershell(&script, Duration::from_secs(120)) }).await;
-            let message = match result {
-                Ok(_) => format!("'{name}' 을 적용했어요"),
-                Err(e) if e.contains("canceled") || e.contains("취소") => "관리자 확인 창을 닫았어요".to_string(),
-                Err(e) => format!("'{name}' 을 적용하지 못했어요: {e}"),
-            };
-            hub.update(cx, |hub, cx| {
-                hub.state.status = Some(message);
-                cx.notify();
-            });
-            let task = cx.update(|cx| reload(config, adapters, hub.clone(), cx));
-            task.await;
+        let note = format!("'{name}' 을 {adapter} 에 적용하는 중 (관리자 확인 창이 떠요)");
+        run_job(&hub.clone(), note, cx, async move |cx| {
+            let applied = cx.background_executor().spawn(async move { powershell(&script, Duration::from_secs(120)) }).await;
+            let _ = cx.update(|cx| reload(config, adapters, hub, cx)).await;
+            match applied {
+                Ok(_) => Ok(format!("'{name}' 을 적용했어요")),
+                Err(e) if e.contains("canceled") || e.contains("취소") => Err("관리자 확인 창을 닫았어요".into()),
+                Err(e) => Err(format!("'{name}' 을 적용하지 못했어요: {e}")),
+            }
         })
-        .detach();
-        ActionResult::ok_with(format!("'{}' 을 {adapter} 에 적용하는 중 (관리자 확인 창이 떠요)", profile.name))
     }
 }
 
 impl DataSource for NetSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
-            ActionInfo::new(actions::APPLY, "프로필 적용", vec![Field::item(actions::ITEM, "프로필", PROFILES)]),
+            ActionInfo::new(actions::APPLY, "프로필 적용", vec![Field::item(actions::ITEM, "프로필", PROFILES)])
+                .confirm("'{item}' 프로필을 적용할까요? 네트워크가 잠깐 끊길 수 있어요."),
             ActionInfo::new(CAPTURE, "지금 설정 저장", vec![Field::text("name", "프로필 이름")]),
             ActionInfo::new(actions::REFRESH, "다시 읽기", vec![]),
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         let ids = |c: &Config| c.profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         let result = match action {
             actions::APPLY => {
@@ -239,19 +237,19 @@ impl DataSource for NetSource {
                         let p = self.config.profiles[i].clone();
                         self.apply_profile(&p, hub, cx)
                     }
-                    None => ActionResult::fail(format!("프로필 '{}' 이 없어요", arg(args, actions::ITEM))),
+                    None => Outcome::fail(format!("프로필 '{}' 이 없어요", arg(args, actions::ITEM))),
                 };
             }
             actions::REFRESH => {
-                reload(self.config.clone(), self.adapters.clone(), hub.clone(), cx).detach();
-                return ActionResult::ok_with("다시 읽는 중");
+                let reading = reload(self.config.clone(), self.adapters.clone(), hub.clone(), cx);
+                return run_job(hub, "다시 읽는 중", cx, async move |_| reading.await.map(|()| "다시 읽었어요".into()));
             }
             CAPTURE => {
                 let adapters = self.adapters.borrow();
                 let Some(name) = netprofile::pick_adapter(&adapters, &self.config.default_adapter) else {
-                    return ActionResult::fail("읽은 어댑터가 없어요");
+                    return Outcome::fail("읽은 어댑터가 없어요");
                 };
-                let Some(adapter) = adapters.iter().find(|a| a.name == name) else { return ActionResult::fail(format!("'{name}' 어댑터를 찾지 못했어요")) };
+                let Some(adapter) = adapters.iter().find(|a| a.name == name) else { return Outcome::fail(format!("'{name}' 어댑터를 찾지 못했어요")) };
                 let id = netprofile::next_id(ids(&self.config).iter().map(String::as_str));
                 let label = if arg(args, "name").trim().is_empty() { format!("{name} 지금 설정") } else { arg(args, "name").trim().to_string() };
                 let p = netprofile::from_adapter(adapter, &id, &label);
@@ -267,7 +265,7 @@ impl DataSource for NetSource {
             actions::UPDATE => match self.index(args) {
                 Some(i) => {
                     let mut p = self.config.profiles[i].clone();
-                    netprofile::apply_fields(&mut p, args).map(|_| self.config.profiles[i] = p)
+                    netprofile::apply_fields(&mut p, &texts(args)).map(|_| self.config.profiles[i] = p)
                 }
                 None => Err(format!("프로필 '{}' 이 없어요", arg(args, actions::ITEM))),
             },
@@ -288,15 +286,15 @@ impl DataSource for NetSource {
                 }
                 None => Err(format!("프로필 '{}' 이 없어요", arg(args, actions::ITEM))),
             },
-            _ => return ActionResult::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+            _ => return Outcome::fail(format!("'{action}' 는 할 수 없는 일이에요")),
         };
         match result {
             Ok(()) => {
                 self.publish(hub, cx);
                 self.watch(hub, cx);
-                ActionResult::ok()
+                Outcome::done()
             }
-            Err(e) => ActionResult::fail(e),
+            Err(e) => Outcome::fail(e),
         }
     }
 

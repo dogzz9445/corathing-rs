@@ -3,7 +3,7 @@
 //! - 포인트: 값 하나 (CPU 사용률, 변수 "조명" 등). 값마다 언제 읽었는지([`Reading`])가 붙는다.
 //!   읽기에 실패하면 마지막으로 잘 읽은 값과 실패한 까닭이 함께 남는다.
 //! - 연결 상태([`Link`]): 장치에 붙는 데이터소스마다 하나. 끊기면 그 데이터소스의 값은 모두 옛 값이다.
-//! - 액션: 바꾸는 일은 모두 액션이다 (`set`, `toggle`, `refresh`, `run` …). 인자는 이름 → 글자.
+//! - 액션: 바꾸는 일은 모두 액션이다 (`set`, `toggle`, `refresh`, `run` …). 인자는 이름 → 값이고, 어떤 인자를 받는지는 [`Field`] 로 적는다.
 //! - 항목 목록: 이름 붙은 설정 묶음 여러 개 (변수 목록, 할 일, 실행 앱). 필드 값은 글자로 주고받는다.
 //!
 //! 화면과 상관없는 부분이라 여기서 테스트한다.
@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 use crate::field::{Choice, Field, PointFilter};
 
@@ -95,6 +96,18 @@ impl Value {
         }
     }
 
+    /// 설정에 저장한 값을 읽는다. 객체는 글자로 둔다.
+    pub fn from_json(json: &Json) -> Value {
+        match json {
+            Json::Null => Value::Empty,
+            Json::Bool(b) => Value::Boolean(*b),
+            Json::Number(n) => n.as_f64().map_or(Value::Empty, Value::Number),
+            Json::String(s) => Value::Text(s.clone()),
+            Json::Array(items) => Value::List(items.iter().map(Value::from_json).collect()),
+            Json::Object(_) => Value::Text(json.to_string()),
+        }
+    }
+
     /// 글자를 알아서 해석한다. "42" → 숫자, "true" → 참거짓, 나머지는 글자.
     pub fn guess(text: &str) -> Value {
         let t = text.trim();
@@ -150,11 +163,20 @@ pub struct PointInfo {
     pub choices: Vec<Choice>,
     /// 읽은 지 이만큼(초) 지나면 옛 값이다. 일정한 간격으로 묻는 값에 간격의 세 배쯤으로 둔다. None 이면 시간만으로는 낡지 않는다.
     pub fresh_for: Option<i64>,
+    /// 켜거나 끄기 전에 본체가 물을 글 (참거짓 값만).
+    pub confirm: Option<Confirm>,
+}
+
+/// 참거짓 값을 바꾸기 전에 물을 글.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirm {
+    pub on: String,
+    pub off: String,
 }
 
 impl PointInfo {
     pub fn new(id: impl Into<String>, name: impl Into<String>, kind: ValueKind) -> Self {
-        PointInfo { id: id.into(), name: name.into(), kind, unit: None, min: None, max: None, writable: false, choices: Vec::new(), fresh_for: None }
+        PointInfo { id: id.into(), name: name.into(), kind, unit: None, min: None, max: None, writable: false, choices: Vec::new(), fresh_for: None, confirm: None }
     }
 
     pub fn unit(mut self, unit: &str) -> Self {
@@ -170,6 +192,12 @@ impl PointInfo {
 
     pub fn writable(mut self) -> Self {
         self.writable = true;
+        self
+    }
+
+    /// 켜기 전과 끄기 전에 물을 글을 정한다.
+    pub fn confirm(mut self, on: &str, off: &str) -> Self {
+        self.confirm = Some(Confirm { on: on.into(), off: off.into() });
         self
     }
 
@@ -208,11 +236,18 @@ pub struct ActionInfo {
     pub id: String,
     pub name: String,
     pub params: Vec<Field>,
+    /// 있으면 하기 전에 본체가 이 글로 묻는다. `{item}` 자리에는 고른 항목의 이름이 들어간다.
+    pub confirm: Option<String>,
 }
 
 impl ActionInfo {
     pub fn new(id: &str, name: &str, params: Vec<Field>) -> Self {
-        ActionInfo { id: id.into(), name: name.into(), params }
+        ActionInfo { id: id.into(), name: name.into(), params, confirm: None }
+    }
+
+    pub fn confirm(mut self, question: &str) -> Self {
+        self.confirm = Some(question.into());
+        self
     }
 
     /// `set`: 바꿀 값과 새 값을 받는다.
@@ -235,31 +270,26 @@ impl ActionInfo {
 /// 데이터소스 창이 새 항목을 더할 때 `name` 인자로 보내는 임시 이름. 데이터소스는 이 이름을 자기 기본 이름으로 바꿔도 된다.
 pub const NEW_ITEM_NAME: &str = "새 항목";
 
-pub type Args = BTreeMap<String, String>;
+/// 할 일의 인자: 이름 → 값.
+pub type Args = BTreeMap<String, Value>;
 
-/// 인자 목록을 짧게 만든다: `args(&[("point", "lights")])`.
+/// 글자로 된 필드들: 이름 → 글자. 항목을 고칠 때 쓴다.
+pub type Texts = BTreeMap<String, String>;
+
+/// 글자 인자 목록을 짧게 만든다: `args(&[("point", "lights")])`.
 pub fn args(pairs: &[(&str, &str)]) -> Args {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    pairs.iter().map(|(k, v)| (k.to_string(), Value::Text(v.to_string()))).collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionResult {
-    pub ok: bool,
-    pub message: Option<String>,
+/// 설정에 저장한 인자(JSON 객체)를 읽는다. 비운 칸은 뺀다.
+pub fn args_from_json(json: &Json) -> Args {
+    let given = json.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null());
+    given.map(|(k, v)| (k.clone(), Value::from_json(v))).collect()
 }
 
-impl ActionResult {
-    pub fn ok() -> Self {
-        ActionResult { ok: true, message: None }
-    }
-
-    pub fn ok_with(message: impl Into<String>) -> Self {
-        ActionResult { ok: true, message: Some(message.into()) }
-    }
-
-    pub fn fail(message: impl Into<String>) -> Self {
-        ActionResult { ok: false, message: Some(message.into()) }
-    }
+/// 인자를 글자로. 항목의 필드는 글자로 주고받는다.
+pub fn texts(args: &Args) -> Texts {
+    args.iter().map(|(k, v)| (k.clone(), v.to_arg())).collect()
 }
 
 /// 항목 목록 하나의 설명.
@@ -669,6 +699,14 @@ mod tests {
         assert_eq!(crate::field::problems(&ActionInfo::set("값 바꾸기").params), Vec::<String>::new());
         assert!(!ActionInfo::set("값 바꾸기").takes_one_value());
         assert!(ActionInfo::new("send", "보내기", vec![Field::text(actions::VALUE, "보낼 글자")]).takes_one_value());
+    }
+
+    #[test]
+    fn arguments_keep_their_kind() {
+        let args = args_from_json(&serde_json::json!({ "point": "lights", "value": true, "n": 3, "empty": null }));
+        assert_eq!(args.get("value"), Some(&Value::Boolean(true)));
+        assert_eq!(args.len(), 3);
+        assert_eq!(texts(&args), [("n", "3"), ("point", "lights"), ("value", "true")].map(|(k, v)| (k.to_string(), v.to_string())).into());
     }
 
     #[test]

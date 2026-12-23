@@ -12,7 +12,7 @@ use corathing_sdk::corathing_core::http_line::{self, RequestLine};
 use corathing_sdk::corathing_core::link::{DevicePoint, DevicePoints};
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, ONLINE, PointInfo, STATUS, Value, ValueKind, actions,
+    ActionInfo, Args, DataSource, DataSourceFactory, Hub, ONLINE, Outcome, PointInfo, STATUS, Value, ValueKind, actions, run_job,
 };
 use gpui_kit::{App, AsyncApp, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -81,7 +81,7 @@ struct HttpDeviceSource {
 }
 
 /// 요청 하나를 보내고 결과를 hub 에 낸다. `query` 는 이 요청이 장치 포인트를 묻는 것이면 그 물음,
-/// `then` 은 성공했을 때 이어서 물을 것.
+/// `then` 은 성공했을 때 이어서 물을 것. 돌려주는 글은 "200 OK" 처럼 짧은 결과.
 fn send_request(
     line: RequestLine,
     query: Option<String>,
@@ -90,7 +90,7 @@ fn send_request(
     hub: Entity<Hub>,
     then: Option<String>,
     cx: &mut AsyncApp,
-) -> Task<()> {
+) -> Task<Result<String, String>> {
     let url = line.resolve(&config.base_url);
     let (headers, _) = http_line::parse_headers(&config.headers);
     let timeout = Duration::from_secs(config.timeout_seconds.clamp(1, 120));
@@ -99,8 +99,8 @@ fn send_request(
         let url = match url {
             Ok(u) => u,
             Err(e) => {
-                let _ = hub.update(cx, |hub, cx| hub.publish_all([(STATUS.to_string(), Value::Text(e))], cx));
-                return;
+                hub.update(cx, |hub, cx| hub.publish_all([(STATUS.to_string(), Value::Text(e.clone()))], cx));
+                return Err(e);
             }
         };
         let (method, body) = (line.method.clone(), line.body.clone());
@@ -109,6 +109,11 @@ fn send_request(
             .spawn(async move { corathing_sdk::net::http(&method, &url, &headers, body.as_deref(), timeout) })
             .await;
         let ok = matches!(&result, Ok(r) if r.status < 400);
+        let answer = match &result {
+            Ok(r) if ok => Ok(format!("{} OK", r.status)),
+            Ok(r) => Err(format!("HTTP {}", r.status)),
+            Err(e) => Err(e.clone()),
+        };
         let mut updates = Vec::new();
         let link = match result {
             Ok(r) => {
@@ -127,11 +132,12 @@ fn send_request(
             hub.publish_results(updates, cx);
         });
         if published.is_err() {
-            return;
+            return answer;
         }
         if ok && let Some(query) = then && let Ok(line) = RequestLine::parse(&query) {
-            send_request(line, Some(query), &config, devices, hub, None, cx).await;
+            let _ = send_request(line, Some(query), &config, devices, hub, None, cx).await;
         }
+        answer
     })
 }
 
@@ -172,7 +178,7 @@ impl HttpDeviceSource {
             loop {
                 for q in &queries {
                     if let Ok(line) = RequestLine::parse(q) {
-                        send_request(line, Some(q.clone()), &config, devices.clone(), hub.clone(), None, cx).await;
+                        let _ = send_request(line, Some(q.clone()), &config, devices.clone(), hub.clone(), None, cx).await;
                     }
                 }
                 if seconds == 0 {
@@ -183,41 +189,45 @@ impl HttpDeviceSource {
         }));
     }
 
-    fn fire(&self, line: RequestLine, query: Option<String>, then: Option<String>, hub: &Entity<Hub>, cx: &mut App) {
+    /// 요청을 보내고 응답을 받으면 알린다. `assume` 은 성공하면 값으로 낼 것 (장치가 값을 알려 주지 않을 때).
+    fn fire(&self, line: RequestLine, then: Option<String>, assume: Option<(String, Value)>, label: String, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         let (config, devices, hub) = (self.config.clone(), self.devices.clone(), hub.clone());
-        cx.spawn(async move |cx| send_request(line, query, &config, devices, hub, then, cx).await).detach();
+        run_job(&hub.clone(), format!("{label} 보내는 중"), cx, async move |cx| {
+            let answer = send_request(line, None, &config, devices, hub.clone(), then, cx).await?;
+            if let Some(value) = assume {
+                hub.update(cx, |hub, cx| hub.publish_all([value], cx));
+            }
+            Ok(format!("{label}: {answer}"))
+        })
     }
 
-    fn set_point(&self, toggle: bool, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn set_point(&self, toggle: bool, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         let point = arg(args, actions::POINT).trim().to_string();
         let (def, value_text) = match settable_value(&self.devices.borrow(), &[], &point, toggle, args, hub, cx) {
             Ok(found) => found,
-            Err(e) => return ActionResult::fail(e),
+            Err(e) => return Outcome::fail(e),
         };
         if def.set.is_empty() {
-            return ActionResult::fail(format!("'{point}' 는 읽기만 하는 포인트예요"));
+            return Outcome::fail(format!("'{point}' 는 읽기만 하는 포인트예요"));
         }
         let (inserted, value) = match def.format_value(&value_text) {
             Ok(r) => r,
-            Err(e) => return ActionResult::fail(e),
+            Err(e) => return Outcome::fail(e),
         };
         let line = match RequestLine::parse(&def.set) {
             Ok(l) => l.fill(&inserted),
-            Err(e) => return ActionResult::fail(e),
+            Err(e) => return Outcome::fail(e),
         };
         if let Err(e) = line.resolve(&self.config.base_url) {
-            return ActionResult::fail(e);
+            return Outcome::fail(e);
         }
         // read 가 없으면 보낸 값을 믿고, query 가 있으면 다시 물어 확인한다.
-        let then = if def.read.is_empty() {
-            hub.update(cx, |hub, cx| hub.publish_all([(point.clone(), value)], cx));
-            None
+        let (then, assume) = if def.read.is_empty() {
+            (None, Some((point.clone(), value)))
         } else {
-            Some(def.query.clone()).filter(|q| !q.is_empty())
+            (Some(def.query.clone()).filter(|q| !q.is_empty()), None)
         };
-        let text = format!("{} {}", line.method, line.target);
-        self.fire(line, None, then, hub, cx);
-        ActionResult::ok_with(format!("{point}: {text}"))
+        self.fire(line, then, assume, point, hub, cx)
     }
 }
 
@@ -231,44 +241,44 @@ impl DataSource for HttpDeviceSource {
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         if let Some(result) = edit_points(&mut self.config.points, action, args) {
             return match result {
                 Ok(()) => {
                     self.apply(hub, cx);
-                    ActionResult::ok()
+                    Outcome::done()
                 }
-                Err(e) => ActionResult::fail(e),
+                Err(e) => Outcome::fail(e),
             };
         }
         match action {
-            SEND => match RequestLine::parse(arg(args, actions::VALUE)) {
+            SEND => match RequestLine::parse(&arg(args, actions::VALUE)) {
                 Ok(line) => match line.resolve(&self.config.base_url) {
                     Ok(url) => {
-                        let text = format!("{} {url}", line.method);
-                        self.fire(line, None, None, hub, cx);
-                        ActionResult::ok_with(text)
+                        let label = format!("{} {url}", line.method);
+                        self.fire(line, None, None, label, hub, cx)
                     }
-                    Err(e) => ActionResult::fail(e),
+                    Err(e) => Outcome::fail(e),
                 },
-                Err(e) => ActionResult::fail(e),
+                Err(e) => Outcome::fail(e),
             },
             actions::SET => self.set_point(false, args, hub, cx),
             actions::TOGGLE => self.set_point(true, args, hub, cx),
             actions::REFRESH => {
                 let queries = self.devices.borrow().queries();
                 if queries.is_empty() {
-                    return ActionResult::ok_with("query 가 있는 장치 포인트가 없어요");
+                    return Outcome::done_with("query 가 있는 장치 포인트가 없어요");
                 }
-                for q in &queries {
-                    match RequestLine::parse(q) {
-                        Ok(line) => self.fire(line, Some(q.clone()), None, hub, cx),
-                        Err(e) => return ActionResult::fail(e),
+                let (config, devices, hub) = (self.config.clone(), self.devices.clone(), hub.clone());
+                run_job(&hub.clone(), "물어보는 중", cx, async move |cx| {
+                    for q in &queries {
+                        let line = RequestLine::parse(q)?;
+                        send_request(line, Some(q.clone()), &config, devices.clone(), hub.clone(), None, cx).await?;
                     }
-                }
-                ActionResult::ok_with(format!("물음 {}개를 보냈어요", queries.len()))
+                    Ok(format!("{}개를 물어봤어요", queries.len()))
+                })
             }
-            _ => ActionResult::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+            _ => Outcome::fail(format!("'{action}' 는 할 수 없는 일이에요")),
         }
     }
 
