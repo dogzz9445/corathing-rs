@@ -51,6 +51,8 @@ pub enum FieldKind {
     Item { collection: String },
     /// 칸 `point` 에서 고른 값에 새로 넣을 값. 종류와 범위는 그 값을 따른다.
     ValueOf { point: String },
+    /// 칸 `action` 에서 고른 일의 인자들. 값은 이름 → 값 객체이고, 칸은 그 일의 `params` 를 따른다.
+    Args { action: String },
 }
 
 /// 비밀 값의 모양. 어디까지 보여도 되는지가 다르다.
@@ -198,6 +200,11 @@ impl Field {
         Self::new(id, name, FieldKind::ValueOf { point: point.into() })
     }
 
+    /// [`Field::action`] 으로 고른 일의 인자들.
+    pub fn args(id: &str, name: &str, action: &str) -> Self {
+        Self::new(id, name, FieldKind::Args { action: action.into() })
+    }
+
     pub fn hint(mut self, hint: &str) -> Self {
         self.hint = Some(hint.into());
         self
@@ -225,10 +232,12 @@ impl Field {
         }
     }
 
-    /// 이 칸이 따르는 데이터소스 칸의 id. 그 칸이 바뀌면 이 칸의 값은 더 맞지 않는다.
+    /// 이 칸이 따르는 칸의 id. 그 칸이 바뀌면 이 칸의 값은 더 맞지 않는다.
     pub fn follows(&self) -> Option<&str> {
         match &self.kind {
             FieldKind::Point { source, .. } | FieldKind::Action { source } | FieldKind::Collection { source } => Some(source),
+            FieldKind::ValueOf { point } => Some(point),
+            FieldKind::Args { action } => Some(action),
             _ => None,
         }
     }
@@ -278,15 +287,13 @@ pub fn problems(fields: &[Field]) -> Vec<String> {
             out.push(format!("'{}' 칸이 두 개다", field.id));
         }
         let has = |id: &str, ok: fn(&FieldKind) -> bool| fields.iter().any(|f| f.id == id && ok(&f.kind));
-        if let Some(source) = field.follows().filter(|s| !s.is_empty())
-            && !has(source, |k| matches!(k, FieldKind::Source { .. }))
-        {
-            out.push(format!("'{}' 칸이 따르는 데이터소스 칸 '{source}' 가 없다", field.id));
-        }
-        if let FieldKind::ValueOf { point } = &field.kind
-            && !has(point, |k| matches!(k, FieldKind::Point { .. }))
-        {
-            out.push(format!("'{}' 칸이 따르는 값 칸 '{point}' 가 없다", field.id));
+        let leader: fn(&FieldKind) -> bool = match field.kind {
+            FieldKind::ValueOf { .. } => |k| matches!(k, FieldKind::Point { .. }),
+            FieldKind::Args { .. } => |k| matches!(k, FieldKind::Action { .. }),
+            _ => |k| matches!(k, FieldKind::Source { .. }),
+        };
+        if let Some(id) = field.follows().filter(|s| !s.is_empty() && !has(s, leader)) {
+            out.push(format!("'{}' 칸이 따르는 칸 '{id}' 가 없다", field.id));
         }
     }
     out
@@ -312,6 +319,7 @@ mod tests {
             Field::collection("list", "목록"),
             Field::item("item", "항목", "todos"),
             Field::value_of("value", "값", "point"),
+            Field::args("args", "인자", "action"),
         ];
         let text = serde_json::to_string(&all).unwrap();
         assert_eq!(serde_json::from_str::<Vec<Field>>(&text).unwrap(), all);

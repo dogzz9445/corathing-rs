@@ -18,7 +18,7 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::link::{self, DevicePoints, Format, Framer, LineEnding};
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CONNECTED, DataSource, DataSourceFactory, Hub, Link, PointInfo, STATUS, Value, ValueKind, actions,
+    ActionInfo, Args, CONNECTED, DataSource, DataSourceFactory, Hub, Job, Link, Outcome, PointInfo, STATUS, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
 use serde_json::Value as Json;
@@ -178,7 +178,7 @@ impl LinkSource {
         source.apply_points(&hub, cx);
         set_link(&hub, link_down("연결 안 됨"), cx);
         if source.common.auto_connect {
-            source.connect(&hub, cx);
+            source.connect(None, &hub, cx);
         }
         source
     }
@@ -206,10 +206,14 @@ impl LinkSource {
         self.restart_poll(cx);
     }
 
-    fn connect(&mut self, hub: &Entity<Hub>, cx: &mut App) {
+    /// `job` 은 첫 번째 연결의 결과를 기다리는 일.
+    fn connect(&mut self, mut job: Option<Job>, hub: &Entity<Hub>, cx: &mut App) {
         self.shared.borrow_mut().disconnect();
         self.shared.borrow_mut().wanted = true;
         if let Some(problem) = self.transport.validate() {
+            if let Some(job) = job.take() {
+                job.fail(problem.clone(), cx);
+            }
             set_link(hub, link_down(problem), cx);
             self.task = None;
             return;
@@ -232,6 +236,9 @@ impl LinkSource {
                 match opened {
                     Err(e) => {
                         cx.update(|cx| set_link(&hub_entity, link_down(format!("{target}: {e}")), cx));
+                        if let Some(job) = job.take() {
+                            job.fail(e, cx);
+                        }
                     }
                     Ok((mut reader, mut writer)) => {
                         let stop = Arc::new(AtomicBool::new(false));
@@ -272,6 +279,9 @@ impl LinkSource {
                             s.stop = Some(stop);
                         }
                         cx.update(|cx| set_link(&hub_entity, link_up(format!("{target} 에 연결됨")), cx));
+                        if let Some(job) = job.take() {
+                            job.done("연결했어요", cx);
+                        }
                         let ending = if transport.is_stream() && common.format == Format::Text { common.line_ending } else { LineEnding::None };
                         let mut framer = Framer::new(ending);
                         let reason = loop {
@@ -339,53 +349,56 @@ impl LinkSource {
         }));
     }
 
-    fn send_text(&self, text: &str, publish: bool, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn send_text(&self, text: &str, publish: bool, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         let bytes = match link::encode(text, self.common.format, self.common.line_ending) {
             Ok(b) => b,
-            Err(e) => return ActionResult::fail(e),
+            Err(e) => return Outcome::fail(e),
         };
         let Some(writer) = self.shared.borrow().writer.clone() else {
-            return ActionResult::fail(format!("{} 에 연결되어 있지 않아요", self.transport.describe()));
+            return Outcome::fail(format!("{} 에 연결되어 있지 않아요", self.transport.describe()));
         };
         let n = bytes.len();
         if writer.send(bytes).is_err() {
-            return ActionResult::fail("연결이 끊겼어요");
+            return Outcome::fail("연결이 끊겼어요");
         }
         if publish {
             let text = text.to_string();
             hub.update(cx, |hub, cx| hub.publish_all([(SENT.to_string(), Value::Text(text))], cx));
         }
-        ActionResult::ok_with(format!("{n} 바이트 보냄"))
+        Outcome::done_with(format!("{n} 바이트 보냄"))
     }
 
-    fn set_point(&mut self, toggle: bool, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn set_point(&mut self, toggle: bool, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         let point = arg(args, actions::POINT).trim().to_string();
         if point == CONNECTED {
             let wanted = if toggle {
                 !self.shared.borrow().connected()
             } else {
-                match link::parse_bool(arg(args, actions::VALUE)) {
+                let value = arg(args, actions::VALUE);
+                match link::parse_bool(&value) {
                     Some(b) => b,
-                    None => return ActionResult::fail(format!("'{}' 는 참거짓이 아니에요", arg(args, actions::VALUE))),
+                    None => return Outcome::fail(format!("'{value}' 는 참거짓이 아니에요")),
                 }
             };
             if wanted {
-                self.connect(hub, cx);
-                return ActionResult::ok_with("연결하는 중");
+                let job = hub.update(cx, |hub, cx| hub.start_job("연결하는 중", cx));
+                let outcome = job.outcome();
+                self.connect(Some(job), hub, cx);
+                return outcome;
             }
             self.disconnect(hub, cx);
-            return ActionResult::ok_with("끊었어요");
+            return Outcome::done_with("끊었어요");
         }
         let (def, value_text) = match settable_value(&self.devices.borrow(), &[CONNECTED], &point, toggle, args, hub, cx) {
             Ok(found) => found,
-            Err(e) => return ActionResult::fail(e),
+            Err(e) => return Outcome::fail(e),
         };
         let (message, value) = match def.format_set(&value_text) {
             Ok(r) => r,
-            Err(e) => return ActionResult::fail(e),
+            Err(e) => return Outcome::fail(e),
         };
         let result = self.send_text(&message, true, hub, cx);
-        if !result.ok {
+        if result.failed() {
             return result;
         }
         if def.read.is_empty() {
@@ -393,7 +406,7 @@ impl LinkSource {
         } else if !def.query.is_empty() {
             self.send_text(&def.query, false, hub, cx);
         }
-        ActionResult::ok_with(format!("{point}: {message}"))
+        Outcome::done_with(format!("{point}: {message}"))
     }
 }
 
@@ -407,35 +420,35 @@ impl DataSource for LinkSource {
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         if let Some(result) = edit_points(&mut self.common.points, action, args) {
             return match result {
                 Ok(()) => {
                     self.config["points"] = serde_json::to_value(&self.common.points).unwrap_or(Json::Null);
                     self.apply_points(hub, cx);
-                    ActionResult::ok()
+                    Outcome::done()
                 }
-                Err(e) => ActionResult::fail(e),
+                Err(e) => Outcome::fail(e),
             };
         }
         match action {
-            SEND => self.send_text(arg(args, actions::VALUE), true, hub, cx),
+            SEND => self.send_text(&arg(args, actions::VALUE), true, hub, cx),
             actions::SET => self.set_point(false, args, hub, cx),
             actions::TOGGLE => self.set_point(true, args, hub, cx),
             actions::REFRESH => {
                 let queries = self.devices.borrow().queries();
                 if queries.is_empty() {
-                    return ActionResult::ok_with("query 가 있는 장치 포인트가 없어요");
+                    return Outcome::done_with("query 가 있는 장치 포인트가 없어요");
                 }
                 for q in &queries {
                     let r = self.send_text(q, false, hub, cx);
-                    if !r.ok {
+                    if r.failed() {
                         return r;
                     }
                 }
-                ActionResult::ok_with(format!("물음 {}개를 보냈어요", queries.len()))
+                Outcome::done_with(format!("물음 {}개를 보냈어요", queries.len()))
             }
-            _ => ActionResult::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+            _ => Outcome::fail(format!("'{action}' 는 할 수 없는 일이에요")),
         }
     }
 
@@ -457,7 +470,7 @@ impl DataSource for LinkSource {
         self.apply_points(hub, cx);
         if reconnect {
             if self.shared.borrow().connected() || self.common.auto_connect {
-                self.connect(hub, cx);
+                self.connect(None, hub, cx);
             } else {
                 self.disconnect(hub, cx);
                 set_link(hub, link_down("연결 안 됨"), cx);

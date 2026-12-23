@@ -11,8 +11,10 @@
 
 mod app_settings;
 mod chrome;
+mod confirm;
 mod data_sources;
 mod desktop;
+mod field_form;
 mod plugins;
 mod quick_bar;
 mod settings_view;

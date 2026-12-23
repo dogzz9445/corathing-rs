@@ -3,7 +3,7 @@
 
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::corathing_core::link::{self, DevicePoint, DevicePoints};
-use corathing_sdk::live::{Args, CollectionInfo, Hub, Item, Value, ValueKind, actions};
+use corathing_sdk::live::{Args, CollectionInfo, Hub, Item, Value, ValueKind, actions, texts};
 use gpui_kit::{App, Entity};
 
 use super::common::{arg, new_item_fields};
@@ -41,10 +41,11 @@ pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Op
     let index = defs.iter().position(|d| d.id == item);
     let result = match action {
         actions::ADD if collection.is_empty() || collection == POINTS => {
-            let id = ids::next("point", defs.iter().map(|d| d.id.as_str()));
-            let mut d = DevicePoint::new(&id);
             let mut fields = new_item_fields(args);
-            fields.remove("id");
+            // 항목 목록 위젯은 id 칸에 이름을 적어 보낸다. id 로 쓸 수 없으면 새로 짓는다.
+            let given = fields.remove("id").filter(|id| ids::valid(id) && !RESERVED.contains(&id.as_str()) && defs.iter().all(|d| d.id != *id));
+            let id = given.unwrap_or_else(|| ids::next("point", defs.iter().map(|d| d.id.as_str())));
+            let mut d = DevicePoint::new(&id);
             d.apply_fields(&fields).map(|_| defs.push(d))
         }
         actions::UPDATE | actions::REMOVE | actions::DUPLICATE if index.is_none() => {
@@ -56,7 +57,7 @@ pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Op
         actions::UPDATE => {
             let i = index?;
             let mut d = defs[i].clone();
-            let mut fields = args.clone();
+            let mut fields = texts(args);
             fields.remove(actions::ITEM);
             d.apply_fields(&fields).and_then(|_| {
                 if defs.iter().enumerate().any(|(j, o)| j != i && o.id == d.id) || RESERVED.contains(&d.id.as_str()) {
@@ -99,7 +100,7 @@ pub fn settable_value(
         return Err(format!("'{point}' 는 바꿀 수 없어요. 바꿀 수 있는 것: {}", settable.join(", ")));
     };
     if !toggle {
-        return Ok((def.clone(), arg(args, actions::VALUE).to_string()));
+        return Ok((def.clone(), arg(args, actions::VALUE)));
     }
     if def.kind != ValueKind::Boolean {
         return Err(format!("'{point}' 는 참거짓 포인트가 아니라 뒤집을 수 없어요"));

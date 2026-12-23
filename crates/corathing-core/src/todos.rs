@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::field::Field;
-use crate::live::{Args, CollectionInfo, Item, PointInfo, Value, ValueKind, actions};
+use crate::live::{Texts, CollectionInfo, Item, PointInfo, Value, ValueKind, actions};
 
 pub const COLLECTION: &str = "items";
 
@@ -81,7 +81,7 @@ impl Todos {
             .collect()
     }
 
-    pub fn add(&mut self, args: &Args) -> Result<String, String> {
+    pub fn add(&mut self, args: &Texts) -> Result<String, String> {
         let text = args.get("text").map(|s| s.trim().to_string()).unwrap_or_default();
         if text.is_empty() {
             return Err("할 일 내용이 비었어요".into());
@@ -92,7 +92,7 @@ impl Todos {
         Ok(id)
     }
 
-    pub fn update(&mut self, args: &Args) -> Result<(), String> {
+    pub fn update(&mut self, args: &Texts) -> Result<(), String> {
         let id = args.get(actions::ITEM).cloned().unwrap_or_default();
         let item = self.items.iter_mut().find(|i| i.id == id).ok_or_else(|| format!("할 일 '{id}' 가 없어요"))?;
         if let Some(text) = args.get("text").map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -127,16 +127,16 @@ impl Todos {
 #[cfg(test)]
 mod tests {
     use super::*;
-use crate::live::args;
+use crate::live::{args, texts};
 
     #[test]
     fn add_toggle_remove_and_counts() {
         let mut t = Todos::from_texts(&[("a", false), ("b", true)]);
         assert_eq!(t.remaining(), 1);
-        let id = t.add(&args(&[("text", " c ")])).unwrap();
-        assert!(t.add(&args(&[("text", "  ")])).is_err());
+        let id = t.add(&texts(&args(&[("text", " c ")]))).unwrap();
+        assert!(t.add(&texts(&args(&[("text", "  ")]))).is_err());
         assert_eq!(t.toggle(&id), Ok(true));
-        t.update(&args(&[("item", &id), ("text", "cc"), ("done", "false")])).unwrap();
+        t.update(&texts(&args(&[("item", &id), ("text", "cc"), ("done", "false")]))).unwrap();
         assert_eq!(t.items[2].text, "cc");
         assert_eq!(t.values()[1].1, Value::Number(2.0));
         assert_eq!(t.clear_done(), 1);
@@ -148,7 +148,7 @@ use crate::live::args;
     fn ids_stay_unique_after_reload() {
         let t = Todos::from_texts(&[("a", false)]);
         let mut loaded: Todos = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
-        let id = loaded.add(&args(&[("text", "b")])).unwrap();
+        let id = loaded.add(&texts(&args(&[("text", "b")]))).unwrap();
         assert_ne!(id, loaded.items[0].id);
     }
 }

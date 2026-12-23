@@ -15,8 +15,7 @@ use corathing_sdk::corathing_core::ical::{self, Occurrence, SimpleEvent, VEvent,
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item,
-    PointInfo, Value, ValueKind, actions,
+    ActionInfo, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, Job, Texts, Outcome, PointInfo, Value, ValueKind, actions, texts,
 };
 use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -270,7 +269,7 @@ impl DataSourceFactory for IcalFactory {
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source =
             IcalSource { config: Rc::new(RefCell::new(first_config(config))), remote: Rc::new(RefCell::new((Vec::new(), Vec::new()))), task: None, tick: None };
-        source.start(&hub, cx);
+        source.start(None, &hub, cx);
         Box::new(source)
     }
 }
@@ -380,10 +379,14 @@ fn default_export_path() -> std::path::PathBuf {
 }
 
 impl IcalSource {
-    fn start(&mut self, hub: &Entity<Hub>, cx: &mut App) {
+    /// `job` 은 첫 번째 읽기의 결과를 기다리는 일.
+    fn start(&mut self, mut job: Option<Job>, hub: &Entity<Hub>, cx: &mut App) {
         self.remote.replace((Vec::new(), Vec::new()));
         self.republish(hub, cx);
         let sources = self.config.borrow().sources.clone();
+        if sources.is_empty() && let Some(job) = job.take() {
+            job.done("구독 주소가 없어요", cx);
+        }
         self.task = (!sources.is_empty()).then(|| {
             let (config, remote, hub) = (self.config.clone(), self.remote.clone(), hub.clone());
             cx.spawn(async move |cx| {
@@ -392,6 +395,9 @@ impl IcalSource {
                     let loaded = cx.background_executor().spawn(async move { load(&s) }).await;
                     remote.replace(loaded);
                     cx.update(|cx| publish(&config.borrow(), &remote.borrow(), &hub, cx));
+                    if let Some(job) = job.take() {
+                        job.done(remote.borrow().1.join(" / "), cx);
+                    }
                     let minutes = config.borrow().refresh_minutes.clamp(1, 1440);
                     cx.background_executor().timer(Duration::from_secs(minutes * 60)).await;
                 }
@@ -412,7 +418,7 @@ impl IcalSource {
         }));
     }
 
-    fn export(&self, path: &str) -> ActionResult {
+    fn export(&self, path: &str) -> Outcome {
         let config = self.config.borrow();
         let path = if path.trim().is_empty() {
             if config.export_path.trim().is_empty() { default_export_path() } else { config.export_path.trim().into() }
@@ -436,8 +442,8 @@ impl IcalSource {
         let stamp = DateTime::from_timestamp(corathing_sdk::clock::now_utc(), 0).map(|d| d.naive_utc()).unwrap_or_default();
         let text = ical::write("Corathing 일정", &events, stamp);
         match std::fs::write(&path, text) {
-            Ok(()) => ActionResult::ok_with(format!("{}개를 {} 에 내보냈어요", events.len(), path.display())),
-            Err(e) => ActionResult::fail(format!("{} 에 쓰지 못했어요: {e}", path.display())),
+            Ok(()) => Outcome::done_with(format!("{}개를 {} 에 내보냈어요", events.len(), path.display())),
+            Err(e) => Outcome::fail(format!("{} 에 쓰지 못했어요: {e}", path.display())),
         }
     }
 
@@ -446,8 +452,8 @@ impl IcalSource {
         let events = &mut self.config.borrow_mut().events;
         let index = events.iter().position(|e| e.id == item);
         let next_id = |events: &[MyEvent]| ids::next("e", events.iter().map(|e| e.id.as_str()));
-        let apply = |e: &mut MyEvent, args: &Args| {
-            for (k, v) in args {
+        let apply = |e: &mut MyEvent, fields: &Texts| {
+            for (k, v) in fields {
                 match k.as_str() {
                     "title" => e.title = v.trim().to_string(),
                     "date" => e.date = v.trim().to_string(),
@@ -472,7 +478,7 @@ impl IcalSource {
             actions::UPDATE => {
                 let i = index?;
                 let mut e = events[i].clone();
-                apply(&mut e, args);
+                apply(&mut e, &texts(args));
                 e.check().map(|_| events[i] = e)
             }
             actions::REMOVE => {
@@ -495,23 +501,25 @@ impl DataSource for IcalSource {
         vec![ActionInfo::new(actions::REFRESH, "지금 다시 읽기", vec![]), ActionInfo::new(EXPORT, "내 일정을 .ics 로 내보내기", vec![Field::text(actions::VALUE, "파일 (비우면 설정의 내보낼 파일)")])]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         if let Some(result) = self.edit(action, args) {
             return match result {
                 Ok(()) => {
                     self.republish(hub, cx);
-                    ActionResult::ok()
+                    Outcome::done()
                 }
-                Err(e) => ActionResult::fail(e),
+                Err(e) => Outcome::fail(e),
             };
         }
         match action {
             actions::REFRESH => {
-                self.start(hub, cx);
-                ActionResult::ok_with("다시 읽는 중")
+                let job = hub.update(cx, |hub, cx| hub.start_job("다시 읽는 중", cx));
+                let outcome = job.outcome();
+                self.start(Some(job), hub, cx);
+                outcome
             }
-            EXPORT => self.export(arg(args, actions::VALUE)),
-            _ => ActionResult::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+            EXPORT => self.export(&arg(args, actions::VALUE)),
+            _ => Outcome::fail(format!("'{action}' 는 할 수 없는 일이에요")),
         }
     }
 
@@ -528,7 +536,7 @@ impl DataSource for IcalSource {
         let reload = next.sources != previous.sources || next.refresh_minutes != previous.refresh_minutes;
         self.config.replace(next);
         if reload {
-            self.start(hub, cx);
+            self.start(None, hub, cx);
         } else {
             self.republish(hub, cx);
         }

@@ -85,6 +85,8 @@ pub struct WorkspaceView {
     /// 카드 설정 창이 보여 주는 카드 (번호).
     options_for: Option<u64>,
     option_inputs: Vec<(String, Entity<InputState>)>,
+    /// 카드 설정에서 고른 일의 인자를 적는 칸들.
+    args_form: Option<Entity<crate::field_form::FieldForm>>,
     title_input: Option<Entity<InputState>>,
     /// 같은 칸을 잇달아 고치면 되돌리기 기록을 한 번만 남긴다.
     last_option_key: Option<(u64, String)>,
@@ -128,6 +130,7 @@ impl WorkspaceView {
             nudging: false,
             options_for: None,
             option_inputs: Vec::new(),
+            args_form: None,
             title_input: None,
             last_option_key: None,
             store,
@@ -141,6 +144,7 @@ impl WorkspaceView {
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
         this.slots = this.cards_of_board(window, cx);
+        crate::confirm::watch(cx);
         // 데이터소스를 더하거나 지우면, 데이터소스에 붙은 카드를 새로 만든다.
         cx.observe_global_in::<live::SourcesGeneration>(window, |this, window, cx| this.refresh_bound_cards(window, cx)).detach();
         // 창을 옮기거나 크기를 바꾸면 "지난 자리" 로 기억한다.
@@ -372,6 +376,7 @@ impl Render for WorkspaceView {
                     .children(self.notice.clone().map(|n| div().text_color(p.accent).child(n)))
                     .children(self.plugin_lines.iter().cloned()),
             )
+            .children(crate::confirm::overlay(window, &p, cx))
     }
 }
 

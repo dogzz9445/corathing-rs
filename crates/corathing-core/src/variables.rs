@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids;
 use crate::field::Field;
-use crate::live::{Args, CollectionInfo, Item, PointInfo, Value, ValueKind, actions};
+use crate::live::{Texts, CollectionInfo, Item, PointInfo, Value, ValueKind, actions};
 
 pub const COLLECTION: &str = "variables";
 
@@ -82,7 +82,7 @@ impl Variable {
     }
 
     /// 항목 편집 인자로 바꾼다. 준 필드만 바꾼다.
-    fn apply_fields(&mut self, args: &Args) -> Result<(), String> {
+    fn apply_fields(&mut self, args: &Texts) -> Result<(), String> {
         let opt = |v: &String| if v.trim().is_empty() { None } else { Some(v.trim().to_string()) };
         let num = |v: &String| -> Result<Option<f64>, String> {
             if v.trim().is_empty() {
@@ -188,7 +188,7 @@ impl Variables {
         self.set(id, if now { "false" } else { "true" })
     }
 
-    pub fn add(&mut self, args: &Args) -> Result<String, String> {
+    pub fn add(&mut self, args: &Texts) -> Result<String, String> {
         let id = args.get("id").map(|s| s.trim().to_string()).unwrap_or_default();
         let id = if id.is_empty() {
             ids::next("var", self.variables.iter().map(|v| v.id.as_str()))
@@ -208,7 +208,7 @@ impl Variables {
         Ok(id)
     }
 
-    pub fn update(&mut self, args: &Args) -> Result<(), String> {
+    pub fn update(&mut self, args: &Texts) -> Result<(), String> {
         let id = args.get(actions::ITEM).cloned().unwrap_or_default();
         let pos = self.variables.iter().position(|v| v.id == id).ok_or_else(|| format!("변수 '{id}' 가 없어요"))?;
         let mut var = self.variables[pos].clone();
@@ -234,7 +234,7 @@ impl Variables {
 #[cfg(test)]
 mod tests {
     use super::*;
-use crate::live::args;
+use crate::live::{args, texts};
 
     #[test]
     fn set_checks_kind_and_range() {
@@ -251,10 +251,10 @@ use crate::live::args;
     #[test]
     fn add_update_remove() {
         let mut v = Variables::default();
-        assert_eq!(v.add(&args(&[("kind", "숫자"), ("value", "3"), ("min", "0")])), Ok("var1".into()));
-        assert!(v.add(&args(&[("id", "var1")])).is_err());
-        assert!(v.add(&args(&[("id", "x"), ("kind", "숫자"), ("value", "-1"), ("min", "0")])).is_err());
-        v.update(&args(&[("item", "var1"), ("id", "speed"), ("unit", "km/h")])).unwrap();
+        assert_eq!(v.add(&texts(&args(&[("kind", "숫자"), ("value", "3"), ("min", "0")]))), Ok("var1".into()));
+        assert!(v.add(&texts(&args(&[("id", "var1")]))).is_err());
+        assert!(v.add(&texts(&args(&[("id", "x"), ("kind", "숫자"), ("value", "-1"), ("min", "0")]))).is_err());
+        v.update(&texts(&args(&[("item", "var1"), ("id", "speed"), ("unit", "km/h")]))).unwrap();
         assert_eq!(v.find("speed").unwrap().unit.as_deref(), Some("km/h"));
         assert_eq!(v.points()[0].id, "speed");
         assert!(v.remove("speed"));

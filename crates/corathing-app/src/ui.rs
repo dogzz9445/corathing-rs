@@ -58,6 +58,20 @@ pub fn action_pill(label: impl Into<SharedString>, color: Hsla, p: &Palette) -> 
     pill(label, false, color, p).text_color(color)
 }
 
+/// 옆 창에 들어가는 작은 고르기 칩. 켜지면 강조색으로 채운다.
+pub fn chip(text: impl Into<SharedString>, on: bool, p: &Palette) -> Div {
+    let p = *p;
+    div()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .text_xs()
+        .cursor_pointer()
+        .when(on, |d| d.bg(p.accent).text_color(p.on_accent))
+        .when(!on, |d| d.border_1().border_color(p.border).hover(move |d| d.bg(p.hover)))
+        .child(text.into())
+}
+
 /// 둥근 카드 모양 구역의 바탕.
 pub fn panel(p: &Palette) -> Div {
     div().flex().flex_col().p_4().rounded(px(14.0)).bg(p.card).border_1().border_color(p.border)

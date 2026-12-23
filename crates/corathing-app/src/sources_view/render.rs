@@ -1,7 +1,7 @@
 //! 데이터소스 창 그리기: 왼쪽은 목록과 추가, 오른쪽은 고른 데이터소스의 설정·할 수 있는 일·항목·값.
 
 use corathing_sdk::{Field, FieldKind, SecretShape};
-use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Item, LiveState, ValueKind, actions};
+use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Item, LiveState, Outcome, Status, ValueKind, actions};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
@@ -63,8 +63,19 @@ fn run_on_press(
     cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.run(&source, &action, args.clone(), cx))
 }
 
+/// 시킨 일의 결과 한 줄.
+fn outcome_line(outcome: &Outcome, p: &Palette) -> Option<Div> {
+    let (text, color) = match outcome.status() {
+        Status::Running(note) => (note, p.muted),
+        Status::Done(message) => (message?, p.accent),
+        Status::Failed(problem) => (problem, p.warning),
+        Status::Cancelled => return None,
+    };
+    Some(div().text_xs().text_color(color).child(text))
+}
+
 impl Render for SourcesView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let detail = div()
             .id("source-detail")
@@ -76,6 +87,7 @@ impl Render for SourcesView {
             .flex_col()
             .gap_3()
             .children(self.message.clone().map(|m| div().text_xs().text_color(p.accent).child(m)))
+            .children(self.outcome.as_ref().and_then(|o| outcome_line(o, &p)))
             .children(self.detail(&p, cx));
         div()
             .size_full()
@@ -85,6 +97,7 @@ impl Render for SourcesView {
             .text_color(p.foreground)
             .child(crate::chrome::sub_window_bar("데이터소스", None, cx))
             .child(div().flex_1().min_h_0().flex().child(self.source_list(&p, cx)).child(detail))
+            .children(crate::confirm::overlay(window, &p, cx))
     }
 }
 
@@ -221,18 +234,41 @@ impl SourcesView {
         labeled(field.name.clone(), 140.0, content, p)
     }
 
-    /// 할 수 있는 일: 인자가 없는 것은 버튼, 값 하나를 받는 것은 입력칸.
+    /// 할 수 있는 일: 인자가 없는 것은 버튼, 값 하나를 받는 것은 입력칸, 나머지는 누르면 칸이 펼쳐지는 버튼.
+    /// 항목을 더하고 고치고 지우는 일은 아래 항목 목록에서 한다.
     fn actions_section(&self, id: &str, source_actions: &[ActionInfo], p: &Palette, cx: &Context<Self>) -> Option<Div> {
         let buttons: Vec<Div> = source_actions
             .iter()
             .filter(|a| a.params.is_empty())
             .map(|a| action_pill(a.name.clone(), p.accent, p).on_mouse_down(MouseButton::Left, run_on_press(cx, id, &a.id, Args::new())))
             .collect();
-        if buttons.is_empty() && self.action_inputs.is_empty() {
+        let open = self.action_form.as_ref().map(|(id, _)| id.as_str());
+        let forms: Vec<Div> = source_actions
+            .iter()
+            .filter(|a| !a.params.is_empty() && !a.takes_one_value() && ![actions::ADD, actions::UPDATE, actions::REMOVE].contains(&a.id.as_str()))
+            .map(|a| {
+                let (id, action) = (id.to_string(), a.clone());
+                pill(format!("{} …", a.name), open == Some(&a.id), p.accent, p)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.toggle_action(&id, &action, w, cx)))
+            })
+            .collect();
+        if buttons.is_empty() && forms.is_empty() && self.action_inputs.is_empty() {
             return None;
         }
         let inputs = self.action_inputs.iter().map(|(action, state)| labeled(action_name(source_actions, action), 140.0, input(state), p));
-        Some(section("할 수 있는 일", p).child(div().flex().flex_wrap().gap_2().children(buttons)).children(inputs))
+        let opened = self.action_form.as_ref().map(|(action, form)| {
+            let (source, action, form_of) = (id.to_string(), action.clone(), form.clone());
+            let run = action_pill("하기", p.accent, p).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                    let args = form_of.read(cx).args();
+                    this.run(&source, &action, args, cx);
+                }),
+            );
+            let form = form.clone();
+            div().flex().flex_col().gap_2().p_3().rounded_md().border_1().border_color(p.border).child(form).child(div().flex().justify_end().child(run))
+        });
+        Some(section("할 수 있는 일", p).child(div().flex().flex_wrap().gap_2().children(buttons).children(forms)).children(opened).children(inputs))
     }
 
     /// 고칠 수 있는 항목 목록 하나.

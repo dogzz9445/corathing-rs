@@ -1,15 +1,15 @@
 //! 슬라이더 위젯. 데이터소스의 숫자 값(예: 변수 "밝기")에 붙이면 그 값을 보여 주고 바꾼다.
 //! 붙이지 않으면 자기 값만 바꾼다. 범위는 붙은 값의 최소·최대를 따른다.
 
-use corathing_sdk::live::{self, Binding};
+use corathing_sdk::live::{self, Binding, Outcome, Value};
 use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, SharedString, Window, div};
+use gpui_kit::{App, Context, Entity, Window, div};
 use serde::Deserialize;
 
-use super::common::{STALE_OPACITY, with_age, bound_label, point_note, state_object};
+use super::common::{STALE_OPACITY, bound_label, point_note, problem_el, state_object, with_age};
 
 #[derive(Deserialize)]
 struct SliderOption {
@@ -102,7 +102,7 @@ struct SliderWidget {
     binding: Option<Binding>,
     point: String,
     unit: Option<String>,
-    error: Option<SharedString>,
+    outcome: Option<Outcome>,
 }
 
 impl SliderWidget {
@@ -121,9 +121,9 @@ impl SliderWidget {
         let slider = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(start.clamp(min, max)));
         cx.subscribe(&slider, |this: &mut Self, slider, _: &SliderEvent, cx| {
             if let Some(b) = this.binding.clone() {
-                let value = current(&slider, cx);
-                let result = b.set(&this.point, &format!("{value}"), cx);
-                this.error = (!result.ok).then(|| result.message.unwrap_or_default().into());
+                // f32 를 그대로 넓히면 0.1 이 0.10000000149 가 된다.
+                let value = format!("{}", current(&slider, cx)).parse().unwrap_or_default();
+                this.outcome = Some(b.set(&this.point, Value::Number(value), cx));
             }
             cx.notify();
         })
@@ -141,7 +141,7 @@ impl SliderWidget {
             .detach();
         }
         let unit = info.and_then(|p| p.unit);
-        Self { label: option.label, slider, binding, point, unit, error: None }
+        Self { label: option.label, slider, binding, point, unit, outcome: None }
     }
 }
 
@@ -167,6 +167,6 @@ impl Render for SliderWidget {
                 if stale.is_some() { d.child(div().opacity(STALE_OPACITY).child(slider)) } else { d.child(slider) }
             })
             .children(note.map(|n| div().text_xs().text_color(muted).child(n)))
-            .children(self.error.clone().map(|e| div().text_xs().text_color(danger).child(e)))
+            .children(problem_el(self.outcome.as_ref(), danger))
     }
 }

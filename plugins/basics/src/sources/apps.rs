@@ -2,8 +2,7 @@
 
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, PointInfo, Value,
-    ValueKind, actions,
+    ActionInfo, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, Outcome, PointInfo, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity};
 use serde::{Deserialize, Serialize};
@@ -99,7 +98,7 @@ impl AppsSource {
     }
 
     fn entry_from(args: &Args, base: AppEntry) -> AppEntry {
-        let pick = |key: &str, old: String| args.get(key).map(|v| v.trim().to_string()).unwrap_or(old);
+        let pick = |key: &str, old: String| args.get(key).map(|v| v.to_arg().trim().to_string()).unwrap_or(old);
         AppEntry {
             name: pick("name", base.name),
             path: pick("path", base.path),
@@ -116,9 +115,9 @@ impl AppsSource {
             .or_else(|| self.config.apps.iter().position(|a| a.name == item))
     }
 
-    fn run(&self, entry: &AppEntry) -> ActionResult {
+    fn run(&self, entry: &AppEntry) -> Outcome {
         if entry.path.trim().is_empty() {
-            return ActionResult::fail("경로가 비었어요");
+            return Outcome::fail("경로가 비었어요");
         }
         let mut command = std::process::Command::new(entry.path.trim());
         command.args(split_args(&entry.args));
@@ -126,8 +125,8 @@ impl AppsSource {
             command.current_dir(entry.workdir.trim());
         }
         match command.spawn() {
-            Ok(_) => ActionResult::ok_with(format!("'{}' 를 켰어요", if entry.name.is_empty() { &entry.path } else { &entry.name })),
-            Err(e) => ActionResult::fail(format!("켜지 못했어요: {e}")),
+            Ok(_) => Outcome::done_with(format!("'{}' 를 켰어요", if entry.name.is_empty() { &entry.path } else { &entry.name })),
+            Err(e) => Outcome::fail(format!("켜지 못했어요: {e}")),
         }
     }
 }
@@ -136,18 +135,15 @@ impl DataSource for AppsSource {
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
             ActionInfo::new(actions::RUN, "켜기", vec![Field::item(actions::ITEM, "앱", APPS)]),
-            ActionInfo::new(actions::ADD, "앱 추가", vec![Field::text("name", "이름"), Field::text("path", "경로"), Field::text("args", "인자")]),
-            ActionInfo::new(actions::UPDATE, "앱 고치기", vec![Field::item(actions::ITEM, "앱", APPS)]),
-            ActionInfo::new(actions::REMOVE, "앱 지우기", vec![Field::item(actions::ITEM, "앱", APPS)]),
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         let result = match action {
             actions::RUN | actions::APPLY => {
                 return match self.find(args) {
                     Some(i) => self.run(&self.config.apps[i].clone()),
-                    None => ActionResult::fail("켤 앱을 찾지 못했어요"),
+                    None => Outcome::fail("켤 앱을 찾지 못했어요"),
                 };
             }
             actions::ADD => {
@@ -178,9 +174,9 @@ impl DataSource for AppsSource {
         match result {
             Ok(()) => {
                 self.publish(hub, cx);
-                ActionResult::ok()
+                Outcome::done()
             }
-            Err(e) => ActionResult::fail(e),
+            Err(e) => Outcome::fail(e),
         }
     }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::{extract, http_line};
 use corathing_sdk::Field;
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, STATUS, Value, ValueKind, actions,
+    ActionInfo, Args, DataSource, DataSourceFactory, Hub, Job, Outcome, PointInfo, STATUS, Value, ValueKind, actions,
 };
 use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -90,7 +90,7 @@ impl DataSourceFactory for MetricFactory {
     }
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
         let mut source = MetricSource { config: first_config(config), task: None };
-        source.start(&hub, cx);
+        source.start(None, &hub, cx);
         Box::new(source)
     }
 }
@@ -121,7 +121,8 @@ fn read_metric(config: &MetricConfig) -> Result<Value, String> {
 }
 
 impl MetricSource {
-    fn start(&mut self, hub: &Entity<Hub>, cx: &mut App) {
+    /// `job` 은 첫 번째 읽기의 결과를 기다리는 일.
+    fn start(&mut self, mut job: Option<Job>, hub: &Entity<Hub>, cx: &mut App) {
         let config = self.config.clone();
         let mut value = PointInfo::new(VALUE, "값", ValueKind::Number).range(config.min, config.max).fresh_for(fresh_for(config.interval_seconds.max(1), config.timeout_seconds));
         if !config.unit.is_empty() {
@@ -136,6 +137,7 @@ impl MetricSource {
             loop {
                 let c = config.clone();
                 let value = cx.background_executor().spawn(async move { read_metric(&c) }).await;
+                let read = value.as_ref().map(|_| "읽었어요".to_string()).map_err(Clone::clone);
                 let status = value.as_ref().err().cloned().unwrap_or_else(|| "읽음".into());
                 if hub
                     .downgrade()
@@ -143,6 +145,9 @@ impl MetricSource {
                     .is_err()
                 {
                     return;
+                }
+                if let Some(job) = job.take() {
+                    job.finish_with(read, cx);
                 }
                 cx.background_executor().timer(Duration::from_secs(config.interval_seconds.clamp(1, 86_400))).await;
             }
@@ -155,12 +160,14 @@ impl DataSource for MetricSource {
         vec![ActionInfo::new(actions::REFRESH, "지금 읽기", vec![])]
     }
 
-    fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         if action != actions::REFRESH {
-            return ActionResult::fail(format!("'{action}' 는 지표가 할 수 없는 일이에요"));
+            return Outcome::fail(format!("'{action}' 는 지표가 할 수 없는 일이에요"));
         }
-        self.start(hub, cx);
-        ActionResult::ok_with("읽는 중")
+        let job = hub.update(cx, |hub, cx| hub.start_job("읽는 중", cx));
+        let outcome = job.outcome();
+        self.start(Some(job), hub, cx);
+        outcome
     }
 
     fn config(&self) -> Option<Json> {
@@ -169,7 +176,7 @@ impl DataSource for MetricSource {
 
     fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
         self.config = next_config(config, &self.config);
-        self.start(hub, cx);
+        self.start(None, hub, cx);
     }
 }
 

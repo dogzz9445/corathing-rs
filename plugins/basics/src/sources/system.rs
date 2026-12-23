@@ -4,9 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corathing_sdk::Field;
-use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, DataSource, DataSourceFactory, Hub, PointInfo, ValueKind, actions,
-};
+use corathing_sdk::live::{ActionInfo, Args, DataSource, DataSourceFactory, Hub, Outcome, PointInfo, ValueKind, actions};
 use corathing_sdk::system::{Sampler, Snapshot};
 use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -128,17 +126,17 @@ impl DataSource for SystemSource {
         vec![ActionInfo::new(actions::REFRESH, "지금 재기", vec![])]
     }
 
-    fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> ActionResult {
+    fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
         if action != actions::REFRESH {
-            return ActionResult::fail(format!("'{action}' 는 시스템 지표가 할 수 없는 일이에요"));
+            return Outcome::fail(format!("'{action}' 는 시스템 지표가 할 수 없는 일이에요"));
         }
         let snapshot = self.sampler.lock().map(|mut s| s.sample());
         match snapshot {
             Ok(snapshot) => {
                 hub.update(cx, |hub, cx| apply_snapshot(hub, snapshot, cx));
-                ActionResult::ok()
+                Outcome::done()
             }
-            Err(_) => ActionResult::fail("지금은 잴 수 없어요"),
+            Err(_) => Outcome::fail("지금은 잴 수 없어요"),
         }
     }
 

@@ -1,6 +1,6 @@
 //! 위젯들이 함께 쓰는 것: 상태 JSON 읽기, 데이터소스 지켜보기, 안내 글과 작은 그래프.
 
-use corathing_sdk::live::Binding;
+use corathing_sdk::live::{Binding, Outcome, Status};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Hsla, SharedString, div, px};
 use serde_json::Value as Json;
@@ -33,6 +33,22 @@ pub fn with_age(text: String, stale: Option<String>) -> String {
         Some(age) => format!("{text} · {age}"),
         None => text,
     }
+}
+
+/// 시킨 일의 결과 한 줄. 실패는 눈에 띄는 색으로, 하는 중과 성공은 흐린 색으로.
+pub fn outcome_el(outcome: Option<&Outcome>, muted: Hsla, danger: Hsla) -> Option<AnyElement> {
+    let (text, color) = match outcome?.status() {
+        Status::Running(note) => (note, muted),
+        Status::Done(message) => (message?, muted),
+        Status::Failed(problem) => (problem, danger),
+        Status::Cancelled => return None,
+    };
+    Some(div().text_xs().text_color(color).child(text).into_any_element())
+}
+
+/// 결과 가운데 실패만 보인다. 바꾼 값이 바로 보이는 위젯(토글, 슬라이더)에 쓴다.
+pub fn problem_el(outcome: Option<&Outcome>, danger: Hsla) -> Option<AnyElement> {
+    outcome?.problem().map(|e| div().text_xs().text_color(danger).child(e).into_any_element())
 }
 
 /// 연결이 비었거나 데이터소스가 없을 때 보여 줄 말.

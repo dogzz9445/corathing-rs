@@ -1,6 +1,6 @@
 //! 글 입력 위젯: Enter 로 값을 바꾸거나 일을 시킨다 (C# 판 TextInput).
 
-use corathing_sdk::live::{self, Args, Binding, actions};
+use corathing_sdk::live::{self, Binding, Outcome, Status, Value, actions};
 use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -43,7 +43,8 @@ struct TextInputWidget {
     binding: Option<Binding>,
     state: Json,
     input: Entity<InputState>,
-    log: Vec<(bool, String)>,
+    /// 보낸 글과 그 결과.
+    log: Vec<(String, Outcome)>,
 }
 
 impl TextInputWidget {
@@ -67,21 +68,19 @@ impl TextInputWidget {
         let Some(b) = self.binding.clone() else { return false };
         let point = text(&self.state, "point");
         let action = text(&self.state, "action");
-        let result = match (&point, &action) {
-            (Some(p), _) => b.set(p, &value, cx),
+        let outcome = match (&point, &action) {
+            (Some(p), _) => b.set(p, Value::Text(value.clone()), cx),
             (None, Some(a)) => {
-                let mut args = Args::new();
-                args.insert(actions::VALUE.into(), value.clone());
-                b.invoke(a, &args, cx)
+                b.invoke(a, &live::args(&[(actions::VALUE, &value)]), cx)
             }
             _ => return false,
         };
-        let line = if result.ok { format!("보냄: {value}") } else { result.message.clone().unwrap_or_default() };
-        self.log.push((result.ok, line));
+        let ok = !outcome.failed();
+        self.log.push((value, outcome));
         if self.log.len() > 50 {
             self.log.remove(0);
         }
-        result.ok
+        ok
     }
 }
 
@@ -101,7 +100,7 @@ impl Render for TextInputWidget {
         // 넣을 수 있는 값이 정해져 있으면(OBS 장면 등) 적지 않고 고른다.
         let choices = info.as_ref().map(|i| i.choices.clone()).unwrap_or_default();
         let picker = (!choices.is_empty()).then(|| {
-            let now = latest.as_ref().map(live::Value::to_arg);
+            let now = latest.as_ref().map(Value::to_arg);
             div().flex().flex_wrap().gap_1().children(choices.into_iter().map(|choice| {
                 let on = now.as_deref() == Some(choice.value.as_str());
                 div()
@@ -145,8 +144,14 @@ impl Render for TextInputWidget {
             .children(note_el(note, muted))
             .child(
                 div().id("text-input-log").flex_1().overflow_y_scroll().flex().flex_col().children(
-                    self.log.iter().rev().take(20).map(|(ok, line)| {
-                        div().text_xs().text_color(if *ok { muted } else { danger }).child(line.clone())
+                    self.log.iter().rev().take(20).filter_map(|(value, outcome)| {
+                        let (line, color) = match outcome.status() {
+                            Status::Running(_) => (format!("보내는 중: {value}"), muted),
+                            Status::Done(_) => (format!("보냄: {value}"), muted),
+                            Status::Failed(problem) => (problem, danger),
+                            Status::Cancelled => return None,
+                        };
+                        Some(div().text_xs().text_color(color).child(line))
                     }),
                 ),
             )

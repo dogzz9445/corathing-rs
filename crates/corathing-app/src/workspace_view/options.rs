@@ -9,7 +9,8 @@ use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEven
 use serde_json::Value as Json;
 
 use super::WorkspaceView;
-use crate::ui::Palette;
+use crate::field_form::{Changed, FieldForm};
+use crate::ui::{Palette, chip};
 
 impl WorkspaceView {
     /// 카드 설정 창을 연다 (레이어 창은 닫는다).
@@ -49,12 +50,40 @@ impl WorkspaceView {
             .detach();
             self.option_inputs.push((key, input));
         }
+        self.build_args_form(id, window, cx);
         cx.notify();
+    }
+
+    /// 고른 일의 인자를 적는 칸을 만든다. 일이나 데이터소스가 바뀌면 다시 만든다.
+    fn build_args_form(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.args_form = None;
+        let Some(index) = self.index_of(id) else { return };
+        let placement = &self.ws.current_board().widgets[index];
+        let fields = self.registry.find(&placement.widget).map(|f| f.options()).unwrap_or_default();
+        let text = |key: &str| placement.state.get(key).and_then(Json::as_str).unwrap_or("").to_string();
+        let Some((field, action)) = fields.iter().find_map(|f| match &f.kind {
+            FieldKind::Args { action } => Some((f.id.clone(), action.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        let source = fields.iter().find(|f| f.id == action).and_then(|f| f.follows()).map(text).unwrap_or_default();
+        let picked = text(&action);
+        let Some(info) = live::actions_of(cx, &source).into_iter().find(|a| a.id == picked) else { return };
+        let values = placement.state.get(&field).cloned().unwrap_or_default();
+        let form = cx.new(|cx| FieldForm::new(source, info.params, &values, window, cx));
+        cx.subscribe_in(&form, window, move |this, form, _: &Changed, window, cx| {
+            let values = form.read(cx).json();
+            this.set_option(id, &field, values, window, cx);
+        })
+        .detach();
+        self.args_form = Some(form);
     }
 
     pub(super) fn close_options(&mut self, cx: &mut Context<Self>) {
         self.options_for = None;
         self.option_inputs.clear();
+        self.args_form = None;
         self.title_input = None;
         cx.notify();
     }
@@ -85,6 +114,7 @@ impl WorkspaceView {
         }
         let widget = &self.ws.current_board().widgets[index].widget;
         let fields = self.registry.find(widget).map(|f| f.options()).unwrap_or_default();
+        let followers = all_followers(&fields, key);
         {
             let placement = &mut self.ws.current_board_mut().widgets[index];
             if !placement.state.is_object() {
@@ -97,17 +127,34 @@ impl WorkspaceView {
             } else {
                 placement.state[key] = value;
             }
-            // 데이터소스를 바꾸면 그 소스에 딸린 고르기(포인트·액션·목록)는 비운다.
+            // 데이터소스를 바꾸면 그 소스에 딸린 고르기(포인트·액션·목록)는 비우고, 액션을 비우면 그 인자도 비운다.
             if let Some(map) = placement.state.as_object_mut() {
-                for follower in fields.iter().filter(|f| f.follows() == Some(key)) {
-                    map.remove(&follower.id);
+                for follower in &followers {
+                    map.remove(follower);
                 }
             }
+        }
+        if !followers.is_empty() && self.options_for == Some(id) {
+            self.build_args_form(id, window, cx);
         }
         let placement = self.ws.current_board().widgets[index].clone();
         self.slots[index].card = self.make_card(&placement, window, cx);
         cx.notify();
     }
+}
+
+/// `key` 칸을 따르는 칸들과, 그 칸들을 따르는 칸들.
+fn all_followers(fields: &[Field], key: &str) -> Vec<String> {
+    let mut found = vec![key.to_string()];
+    let mut next = 0;
+    while next < found.len() {
+        let leader = found[next].clone();
+        let more = fields.iter().filter(|f| f.follows() == Some(&leader) && !found.contains(&f.id)).map(|f| f.id.clone());
+        let more: Vec<String> = more.collect();
+        found.extend(more);
+        next += 1;
+    }
+    found.split_off(1)
 }
 
 fn section_label(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
@@ -116,20 +163,6 @@ fn section_label(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
 
 fn note(text: &'static str, p: &Palette) -> AnyElement {
     div().text_xs().text_color(p.muted).child(text).into_any_element()
-}
-
-/// 고르기 칩. 켜지면 강조색으로 채운다.
-fn chip(text: SharedString, on: bool, p: &Palette) -> Div {
-    let p = *p;
-    div()
-        .px_2()
-        .py_0p5()
-        .rounded_full()
-        .text_xs()
-        .cursor_pointer()
-        .when(on, |d| d.bg(p.accent).text_color(p.on_accent))
-        .when(!on, |d| d.border_1().border_color(p.border).hover(move |d| d.bg(p.hover)))
-        .child(text)
 }
 
 /// 설정 창이 보여 주는 카드의 지금 값.
@@ -194,8 +227,8 @@ impl CardOptions<'_> {
                 let chips = hub.read(cx).state.collections().iter().map(|c| pick_id(&c.id, &c.name)).collect();
                 or_note(chips, "이 데이터소스에는 목록이 없어요", p)
             }
-            // 글자·숫자는 입력칸이고, 비밀 값은 데이터소스 설정에만, 항목과 새 값은 할 일의 인자에만 쓴다.
-            FieldKind::Secret { .. } => Vec::new(),
+            // 글자·숫자는 입력칸이고, 비밀 값은 데이터소스 설정에만, 인자는 따로 그리고, 항목과 새 값은 할 일의 인자에만 쓴다.
+            FieldKind::Secret { .. } | FieldKind::Args { .. } => Vec::new(),
             FieldKind::Text | FieldKind::Number { .. } | FieldKind::Item { .. } | FieldKind::ValueOf { .. } => Vec::new(),
         }
     }
@@ -213,7 +246,7 @@ impl CardOptions<'_> {
         chips.push(self.pick(key, Json::Null, "연결 안 함", current.is_empty(), p, cx));
         let open_id = (!current.is_empty()).then(|| current.to_string());
         chips.push(
-            chip("데이터소스 창 열기".into(), false, p)
+            chip("데이터소스 창 열기", false, p)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
@@ -247,6 +280,10 @@ impl WorkspaceView {
             body.push(Input::new(title).small().into_any_element());
         }
         for field in factory.map(|f| f.options()).unwrap_or_default() {
+            if let FieldKind::Args { .. } = field.kind {
+                body.extend(self.args_form.clone().filter(|f| !f.read(cx).is_empty()).map(|f| div().pt_2().child(f).into_any_element()));
+                continue;
+            }
             body.push(section_label(field.name.clone(), p));
             if field.is_typed() {
                 let input = self.option_inputs.iter().find(|(k, _)| *k == field.id);
@@ -256,7 +293,7 @@ impl WorkspaceView {
             }
         }
 
-        let close = chip("닫기".into(), false, p).on_mouse_down(
+        let close = chip("닫기", false, p).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
@@ -286,5 +323,25 @@ impl WorkspaceView {
             )
             .children(body);
         Some(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corathing_sdk::PointFilter;
+
+    #[test]
+    fn changing_the_source_clears_everything_below_it() {
+        let fields = [
+            Field::source("데이터소스", &[]),
+            Field::action("action", "일"),
+            Field::args("args", "인자", "action"),
+            Field::point("point", "값", PointFilter::Any),
+            Field::text("label", "이름"),
+        ];
+        assert_eq!(all_followers(&fields, "source"), ["action", "point", "args"]);
+        assert_eq!(all_followers(&fields, "action"), ["args"]);
+        assert!(all_followers(&fields, "label").is_empty());
     }
 }
