@@ -49,17 +49,23 @@ impl ValueKind {
     }
 }
 
-/// 한 시점의 값.
-#[derive(Debug, Clone, PartialEq)]
+/// 한 시점의 값. JSON 으로는 종류를 같이 적는다: `{"kind":"time","value":1766448000}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "lowercase")]
 pub enum Value {
     /// 아직 없거나 해당 없음 (다음 일정이 없을 때 등). 오류가 아니다.
     Empty,
-    Number(f64),
+    Number(#[serde(deserialize_with = "number_or_nan")] f64),
     Text(String),
     Boolean(bool),
     /// UTC 초.
     Time(i64),
     List(Vec<Value>),
+}
+
+/// JSON 에는 숫자가 아닌 값(NaN)이 없어서 null 로 적힌다. 다시 읽을 때 되돌린다.
+fn number_or_nan<'de, D: serde::Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(from)?.unwrap_or(f64::NAN))
 }
 
 impl Value {
@@ -148,7 +154,7 @@ fn trim_number(n: f64) -> String {
 }
 
 /// 포인트 하나의 설명.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PointInfo {
     pub id: String,
     pub name: String,
@@ -168,7 +174,7 @@ pub struct PointInfo {
 }
 
 /// 참거짓 값을 바꾸기 전에 물을 글.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Confirm {
     pub on: String,
     pub off: String,
@@ -231,7 +237,7 @@ pub mod actions {
     pub const COLLECTION: &str = "collection";
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionInfo {
     pub id: String,
     pub name: String,
@@ -293,7 +299,7 @@ pub fn texts(args: &Args) -> Texts {
 }
 
 /// 항목 목록 하나의 설명.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionInfo {
     pub id: String,
     pub name: String,
@@ -306,7 +312,7 @@ pub struct CollectionInfo {
 }
 
 /// 항목 하나. 값은 필드 id → 글자.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub title: String,
@@ -317,7 +323,7 @@ pub struct Item {
 }
 
 /// 포인트의 마지막 읽기.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
     /// 마지막으로 잘 읽은 값. 한 번도 읽지 못했으면 [`Value::Empty`].
     pub value: Value,
@@ -328,7 +334,8 @@ pub struct Reading {
 }
 
 /// 장치와의 연결. 바꾸면 `connected`·`online`·`status` 포인트가 따라 바뀐다.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
 pub enum Link {
     /// 연결이라는 것이 없다 (변수, 할 일).
     #[default]
@@ -723,5 +730,31 @@ mod tests {
         assert_eq!(format(Value::texts(["A", "B"])), "A, B");
         assert_eq!((format(Value::Time(3600)), format(Value::Time(20 * 3600))), ("10:00".into(), "1월 2일 05:00".into()));
         assert_eq!([0, 59, 60, 7200, 200_000].map(ago), ["방금 전", "방금 전", "1분 전", "2시간 전", "2일 전"]);
+    }
+
+    /// 데이터소스가 다른 프로세스나 WASM 에 있어도 같은 것을 주고받을 수 있어야 한다.
+    #[test]
+    fn values_and_descriptions_survive_json() {
+        fn same<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(value: T) {
+            let text = serde_json::to_string(&value).unwrap();
+            assert_eq!(serde_json::from_str::<T>(&text).unwrap(), value, "{text}");
+        }
+        let values = [Value::Empty, Value::Number(-2.5), Value::Text("3".into()), Value::Boolean(false), Value::Time(3), Value::List(vec![Value::Number(3.0), Value::Empty])];
+        same(values.to_vec());
+        assert_eq!(serde_json::to_value(Value::Time(3)).unwrap(), serde_json::json!({ "kind": "time", "value": 3 }));
+        let nan = serde_json::to_string(&Value::Number(f64::NAN)).unwrap();
+        assert!(matches!(serde_json::from_str(&nan).unwrap(), Value::Number(n) if n.is_nan()), "{nan}");
+
+        let mut scene = PointInfo::new("scene", "장면", ValueKind::Text).unit("%").range(Some(0.0), None).writable().confirm("켤까요?", "끌까요?").fresh_for(Some(30));
+        scene.choices = vec![Choice { value: "a".into(), name: "A".into() }];
+        same(scene);
+        same(ActionInfo::set("값 바꾸기").confirm("'{item}' 을 할까요?"));
+        let fields = vec![Field::text("name", "이름"), Field::number("port", "포트").range(0.0, 9.0)];
+        same(CollectionInfo { id: "p".into(), name: "프로필".into(), fields, item_actions: vec!["apply".into()], editable: true });
+        same(Item { id: "p1".into(), title: "사무실".into(), subtitle: None, fields: [("name".to_string(), "사무실".to_string())].into(), active: true });
+        same(Reading { value: Value::Number(1.0), at: 5, problem: Some("응답 없음".into()) });
+        for link in [Link::None, Link::Connecting { note: "a".into() }, Link::Up { note: String::new() }, Link::Down { reason: "끊김".into() }] {
+            same(link);
+        }
     }
 }
