@@ -194,7 +194,8 @@ impl CardOptions<'_> {
                 let chips = hub.read(cx).state.collections().iter().map(|c| pick_id(&c.id, &c.name)).collect();
                 or_note(chips, "이 데이터소스에는 목록이 없어요", p)
             }
-            // 글자·숫자는 입력칸이고, 항목과 새 값은 할 일의 인자에만 쓴다.
+            // 글자·숫자는 입력칸이고, 비밀 값은 데이터소스 설정에만, 항목과 새 값은 할 일의 인자에만 쓴다.
+            FieldKind::Secret { .. } => Vec::new(),
             FieldKind::Text | FieldKind::Number { .. } | FieldKind::Item { .. } | FieldKind::ValueOf { .. } => Vec::new(),
         }
     }

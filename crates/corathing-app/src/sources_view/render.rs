@@ -1,6 +1,6 @@
 //! 데이터소스 창 그리기: 왼쪽은 목록과 추가, 오른쪽은 고른 데이터소스의 설정·할 수 있는 일·항목·값.
 
-use corathing_sdk::FieldKind;
+use corathing_sdk::{Field, FieldKind, SecretShape};
 use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Item, LiveState, ValueKind, actions};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
@@ -149,11 +149,15 @@ impl SourcesView {
         let kind_name = data_sources::described(cx).into_iter().find(|(i, _, _)| i == id).map(|(_, _, k)| k).unwrap_or_default();
         let fields = data_sources::config_fields(id, cx);
         let config = data_sources::config(id, cx);
-        let inputs = self.config.iter().map(|(key, state)| {
-            let label = fields.iter().find(|f| f.id == *key).map_or(key, |f| &f.name);
-            labeled(label.clone(), 140.0, input(state), p)
+        // 칸은 플러그인이 적은 순서대로, 칩으로 고르는 칸은 그 뒤에 모은다.
+        let inputs = fields.iter().filter_map(|field| {
+            if let Some((_, new)) = self.secrets.iter().find(|(f, _)| f.id == field.id) {
+                return Some(self.secret_row(id, field, new, config.get(&field.id), p, cx));
+            }
+            let (_, state) = self.config.iter().find(|(key, _)| *key == field.id)?;
+            Some(labeled(field.name.clone(), 140.0, input(state), p))
         });
-        let choices = fields.iter().filter(|f| !f.is_typed()).map(|field| {
+        let choices = fields.iter().filter(|f| !f.fixed_choices().is_empty()).map(|field| {
             let current = config.get(&field.id).unwrap_or(&Json::Null);
             let chips = field.fixed_choices().into_iter().map(|(value, label)| {
                 let on = *current == value || (value == Json::Bool(false) && current.is_null());
@@ -176,6 +180,45 @@ impl SourcesView {
             .children(choices)
             .children(state.status.clone().map(|status| div().text_xs().text_color(p.warning).child(status)))
             .child(div().flex().justify_end().child(remove))
+    }
+
+    /// 비밀 값 한 칸: 저장된 값은 알아볼 만큼만 보이고, 새로 적거나 지울 수 있다.
+    fn secret_row(&self, id: &str, field: &Field, new: &Entity<InputState>, value: Option<&Json>, p: &Palette, cx: &Context<Self>) -> Div {
+        let FieldKind::Secret { shape } = field.kind else { return div() };
+        let locked = data_sources::is_locked(id, field, cx);
+        let shown = value.map(|v| shape.shown(v)).unwrap_or_default();
+        let many = shape == SecretShape::Addresses;
+        let typing = many || locked || shown.is_empty() || self.replacing.as_deref() == Some(&field.id);
+        let set = |label: &'static str, value: Json| {
+            let (id, field) = (id.to_string(), field.clone());
+            pill(label, false, p.border, p)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.set_secret(&id, &field, value.clone(), cx)))
+        };
+        let without = |index: usize| {
+            let mut rest = value.and_then(Json::as_array).cloned().unwrap_or_default();
+            rest.remove(index);
+            Json::Array(rest)
+        };
+        let replace = |field: &Field| {
+            let field = field.id.clone();
+            pill("바꾸기", false, p.border, p).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                    this.replacing = Some(field.clone());
+                    cx.notify();
+                }),
+            )
+        };
+        let rows = shown.into_iter().enumerate().map(|(i, text)| {
+            let row = div().flex().items_center().gap_2().child(div().flex_1().min_w_0().truncate().text_sm().child(text));
+            if many { row.child(set("지우기", without(i))) } else { row.child(replace(field)).child(set("지우기", Json::Null)) }
+        });
+        let warning = locked.then(|| {
+            let text = div().flex_1().text_xs().text_color(p.warning).child("이 PC 에서는 저장된 값을 열 수 없어요. 다시 적어 주세요.");
+            div().flex().items_center().gap_2().child(text).child(set("지우기", Json::Null))
+        });
+        let content = div().flex().flex_col().gap_1().children(rows).children(warning).when(typing, |d| d.child(input(new)));
+        labeled(field.name.clone(), 140.0, content, p)
     }
 
     /// 할 수 있는 일: 인자가 없는 것은 버튼, 값 하나를 받는 것은 입력칸.

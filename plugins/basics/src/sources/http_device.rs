@@ -62,7 +62,7 @@ impl DataSourceFactory for HttpDeviceFactory {
     fn config_fields(&self) -> Vec<Field> {
         vec![
             Field::text("base_url", "기본 주소").hint("예: http://192.168.0.30"),
-            Field::text("headers", "헤더").hint("Authorization: Bearer … | X-Key: …"),
+            Field::secret_headers("headers", "헤더").hint("Authorization: Bearer … | X-Key: …"),
             Field::number("poll_seconds", "물어보는 간격 (초)").hint("0 이면 안 물어봐요"),
             Field::number("timeout_seconds", "기다리는 시간 (초)"),
             Field::number("history", "그래프에 남길 개수"),

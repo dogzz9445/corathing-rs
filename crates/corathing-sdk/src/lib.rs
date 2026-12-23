@@ -7,7 +7,7 @@
 //! - 불러온 플러그인은 내리지 않는다. 끄기·지우기는 다음 시작부터 적용된다.
 
 pub use corathing_core;
-pub use corathing_core::field::{Field, FieldKind, PointFilter};
+pub use corathing_core::field::{Field, FieldKind, PointFilter, SecretShape};
 pub use gpui_kit;
 pub use serde_json;
 
@@ -149,6 +149,15 @@ pub trait WidgetFactory: 'static {
     /// 카드 설정 창에 보여 줄 입력칸. 값은 위젯 상태 JSON 의 같은 id 에 들어간다. 바꾸면 본체가 상태를 고치고 위젯을 새로 만든다.
     fn options(&self) -> Vec<Field> {
         Vec::new()
+    }
+    /// 상태 모양의 버전. 저장된 상태를 그대로 읽을 수 없게 바꾸면 올리고 [`WidgetFactory::migrate`] 에 옮기는 법을 적는다.
+    fn config_version(&self) -> u32 {
+        1
+    }
+    /// `from` 버전의 상태를 그다음 버전으로 바꾼다. 실패하면 카드에 오류를 보이고 저장된 상태를 그대로 둔다.
+    fn migrate(&self, from: u32, state: serde_json::Value) -> Result<serde_json::Value, String> {
+        let _ = state;
+        Err(format!("{from} 버전에서 옮기는 법이 없어요"))
     }
     /// 보드에 놓인 위젯 하나를 만든다. `state` 는 보드 파일의 위젯 옵션이다.
     fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance;

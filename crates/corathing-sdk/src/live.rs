@@ -53,7 +53,16 @@ pub trait DataSourceFactory: 'static {
     fn config_fields(&self) -> Vec<Field> {
         Vec::new()
     }
-    /// 데이터소스를 띄운다. 값은 `hub` 에 낸다.
+    /// 설정 모양의 버전. 저장된 설정을 그대로 읽을 수 없게 바꾸면 올리고 [`DataSourceFactory::migrate`] 에 옮기는 법을 적는다.
+    fn config_version(&self) -> u32 {
+        1
+    }
+    /// `from` 버전의 설정을 그다음 버전으로 바꾼다. 실패하면 데이터소스를 띄우지 않고 저장된 설정을 그대로 둔다.
+    fn migrate(&self, from: u32, config: Json) -> Result<Json, String> {
+        let _ = config;
+        Err(format!("{from} 버전에서 옮기는 법이 없어요"))
+    }
+    /// 데이터소스를 띄운다. 값은 `hub` 에 낸다. `config` 의 비밀 값 칸은 채워져 있다.
     fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource>;
 }
 
@@ -80,7 +89,7 @@ pub trait DataSource {
     }
 }
 
-/// 작업 공간에 있는 데이터소스 하나.
+/// 작업 공간에 있는 데이터소스 하나. 설정은 비밀 값이 들어 있어 본체만 갖고 있다.
 pub struct Running {
     pub id: String,
     pub kind: String,
@@ -88,8 +97,6 @@ pub struct Running {
     pub hub: Entity<Hub>,
     /// 종류를 모르는(플러그인이 없는) 데이터소스는 None. 설정은 파일에 그대로 둔다.
     pub source: Option<Rc<RefCell<Box<dyn DataSource>>>>,
-    /// 처음 읽은 설정. `source` 가 None 이거나 설정을 내지 않으면 이걸 저장한다.
-    pub config: Json,
 }
 
 /// 띄운 데이터소스 모두. 본체가 만든다.

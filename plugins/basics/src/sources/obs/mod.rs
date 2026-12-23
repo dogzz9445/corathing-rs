@@ -93,7 +93,7 @@ impl DataSourceFactory for ObsFactory {
         vec![
             Field::text("host", "주소"),
             Field::number("port", "포트").range(0.0, 65535.0).hint("OBS 기본 4455"),
-            Field::text("password", "비밀번호").hint("도구 > WebSocket 서버 설정, 작업 공간 파일에 그대로 저장돼요"),
+            Field::secret("password", "비밀번호").hint("OBS 의 도구 > WebSocket 서버 설정"),
             Field::boolean("auto_connect", "처음부터 연결"),
             Field::number("reconnect_seconds", "다시 연결 (초)").hint("0 이면 다시 연결하지 않아요"),
             Field::number("poll_seconds", "방송 시간 읽는 간격 (초)"),

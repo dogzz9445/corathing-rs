@@ -32,11 +32,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::board::{Board, WidgetPlacement};
+use corathing_sdk::corathing_core::datasource;
 use corathing_sdk::corathing_core::field::SOURCE;
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live;
-use corathing_sdk::{Registry, WidgetInstance, guard};
+use corathing_sdk::{Registry, WidgetFactory, WidgetInstance, guard};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div};
@@ -95,6 +96,12 @@ pub struct WorkspaceView {
     plugin_lines: Vec<SharedString>,
 }
 
+/// 저장된 위젯 상태를 지금 모양으로 옮긴 것.
+fn upgraded(factory: &dyn WidgetFactory, placement: &WidgetPlacement) -> Result<serde_json::Value, String> {
+    let step = |from, state| guard::catch(|| factory.migrate(from, state))?;
+    datasource::upgrade(placement.version, factory.config_version(), placement.state.clone(), step)
+}
+
 impl WorkspaceView {
     pub fn new(
         ws: Workspace,
@@ -125,7 +132,10 @@ impl WorkspaceView {
             last_option_key: None,
             store,
             last_saved,
-            notice: notice.map(Into::into),
+            notice: notice.map(Into::into).or_else(|| {
+                let locked = crate::data_sources::locked_secrets(cx);
+                (locked > 0).then(|| format!("이 PC 에서 열 수 없는 비밀번호나 비공개 주소가 {locked}개 있어요. 데이터소스 창에서 다시 적어 주세요.").into())
+            }),
             add_menu_open: false,
             tool_menu: None,
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
@@ -158,7 +168,13 @@ impl WorkspaceView {
     fn make_card(&self, placement: &WidgetPlacement, window: &mut Window, cx: &mut Context<Self>) -> Card {
         match self.registry.find(&placement.widget) {
             Some(factory) => {
-                match guard::run(cx, |cx| factory.create(&placement.state, window, cx)) {
+                let created = if placement.version == factory.config_version() {
+                    guard::run(cx, |cx| factory.create(&placement.state, window, cx))
+                } else {
+                    // 옮길 수 있었으면 `upgrade_board` 가 옮겨 두었다. 까닭을 보이려고 다시 해 본다.
+                    Err(upgraded(factory, placement).err().unwrap_or_default())
+                };
+                match created {
                     Ok(instance) => Card::Widget { title: factory.display_name().into(), instance },
                     Err(error) => Card::Failed { key: placement.widget.clone().into(), error: error.into() },
                 }
@@ -183,11 +199,25 @@ impl WorkspaceView {
         (project, self.ws.projects[project].selected_workflow)
     }
 
+    /// 지금 보드에 저장된 위젯 상태를 지금 모양으로 옮긴다. 옮기지 못한 것은 저장된 그대로 둔다.
+    fn upgrade_board(&mut self) {
+        for placement in &mut self.ws.current_board_mut().widgets {
+            let Some(factory) = self.registry.find(&placement.widget) else { continue };
+            if placement.version != factory.config_version()
+                && let Ok(state) = upgraded(factory, placement)
+            {
+                placement.state = state;
+                placement.version = factory.config_version();
+            }
+        }
+    }
+
     /// 지금 보드의 카드. 전에 열었으면 그때 카드를 그대로 쓴다.
     fn cards_of_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Slot> {
         if let Some(slots) = self.parked.remove(&self.board_key()) {
             return slots;
         }
+        self.upgrade_board();
         let placements = self.ws.current_board().widgets.clone();
         placements.iter().map(|p| self.new_slot(p, window, cx)).collect()
     }
@@ -252,7 +282,12 @@ impl WorkspaceView {
             self.ws.quick_bar = actions.0.clone();
         }
         if cx.has_global::<corathing_sdk::live::Sources>() {
-            self.ws.data_sources = crate::data_sources::collect(cx);
+            let (sources, secrets) = crate::data_sources::collect(cx);
+            self.ws.data_sources = sources;
+            if let Err(err) = secrets {
+                self.notice = Some(format!("비밀번호를 저장하지 못했어요. 다시 켜면 새로 적어야 할 수 있어요: {err}").into());
+                cx.notify();
+            }
         }
         let Some(path) = self.store.clone() else { return };
         let json = self.ws.to_json();

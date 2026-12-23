@@ -31,6 +31,9 @@ pub struct WidgetPlacement {
     /// 사용자가 붙인 제목. 없으면 위젯 종류 이름을 보여 준다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 옵션 모양의 버전 ([`crate::datasource::DataSourceDef::version`] 과 같다).
+    #[serde(default = "crate::datasource::first_version", skip_serializing_if = "crate::datasource::is_first_version")]
+    pub version: u32,
     /// 위젯마다 다른 옵션. 위젯이 직접 해석한다.
     #[serde(default)]
     pub state: Value,
@@ -145,7 +148,7 @@ impl Rect {
 
 impl WidgetPlacement {
     pub fn new(widget: &str, rect: Rect, state: Value) -> Self {
-        WidgetPlacement { widget: widget.into(), rect, title: None, state, locked: false, hidden: false, group: None }
+        WidgetPlacement { widget: widget.into(), rect, title: None, version: 1, state, locked: false, hidden: false, group: None }
     }
 }
 

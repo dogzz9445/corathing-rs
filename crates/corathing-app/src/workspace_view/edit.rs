@@ -13,12 +13,13 @@ impl WorkspaceView {
     pub(super) fn add_widget(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(factory) = self.registry.find(key) else { return };
         let (w, h) = factory.default_size();
-        let state = factory.default_state();
+        let (state, version) = (factory.default_state(), factory.config_version());
         self.record(cx);
         let area = (f32::from(window.viewport_size().width) as u32).saturating_sub(48).max(w);
         let board = self.ws.current_board_mut();
         let rect = board.free_rect(w, h, area, GAP);
         let index = board.add_widget(key, rect, state);
+        board.widgets[index].version = version;
         let placement = board.widgets[index].clone();
         let slot = self.new_slot(&placement, window, cx);
         self.slots.push(slot);
