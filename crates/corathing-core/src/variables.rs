@@ -40,12 +40,9 @@ impl Variable {
         self.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&self.id)
     }
 
-    /// 저장된 값을 포인트 값으로. 종류와 맞지 않거나 범위 밖이면 오류 값.
-    pub fn current(&self) -> Value {
-        match self.check(&self.value) {
-            Ok(v) => v,
-            Err(e) => Value::Error(e),
-        }
+    /// 저장된 값을 포인트 값으로. 종류와 맞지 않거나 범위 밖이면 그 까닭.
+    pub fn current(&self) -> Result<Value, String> {
+        self.check(&self.value)
     }
 
     /// 글자를 이 변수의 값으로 해석한다. 숫자는 범위도 본다.
@@ -61,15 +58,8 @@ impl Variable {
     }
 
     pub fn point(&self) -> PointInfo {
-        PointInfo {
-            id: self.id.clone(),
-            name: self.display_name().to_string(),
-            kind: self.kind,
-            unit: self.unit.clone(),
-            min: self.min,
-            max: self.max,
-            writable: true,
-        }
+        let point = PointInfo::new(self.id.clone(), self.display_name(), self.kind).range(self.min, self.max).writable();
+        PointInfo { unit: self.unit.clone(), ..point }
     }
 
     fn to_item(&self) -> Item {
@@ -81,13 +71,13 @@ impl Variable {
         fields.insert("unit".into(), self.unit.clone().unwrap_or_default());
         fields.insert("min".into(), self.min.map(|v| v.to_string()).unwrap_or_default());
         fields.insert("max".into(), self.max.map(|v| v.to_string()).unwrap_or_default());
-        let current = self.current();
+        let current = self.current().ok();
         Item {
             id: self.id.clone(),
             title: self.display_name().to_string(),
-            subtitle: Some(format!("{} · {}", self.kind.label(), crate::live::format(Some(&current), self.unit.as_deref(), None))),
+            subtitle: Some(format!("{} · {}", self.kind.label(), crate::live::format_at(current.as_ref(), self.unit.as_deref(), None, 0, 0))),
             fields,
-            active: current.as_bool().unwrap_or(false) && self.kind == ValueKind::Boolean,
+            active: current.and_then(|v| v.as_bool()).unwrap_or(false) && self.kind == ValueKind::Boolean,
         }
     }
 
@@ -194,7 +184,7 @@ impl Variables {
         if var.kind != ValueKind::Boolean {
             return Err(format!("'{id}' 는 참거짓 변수가 아니에요"));
         }
-        let now = var.current().as_bool().unwrap_or(false);
+        let now = var.current().ok().and_then(|v| v.as_bool()).unwrap_or(false);
         self.set(id, if now { "false" } else { "true" })
     }
 

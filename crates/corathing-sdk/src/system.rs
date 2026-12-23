@@ -48,7 +48,7 @@ impl Sampler {
             let total = system.total_memory() as f64;
             let used = system.used_memory() as f64;
             values.push(("cpu".into(), Value::Number(system.global_cpu_usage() as f64)));
-            values.push(("memory".into(), if total > 0.0 { Value::Number(used / total * 100.0) } else { Value::Error("모름".into()) }));
+            values.push(("memory".into(), if total > 0.0 { Value::Number(used / total * 100.0) } else { Value::Empty }));
             values.push(("memory.used".into(), Value::Number(used)));
             values.push(("memory.total".into(), Value::Number(total)));
         }

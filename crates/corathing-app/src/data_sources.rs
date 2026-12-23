@@ -72,7 +72,25 @@ pub fn start_all(ws: &Workspace, registry: Rc<Registry>, secrets: Secrets, cx: &
     let running: Vec<Running> = ws.data_sources.iter().map(|d| start(d, &registry, cx)).collect();
     cx.set_global(Sources(running));
     cx.set_global(AppRegistry(registry));
+    keep_ages_fresh(cx);
     live::bump_generation(cx);
+}
+
+/// 옛 값이 있는 데이터소스를 10초마다 다시 그리게 한다. 새 값이 오지 않아도 값이 낡고 "3분 전" 이 바뀐다.
+fn keep_ages_fresh(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+            cx.update(|cx| {
+                let now = corathing_sdk::clock::now_utc();
+                let hubs: Vec<Entity<Hub>> = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.hub.clone()).collect()).unwrap_or_default();
+                for hub in hubs.into_iter().filter(|h| h.read(cx).state.any_stale(now)).collect::<Vec<_>>() {
+                    hub.update(cx, |_, cx| cx.notify());
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// 데이터소스가 내는 지금 설정(바뀐 값 포함). 내지 못하면 마지막으로 받은 것.

@@ -1,14 +1,11 @@
-//! 데이터소스들이 함께 쓰는 것: 인자 꺼내기, 설정 읽기와 기본값, 연결 상태 알리기.
+//! 데이터소스들이 함께 쓰는 것: 인자 꺼내기, 설정 읽기와 기본값, 연결 상태 바꾸기.
 
-use corathing_sdk::live::{Args, Hub, NEW_ITEM_NAME, Value, actions};
+use corathing_sdk::live::{Args, Hub, Link, NEW_ITEM_NAME, actions};
 use gpui_kit::{App, Entity};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json};
 
-/// 연결하는 데이터소스가 같이 쓰는 포인트.
-pub const CONNECTED: &str = "connected";
-pub const STATUS: &str = "status";
 /// 글자나 요청 하나를 보내는 액션.
 pub const SEND: &str = "send";
 
@@ -74,13 +71,22 @@ pub fn next_config<T: DeserializeOwned + Serialize>(config: &Json, now: &T) -> T
     read_config(config, &serde_json::to_value(now).unwrap_or_default())
 }
 
-/// 연결 상태를 포인트로 내고, 끊겨 있으면 데이터소스 창의 상태 줄에도 보인다.
-pub fn publish_connection(hub: &Entity<Hub>, connected: bool, status: &str, cx: &mut App) {
-    let status = status.to_string();
-    hub.update(cx, |hub, cx| {
-        hub.state.status = (!connected).then(|| status.clone());
-        hub.publish_all([(CONNECTED.to_string(), Value::Boolean(connected)), (STATUS.to_string(), Value::Text(status))], cx);
-    });
+/// 연결 상태를 바꾼다.
+pub fn set_link(hub: &Entity<Hub>, link: Link, cx: &mut App) {
+    hub.update(cx, |hub, cx| hub.set_link(link, cx));
+}
+
+pub fn link_up(note: String) -> Link {
+    Link::Up { note }
+}
+
+pub fn link_down(reason: impl Into<String>) -> Link {
+    Link::Down { reason: reason.into() }
+}
+
+/// 일정한 간격(초)으로 읽는 값이 낡기까지의 시간: 세 번 빠질 만큼. 간격이 0 이면 묻지 않으므로 None.
+pub fn fresh_for(interval: u64, timeout: u64) -> Option<u64> {
+    (interval > 0).then(|| interval * 3 + timeout)
 }
 
 /// 길면 `max` 글자에서 자르고 … 를 붙인다.

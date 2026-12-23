@@ -41,7 +41,7 @@ struct VariablesSource {
 impl VariablesSource {
     fn publish(&self, hub: &Entity<Hub>, cx: &mut App) {
         let mut problems = Vec::new();
-        let valid: Vec<(String, Value)> =
+        let valid: Vec<(String, Result<Value, String>)> =
             self.data.valid(&mut problems).into_iter().map(|v| (v.id.clone(), v.current())).collect();
         let points = self.data.points();
         let items = self.data.items();
@@ -50,7 +50,7 @@ impl VariablesSource {
             hub.state.set_collections(vec![Variables::collection()]);
             hub.state.set_items(variables::COLLECTION, items);
             hub.state.status = (!problems.is_empty()).then(|| problems.join(" / "));
-            hub.publish_all(valid, cx);
+            hub.publish_results(valid, cx);
         });
     }
 }

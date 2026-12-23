@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, SharedString, Window, div};
 use serde::Deserialize;
 
-use super::common::{bound_label, point_note, state_object, watch};
+use super::common::{STALE_OPACITY, with_age, bound_label, point_note, state_object, watch};
 
 #[derive(Deserialize, Default)]
 struct ToggleOption {
@@ -96,6 +96,7 @@ impl Render for ToggleWidget {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let on = self.current(cx);
+        let stale = self.binding.as_ref().and_then(|b| b.stale_note(&self.point, cx));
         let label = bound_label(self.label.as_deref(), self.binding.as_ref(), &self.point, "토글", cx);
         let note = point_note(self.binding.as_ref(), &self.point);
         div()
@@ -106,13 +107,15 @@ impl Render for ToggleWidget {
             .justify_center()
             .gap_1()
             .child(
-                Switch::new("toggle")
-                    .checked(on)
-                    .label(label)
-                    .on_click(cx.listener(|this, checked: &bool, _window, cx| this.set(*checked, cx))),
+                div().when(stale.is_some(), |d| d.opacity(STALE_OPACITY)).child(
+                    Switch::new("toggle")
+                        .checked(on)
+                        .label(label)
+                        .on_click(cx.listener(|this, checked: &bool, _window, cx| this.set(*checked, cx))),
+                ),
             )
             .children(note.map(|n| div().text_xs().text_color(muted).child(n)))
             .children(self.error.clone().map(|e| div().text_xs().text_color(danger).child(e)))
-            .children(self.binding.as_ref().filter(|b| b.hub.is_some()).and_then(|b| live::name(cx, &b.source)).map(|n| div().text_xs().text_color(muted).child(n)))
+            .children(self.binding.as_ref().filter(|b| b.hub.is_some()).and_then(|b| live::name(cx, &b.source)).map(|n| div().text_xs().text_color(muted).child(with_age(n, stale))))
     }
 }

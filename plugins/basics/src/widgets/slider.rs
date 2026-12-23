@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Window, div};
 use serde::Deserialize;
 
-use super::common::{bound_label, point_note, state_object};
+use super::common::{STALE_OPACITY, with_age, bound_label, point_note, state_object};
 
 #[derive(Deserialize)]
 struct SliderOption {
@@ -151,7 +151,9 @@ impl Render for SliderWidget {
         let theme = cx.theme();
         let (accent, muted, danger) = (theme.primary, theme.muted_foreground, theme.danger);
         let label = bound_label(self.label.as_deref(), self.binding.as_ref(), &self.point, "값", cx);
-        let shown = live::format_number(value as f64, self.unit.as_deref(), Some(0));
+        let stale = self.binding.as_ref().and_then(|b| b.stale_note(&self.point, cx));
+        let shown = with_age(live::format_number(value as f64, self.unit.as_deref(), Some(0)), stale.clone());
+        let color = if stale.is_some() { muted } else { accent };
         let note = point_note(self.binding.as_ref(), &self.point);
         div()
             .size_full()
@@ -159,8 +161,11 @@ impl Render for SliderWidget {
             .flex_col()
             .justify_center()
             .gap_3()
-            .child(div().flex().justify_between().child(label).child(div().text_color(accent).child(shown)))
-            .child(Slider::new(&self.slider))
+            .child(div().flex().justify_between().child(label).child(div().text_color(color).child(shown)))
+            .map(|d| {
+                let slider = Slider::new(&self.slider);
+                if stale.is_some() { d.child(div().opacity(STALE_OPACITY).child(slider)) } else { d.child(slider) }
+            })
             .children(note.map(|n| div().text_xs().text_color(muted).child(n)))
             .children(self.error.clone().map(|e| div().text_xs().text_color(danger).child(e)))
     }

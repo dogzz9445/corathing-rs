@@ -12,7 +12,7 @@ pub use corathing_core::live::*;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global};
 use serde_json::Value as Json;
 
-use crate::{Field, guard};
+use crate::{Field, clock, guard};
 use corathing_core::field::SOURCE;
 
 /// 데이터소스 하나의 지금 상태. 위젯이 지켜보는 엔티티다.
@@ -27,11 +27,38 @@ impl Hub {
 
     /// 여러 값을 한 번에 내고 지켜보는 위젯에 알린다.
     pub fn publish_all(&mut self, updates: impl IntoIterator<Item = (String, Value)>, cx: &mut Context<Self>) {
-        for (point, value) in updates {
-            self.state.publish(&point, value);
+        self.publish_results(updates.into_iter().map(|(point, value)| (point, Ok(value))), cx);
+    }
+
+    /// [`Hub::publish_all`] 과 같고, 읽지 못한 것은 그 까닭을 준다. 그 값은 지워지지 않고 옛 값이 된다.
+    pub fn publish_results(&mut self, updates: impl IntoIterator<Item = (String, Result<Value, String>)>, cx: &mut Context<Self>) {
+        let now = clock::now_utc();
+        for (point, result) in updates {
+            match result {
+                Ok(value) => self.state.publish(&point, value, now),
+                Err(problem) => self.state.fail(&point, problem, now),
+            }
         }
         cx.notify();
     }
+
+    /// 장치와의 연결 상태를 바꾼다. 끊기면 모든 값이 옛 값으로 보이고, `connected`·`online`·`status` 포인트가 따라 바뀐다.
+    pub fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
+        self.state.set_link(link, clock::now_utc());
+        cx.notify();
+    }
+}
+
+/// 값을 단위에 맞게 짧게 쓴다. 시각은 이 PC 의 지역 시각으로 쓴다.
+pub fn format(value: Option<&Value>, unit: Option<&str>, decimals: Option<usize>) -> String {
+    let (now, offset) = if matches!(value, Some(Value::Time(_) | Value::List(_))) { (clock::now_utc(), clock::local_offset()) } else { (0, 0) };
+    format_at(value, unit, decimals, now, offset)
+}
+
+/// 옛 값이면 언제 것인지: "3분 전". 지금 값이면 None.
+pub fn stale_note(state: &LiveState, point: &str) -> Option<String> {
+    let now = clock::now_utc();
+    state.stale_since(point, now).map(|at| ago(now - at))
 }
 
 /// 데이터소스 종류 하나.
@@ -182,6 +209,16 @@ impl Binding {
 
     pub fn latest(&self, point: &str, cx: &App) -> Option<Value> {
         self.hub.as_ref()?.read(cx).state.latest(point).cloned()
+    }
+
+    /// 읽은 때와, 읽지 못했으면 그 까닭까지.
+    pub fn reading(&self, point: &str, cx: &App) -> Option<Reading> {
+        self.hub.as_ref()?.read(cx).state.reading(point).cloned()
+    }
+
+    /// 옛 값이면 언제 것인지 ("3분 전"). 위젯은 옛 값을 흐리게 그리고 이 글을 붙인다.
+    pub fn stale_note(&self, point: &str, cx: &App) -> Option<String> {
+        stale_note(&self.hub.as_ref()?.read(cx).state, point)
     }
 
     pub fn point(&self, point: &str, cx: &App) -> Option<PointInfo> {

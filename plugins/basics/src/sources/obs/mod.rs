@@ -1,7 +1,7 @@
 //! OBS Studio 데이터소스: obs-websocket 5 (OBS 28 이상 내장)로 장면 전환, 방송·녹화 시작/정지, 마이크 음소거 (C# 판 `Obs`).
 //!
-//! - 포인트: `connected` (바꿀 수 있음), `status`, `scene` (바꿀 수 있음: 장면 전환), `scenes` (쉼표로),
-//!   `streaming`·`recording` (바꿀 수 있음: 시작/정지), `streamTime`·`recordTime` ("01:02:03"),
+//! - 포인트: `connected` (바꿀 수 있음), `status`, `scene` (바꿀 수 있음: 장면 전환), `scenes` (목록),
+//!   `streaming`·`recording` (바꿀 수 있음: 시작/정지), `streamTime`·`recordTime` (초),
 //!   그리고 설정의 오디오 입력 id (참 = 음소거됨, 바꿀 수 있음).
 //! - 액션: `set` (point, value), `toggle` (point), `refresh`, `request` (value: 요청 이름, data: JSON 객체).
 //! - 웹소켓은 SDK 의 [`corathing_sdk::net::WebSocket`] 으로, 스레드 하나([`worker`])가 맡는다.
@@ -14,17 +14,17 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::{ids, link, obs};
-use corathing_sdk::Field;
+use corathing_sdk::{Choice, Field};
 use corathing_sdk::live::{
-    ActionInfo, ActionResult, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item,
-    PointInfo, Value, ValueKind, actions,
+    ActionInfo, ActionResult, Args, CONNECTED, CollectionInfo, DURATION, DataSource, DataSourceFactory, Hub, Item, Link,
+    PointInfo, STATUS, Value, ValueKind, actions,
 };
-use gpui_kit::{App, Entity, Task};
+use gpui_kit::{App, Context, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use self::worker::{Cmd, Event, worker};
-use super::common::{CONNECTED, STATUS, arg, fifty, first_config, five, next_config, publish_connection, yes};
+use super::common::{arg, fifty, first_config, five, link_down, link_up, next_config, set_link, yes};
 
 const SCENE: &str = "scene";
 const SCENES: &str = "scenes";
@@ -110,7 +110,7 @@ impl DataSourceFactory for ObsFactory {
             poll: None,
         };
         source.apply(&hub, cx);
-        publish_connection(&hub, false, "연결 안 됨", cx);
+        set_link(&hub, link_down("연결 안 됨"), cx);
         if source.config.auto_connect {
             source.connect(&hub, cx);
         }
@@ -147,10 +147,24 @@ fn refresh_all(commands: &Commands, next_id: &Cell<u64>, inputs: &[AudioInput]) 
     }
 }
 
-fn scene_names(data: &Json) -> Option<String> {
+fn scene_names(data: &Json) -> Option<Value> {
     let scenes = data.get("scenes")?.as_array()?;
     // OBS 는 아래에서 위 순서로 준다. 화면의 장면 목록처럼 위에서부터 보여 준다.
-    Some(scenes.iter().rev().filter_map(|s| s.get("sceneName")?.as_str()).collect::<Vec<_>>().join(", "))
+    Some(Value::texts(scenes.iter().rev().filter_map(|s| s.get("sceneName")?.as_str())))
+}
+
+/// "지금 장면" 에 넣을 수 있는 값: 장면 목록에 있는 이름.
+fn scene_choices(scenes: Option<&Value>) -> Vec<Choice> {
+    let Some(Value::List(names)) = scenes else { return Vec::new() };
+    names.iter().map(|n| Choice { value: n.to_arg(), name: n.to_arg() }).collect()
+}
+
+/// 읽은 값을 내고, 장면 목록이 바뀌었으면 고를 수 있는 장면도 맞춘다.
+fn publish(hub: &mut Hub, updates: Vec<(String, Value)>, cx: &mut Context<Hub>) {
+    if let Some((_, scenes)) = updates.iter().find(|(point, _)| point == SCENES) {
+        hub.state.set_choices(SCENE, scene_choices(Some(scenes)));
+    }
+    hub.publish_all(updates, cx);
 }
 
 /// 응답과 이벤트를 포인트 값으로.
@@ -161,7 +175,7 @@ fn on_response(kind: &str, tag: &str, data: &Json, inputs: &[AudioInput]) -> Vec
     match kind {
         "GetSceneList" => {
             if let Some(names) = scene_names(data) {
-                out.push((SCENES.to_string(), Value::Text(names)));
+                out.push((SCENES.to_string(), names));
             }
             if let Some(scene) = text("currentProgramSceneName") {
                 out.push((SCENE.to_string(), Value::Text(scene)));
@@ -172,7 +186,7 @@ fn on_response(kind: &str, tag: &str, data: &Json, inputs: &[AudioInput]) -> Vec
                 out.push((STREAMING.to_string(), Value::Boolean(b)));
             }
             if let Some(t) = text("outputTimecode") {
-                out.push((STREAM_TIME.to_string(), Value::Text(obs::timecode(&t))));
+                out.push((STREAM_TIME.to_string(), obs::timecode(&t).map_or(Value::Empty, Value::Number)));
             }
         }
         "GetRecordStatus" | "ToggleRecord" => {
@@ -180,7 +194,7 @@ fn on_response(kind: &str, tag: &str, data: &Json, inputs: &[AudioInput]) -> Vec
                 out.push((RECORDING.to_string(), Value::Boolean(b)));
             }
             if let Some(t) = text("outputTimecode") {
-                out.push((RECORD_TIME.to_string(), Value::Text(obs::timecode(&t))));
+                out.push((RECORD_TIME.to_string(), obs::timecode(&t).map_or(Value::Empty, Value::Number)));
             }
         }
         "GetInputMute" | "ToggleInputMute" if inputs.iter().any(|i| i.id == tag) => {
@@ -200,7 +214,7 @@ fn on_event(event: &Json, inputs: &[AudioInput]) -> Vec<(String, Value)> {
         "CurrentProgramSceneChanged" => {
             data.get("sceneName").and_then(Json::as_str).map(|s| vec![(SCENE.to_string(), Value::Text(s.into()))]).unwrap_or_default()
         }
-        "SceneListChanged" => scene_names(&data).map(|n| vec![(SCENES.to_string(), Value::Text(n))]).unwrap_or_default(),
+        "SceneListChanged" => scene_names(&data).map(|n| vec![(SCENES.to_string(), n)]).unwrap_or_default(),
         "StreamStateChanged" => flag("outputActive").map(|b| vec![(STREAMING.to_string(), Value::Boolean(b))]).unwrap_or_default(),
         "RecordStateChanged" => flag("outputActive").map(|b| vec![(RECORDING.to_string(), Value::Boolean(b))]).unwrap_or_default(),
         "InputMuteStateChanged" => {
@@ -221,11 +235,11 @@ impl ObsSource {
             PointInfo::new(CONNECTED, "연결됨", ValueKind::Boolean).writable(),
             PointInfo::new(STATUS, "상태", ValueKind::Text),
             PointInfo::new(SCENE, "지금 장면", ValueKind::Text).writable(),
-            PointInfo::new(SCENES, "장면 목록", ValueKind::Text),
+            PointInfo::new(SCENES, "장면 목록", ValueKind::List),
             PointInfo::new(STREAMING, "방송 중", ValueKind::Boolean).writable(),
             PointInfo::new(RECORDING, "녹화 중", ValueKind::Boolean).writable(),
-            PointInfo::new(STREAM_TIME, "방송 시간", ValueKind::Text),
-            PointInfo::new(RECORD_TIME, "녹화 시간", ValueKind::Text),
+            PointInfo::new(STREAM_TIME, "방송 시간", ValueKind::Number).unit(DURATION),
+            PointInfo::new(RECORD_TIME, "녹화 시간", ValueKind::Number).unit(DURATION),
         ];
         let mut problems = Vec::new();
         let mut seen: Vec<&str> = RESERVED.to_vec();
@@ -252,6 +266,7 @@ impl ObsSource {
         let history = self.config.history.clamp(2, 1000);
         hub.update(cx, |hub, cx| {
             hub.state.set_points(points);
+            hub.state.set_choices(SCENE, scene_choices(hub.state.latest(SCENES)));
             hub.state.set_history_capacity(history);
             hub.state.set_collections(vec![CollectionInfo {
                 id: INPUTS.into(),
@@ -261,9 +276,7 @@ impl ObsSource {
                 editable: true,
             }]);
             hub.state.set_items(INPUTS, items);
-            if !problems.is_empty() {
-                hub.state.status = Some(problems.join(" / "));
-            }
+            hub.state.status = (!problems.is_empty()).then(|| problems.join(" / "));
             cx.notify();
         });
     }
@@ -276,7 +289,7 @@ impl ObsSource {
         self.task = Some(cx.spawn(async move |cx| {
             loop {
                 let target = format!("{}:{}", config.host, config.port);
-                cx.update(|cx| publish_connection(&hub_entity, false, &format!("OBS ({target}) 에 연결하는 중"), cx));
+                cx.update(|cx| set_link(&hub_entity, Link::Connecting { note: format!("OBS ({target}) 에 연결하는 중") }, cx));
                 let (tx, rx) = mpsc::channel();
                 let (events_tx, events) = async_channel::unbounded();
                 let c = config.clone();
@@ -285,7 +298,7 @@ impl ObsSource {
                 let reason = loop {
                     match events.recv().await {
                         Ok(Event::Connected) => {
-                            cx.update(|cx| publish_connection(&hub_entity, true, &format!("OBS ({target}) 에 연결됨"), cx));
+                            cx.update(|cx| set_link(&hub_entity, link_up(format!("OBS ({target}) 에 연결됨")), cx));
                             refresh_all(&commands, &next_id, &inputs.borrow());
                         }
                         Ok(Event::Event(e)) => {
@@ -294,7 +307,7 @@ impl ObsSource {
                                 *commands.borrow_mut() = None;
                             }
                             if !updates.is_empty() {
-                                hub_entity.update(cx, |hub, cx| hub.publish_all(updates, cx));
+                                hub_entity.update(cx, |hub, cx| publish(hub, updates, cx));
                             }
                         }
                         Ok(Event::Response { kind, tag, result }) => {
@@ -303,7 +316,7 @@ impl ObsSource {
                                 Err(e) => vec![(STATUS.to_string(), Value::Text(e))],
                             };
                             if !updates.is_empty() {
-                                hub_entity.update(cx, |hub, cx| hub.publish_all(updates, cx));
+                                hub_entity.update(cx, |hub, cx| publish(hub, updates, cx));
                             }
                         }
                         Ok(Event::Failed(e)) => break e,
@@ -311,7 +324,7 @@ impl ObsSource {
                     }
                 };
                 *commands.borrow_mut() = None;
-                cx.update(|cx| publish_connection(&hub_entity, false, &reason, cx));
+                cx.update(|cx| set_link(&hub_entity, link_down(reason), cx));
                 if !wanted.get() || config.reconnect_seconds == 0 {
                     return;
                 }
@@ -339,7 +352,7 @@ impl ObsSource {
         *self.commands.borrow_mut() = None;
         self.task = None;
         self.poll = None;
-        publish_connection(hub, false, "끊음", cx);
+        set_link(hub, link_down("끊음"), cx);
     }
 
     fn send(&self, kind: &str, data: Option<Json>, tag: &str) -> Result<(), ActionResult> {
@@ -545,10 +558,12 @@ mod tests {
         let scenes = json!({ "currentProgramSceneName": "B", "scenes": [{ "sceneName": "B" }, { "sceneName": "A" }] });
         assert_eq!(
             on_response("GetSceneList", "", &scenes, &inputs),
-            vec![(SCENES.into(), Value::Text("A, B".into())), (SCENE.into(), Value::Text("B".into()))]
+            vec![(SCENES.into(), Value::texts(["A", "B"])), (SCENE.into(), Value::Text("B".into()))]
         );
         let stream = json!({ "outputActive": true, "outputTimecode": "00:01:02.300" });
-        assert_eq!(on_response("GetStreamStatus", "", &stream, &inputs)[1], (STREAM_TIME.into(), Value::Text("00:01:02".into())));
+        assert_eq!(on_response("GetStreamStatus", "", &stream, &inputs)[1], (STREAM_TIME.into(), Value::Number(62.0)));
+        let names: Vec<String> = scene_choices(scene_names(&scenes).as_ref()).into_iter().map(|c| c.value).collect();
+        assert_eq!(names, ["A", "B"]);
         assert_eq!(on_response("GetInputMute", "mic", &json!({ "inputMuted": true }), &inputs), vec![("mic".into(), Value::Boolean(true))]);
         let event = json!({ "eventType": "InputMuteStateChanged", "eventData": { "inputName": "마이크", "inputMuted": false } });
         assert_eq!(on_event(&event, &inputs), vec![("mic".into(), Value::Boolean(false))]);
