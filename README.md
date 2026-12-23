@@ -135,6 +135,7 @@ CI 의 `windows` 작업이 묶음을 만든 뒤 돌리고, 캡처를 `corathing-
 ```
 crates/corathing-core            UI 없는 부분: 보드 상태, 값과 id 규칙, 일정·HTTP·OBS 해석, ABI 정보 (리눅스 테스트)
   src/samples.rs                 처음 실행할 때 들어 있는 예제 보드와 데이터소스
+crates/corathing-runtime         UI 없이 데이터소스를 돌리는 부분. 만드는 중이고 앱은 아직 SDK 의 live 로 돌린다 (리눅스 테스트)
 crates/corathing-sdk             플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
 crates/corathing-app             본체 (실행 파일 corathing)
   src/workspace_view/            작업 공간 창: 캔버스, 끌기 계산(drag), 고치기, 되돌리기, 도구줄, 레이어 창, 카드 설정
@@ -158,7 +159,7 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
 - 플러그인은 `crate-type = ["dylib"]` 이고 이 워크스페이스에서 같은 컴파일러(`rust-toolchain.toml`)로 빌드한다.
 - `corathing_sdk::declare_plugin!(MyPlugin);` 이 진입점 두 개를 연다.
 - 본체는 `corathing_abi_line` 을 먼저 불러 `플러그인 규약|rustc|SDK|gpui-kit` 이 하나라도 다르면 불러오지 않는다.
-  SDK 는 버전 번호에 SDK·core 소스와 `Cargo.lock` 의 지문을 붙여 비교한다. 그래서 SDK 를 조금이라도 고치면 플러그인도 다시 빌드해야 한다.
+  SDK 는 버전 번호에 SDK·core·runtime 소스와 `Cargo.lock` 의 지문을 붙여 비교한다. 그래서 SDK 를 조금이라도 고치면 플러그인도 다시 빌드해야 한다.
 - 위젯을 만들고 그리고 저장하는 함수, 데이터소스를 띄우고 일을 시키고 설정을 바꾸는 함수는 panic 을 잡는다. 그 카드나 그 일만 멈추고, 멈춘 카드는 "다시 켜기" 로 되살린다.
   버튼을 눌렀을 때 도는 함수와 `cx.spawn` 으로 띄운 일, 그림을 직접 칠하는 함수의 panic 은 아직 잡지 못해 앱이 꺼진다.
 - 불러온 플러그인은 내리지 않는다(끄기·지우기는 재시작 후).
@@ -170,7 +171,7 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
 - 설정 모양을 바꾸면 `config_version()` 을 하나 올리고 `migrate(옛 버전, 옛 설정)` 으로 한 버전씩 옮긴다 (위젯과 데이터소스 모두).
   옮기지 못했거나 저장된 것이 더 새 버전이면 띄우지 않고, 저장된 내용은 그대로 둔다.
 - 데이터소스의 비밀 값은 `Field::secret`, `Field::secret_headers`, `Field::secret_addresses` 로 적는다. 플러그인은 `create` 에서 채워진 값을 받고, 저장할 때는 본체가 다시 뺀다.
-  다른 데이터소스의 설정은 읽을 수 없다. 위젯 상태에는 비밀 값을 둘 수 없다.
+  다른 데이터소스의 설정은 읽지 않는다(아직 막혀 있지는 않다). 위젯 상태에는 비밀 값을 둘 수 없다.
 - 데이터소스는 `live::Hub` 엔티티에 값을 내고, 위젯은 `live::Binding::from_state` 로 붙어 `cx.observe` 로 지켜본다.
   값의 종류는 숫자·글자·참거짓·시각·목록과 값 없음(`Value::Empty`)이다. 걸린 시간은 단위가 `DURATION` 인 숫자로 낸다.
   읽지 못했으면 `publish_results` 에 까닭을, 장치와의 연결이 바뀌면 `set_link` 를 준다. 그러면 `connected`·`online`·`status` 포인트와 옛 값 표시는 본체가 맡는다.

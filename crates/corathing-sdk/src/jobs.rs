@@ -13,6 +13,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub use corathing_runtime::Status;
 use gpui_kit::{App, AppContext, AsyncApp, Context, Entity, WeakEntity};
 
 use crate::live::Hub;
@@ -23,16 +24,6 @@ pub enum Outcome {
     Done(Option<String>),
     Failed(String),
     Started(Progress),
-}
-
-/// 지금 보여 줄 상태.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Status {
-    Running(String),
-    Done(Option<String>),
-    Failed(String),
-    /// 묻는 창에서 그만두었다. 아무것도 보이지 않는다.
-    Cancelled,
 }
 
 impl Outcome {

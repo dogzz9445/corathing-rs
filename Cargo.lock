@@ -1150,11 +1150,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "corathing-runtime"
+version = "0.0.1"
+dependencies = [
+ "corathing-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "corathing-sdk"
 version = "0.0.1"
 dependencies = [
  "chrono",
  "corathing-core",
+ "corathing-runtime",
  "gpui-kit",
  "serde",
  "serde_json",

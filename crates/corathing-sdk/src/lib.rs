@@ -7,6 +7,7 @@
 //! - 불러온 플러그인은 내리지 않는다. 끄기·지우기는 다음 시작부터 적용된다.
 
 pub use corathing_core;
+pub use corathing_runtime;
 pub use corathing_core::field::{Choice, Field, FieldKind, PointFilter, SecretShape};
 pub use gpui_kit;
 pub use serde_json;

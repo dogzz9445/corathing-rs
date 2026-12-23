@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup show
-      - run: cargo test -p corathing-core
+      - run: cargo test -p corathing-core -p corathing-runtime
 
   screenshots-linux:
     # 가상 화면(Xvfb)에서 앱을 띄우고 카드 끌기·크기 바꾸기까지 찍는다. 결과는 아티팩트로 본다.
@@ -45,7 +45,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --release
       - name: Test
-        run: cargo test --release -p corathing-core -p corathing-sdk -p corathing-app -p corathing-plugin-basics
+        run: cargo test --release -p corathing-core -p corathing-runtime -p corathing-sdk -p corathing-app -p corathing-plugin-basics
       - name: Load plugins (no window)
         run: cargo run --release -p corathing-app -- --check-plugins
       - name: Open window for 2 seconds
