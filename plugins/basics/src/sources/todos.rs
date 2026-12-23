@@ -2,8 +2,8 @@
 
 use corathing_sdk::Field;
 use corathing_sdk::corathing_core::todos::{self, Todos};
-use corathing_sdk::live::{ActionInfo, Args, DataSource, DataSourceFactory, Hub, Outcome, Value, actions, texts};
-use gpui_kit::{App, Entity};
+use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, actions, texts};
 use serde_json::Value as Json;
 
 use super::common::{arg, first_config, next_config};
@@ -25,11 +25,8 @@ impl DataSourceFactory for TodosFactory {
     fn default_config(&self) -> Json {
         serde_json::to_value(Todos::default()).unwrap_or_default()
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let data: Todos = first_config(config);
-        let source = TodosSource { data };
-        source.publish(&hub, cx);
-        Box::new(source)
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        Some(Box::new(TodosSource { data: first_config(config) }))
     }
 }
 
@@ -38,19 +35,22 @@ struct TodosSource {
 }
 
 impl TodosSource {
-    fn publish(&self, hub: &Entity<Hub>, cx: &mut App) {
-        let values: Vec<(String, Value)> = self.data.values().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-        let items = self.data.items_view();
-        hub.update(cx, |hub, cx| {
-            hub.state.set_points(Todos::points());
-            hub.state.set_collections(vec![Todos::collection()]);
-            hub.state.set_items(todos::COLLECTION, items);
-            hub.publish_all(values, cx);
-        });
+    fn publish(&self, cx: &mut Cx) {
+        let state = cx.state_mut();
+        state.set_points(Todos::points());
+        state.set_collections(vec![Todos::collection()]);
+        state.set_items(todos::COLLECTION, self.data.items_view());
+        for (point, value) in self.data.values() {
+            cx.publish(point, value);
+        }
     }
 }
 
-impl DataSource for TodosSource {
+impl Source for TodosSource {
+    fn start(&mut self, cx: &mut Cx) {
+        self.publish(cx);
+    }
+
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
             ActionInfo::new(actions::TOGGLE, "끝냄 표시 바꾸기", vec![Field::item(actions::ITEM, "할 일", todos::COLLECTION)]),
@@ -58,7 +58,7 @@ impl DataSource for TodosSource {
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
         let item = &arg(args, actions::ITEM);
         let result: Result<Option<String>, String> = match action {
             actions::ADD => self.data.add(&texts(args)).map(|_| None),
@@ -71,21 +71,18 @@ impl DataSource for TodosSource {
             actions::REFRESH => Ok(None),
             other => Err(format!("'{other}' 는 할 일 목록이 할 수 없는 일이에요")),
         };
-        match result {
-            Ok(message) => {
-                self.publish(hub, cx);
-                Outcome::Done(message)
-            }
-            Err(e) => Outcome::fail(e),
+        if result.is_ok() {
+            self.publish(cx);
         }
+        result.into()
     }
 
     fn config(&self) -> Option<Json> {
         serde_json::to_value(&self.data).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         self.data = next_config(config, &self.data);
-        self.publish(hub, cx);
+        self.publish(cx);
     }
 }

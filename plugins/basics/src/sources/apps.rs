@@ -1,10 +1,8 @@
 //! 실행 앱 데이터소스: 프로그램 경로와 인자를 모아 두고 켠다 (C# 판 ExecutableApps).
 
 use corathing_sdk::Field;
-use corathing_sdk::live::{
-    ActionInfo, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, Outcome, PointInfo, Value, ValueKind, actions,
-};
-use gpui_kit::{App, Entity};
+use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
+use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Value, ValueKind, actions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -42,11 +40,8 @@ impl DataSourceFactory for AppsFactory {
     fn default_config(&self) -> Json {
         serde_json::to_value(AppsConfig::default()).unwrap_or_default()
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let config: AppsConfig = first_config(config);
-        let source = AppsSource { config };
-        source.publish(&hub, cx);
-        Box::new(source)
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        Some(Box::new(AppsSource { config: first_config(config) }))
     }
 }
 
@@ -57,7 +52,7 @@ struct AppsSource {
 const APPS: &str = "apps";
 
 impl AppsSource {
-    fn publish(&self, hub: &Entity<Hub>, cx: &mut App) {
+    fn publish(&self, cx: &mut Cx) {
         let items: Vec<Item> = self
             .config
             .apps
@@ -78,23 +73,22 @@ impl AppsSource {
             })
             .collect();
         let count = self.config.apps.len() as f64;
-        hub.update(cx, |hub, cx| {
-            hub.state.set_points(vec![PointInfo::new("count", "앱 수", ValueKind::Number)]);
-            hub.state.set_collections(vec![CollectionInfo {
-                id: APPS.into(),
-                name: "앱".into(),
-                fields: vec![
-                    Field::text("name", "이름"),
-                    Field::text("path", "경로"),
-                    Field::text("args", "인자"),
-                    Field::text("workdir", "작업 폴더"),
-                ],
-                item_actions: vec![actions::RUN.into()],
-                editable: true,
-            }]);
-            hub.state.set_items(APPS, items);
-            hub.publish_all([("count".to_string(), Value::Number(count))], cx);
-        });
+        let state = cx.state_mut();
+        state.set_points(vec![PointInfo::new("count", "앱 수", ValueKind::Number)]);
+        state.set_collections(vec![CollectionInfo {
+            id: APPS.into(),
+            name: "앱".into(),
+            fields: vec![
+                Field::text("name", "이름"),
+                Field::text("path", "경로"),
+                Field::text("args", "인자"),
+                Field::text("workdir", "작업 폴더"),
+            ],
+            item_actions: vec![actions::RUN.into()],
+            editable: true,
+        }]);
+        state.set_items(APPS, items);
+        cx.publish("count", Value::Number(count));
     }
 
     fn entry_from(args: &Args, base: AppEntry) -> AppEntry {
@@ -115,9 +109,9 @@ impl AppsSource {
             .or_else(|| self.config.apps.iter().position(|a| a.name == item))
     }
 
-    fn run(&self, entry: &AppEntry) -> Outcome {
+    fn run(&self, entry: &AppEntry) -> Reply {
         if entry.path.trim().is_empty() {
-            return Outcome::fail("경로가 비었어요");
+            return Reply::fail("경로가 비었어요");
         }
         let mut command = std::process::Command::new(entry.path.trim());
         command.args(split_args(&entry.args));
@@ -125,25 +119,29 @@ impl AppsSource {
             command.current_dir(entry.workdir.trim());
         }
         match command.spawn() {
-            Ok(_) => Outcome::done_with(format!("'{}' 를 켰어요", if entry.name.is_empty() { &entry.path } else { &entry.name })),
-            Err(e) => Outcome::fail(format!("켜지 못했어요: {e}")),
+            Ok(_) => Reply::done_with(format!("'{}' 를 켰어요", if entry.name.is_empty() { &entry.path } else { &entry.name })),
+            Err(e) => Reply::fail(format!("켜지 못했어요: {e}")),
         }
     }
 }
 
-impl DataSource for AppsSource {
+impl Source for AppsSource {
+    fn start(&mut self, cx: &mut Cx) {
+        self.publish(cx);
+    }
+
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
             ActionInfo::new(actions::RUN, "켜기", vec![Field::item(actions::ITEM, "앱", APPS)]),
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
         let result = match action {
             actions::RUN | actions::APPLY => {
                 return match self.find(args) {
                     Some(i) => self.run(&self.config.apps[i].clone()),
-                    None => Outcome::fail("켤 앱을 찾지 못했어요"),
+                    None => Reply::fail("켤 앱을 찾지 못했어요"),
                 };
             }
             actions::ADD => {
@@ -171,21 +169,18 @@ impl DataSource for AppsSource {
             },
             other => Err(format!("'{other}' 는 실행 앱이 할 수 없는 일이에요")),
         };
-        match result {
-            Ok(()) => {
-                self.publish(hub, cx);
-                Outcome::done()
-            }
-            Err(e) => Outcome::fail(e),
+        if result.is_ok() {
+            self.publish(cx);
         }
+        result.map(|()| None).into()
     }
 
     fn config(&self) -> Option<Json> {
         serde_json::to_value(&self.config).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         self.config = next_config(config, &self.config);
-        self.publish(hub, cx);
+        self.publish(cx);
     }
 }
