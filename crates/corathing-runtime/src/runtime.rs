@@ -128,7 +128,17 @@ impl Runtime {
         catch(|| source.config()).ok().flatten()
     }
 
+    /// 오류로 멈췄는가. 없는 데이터소스는 아니다.
+    pub fn is_stopped(&self, id: &str) -> bool {
+        self.slots.get(id).is_some_and(|s| s.source.is_none())
+    }
+
     pub fn reconfigure(&mut self, id: &str, config: &Json) -> Result<(), String> {
+        match self.slots.get(id) {
+            None => return Err(missing(id)),
+            Some(slot) if slot.source.is_none() => return Err(STOPPED.into()),
+            Some(_) => {}
+        }
         let before = self.events.len();
         self.enter(id, None, |source, cx| source.reconfigure(config, cx));
         let broken = self.events[before..].iter().find_map(|e| match e {
@@ -140,6 +150,7 @@ impl Runtime {
     }
 
     /// 일을 시킨다. 바로 끝나는 일이면 끝난 상태를 돌려주고, 아니면 끝날 때 [`Event::Finished`] 가 온다.
+    /// 시각은 마지막 [`Runtime::pump`] 때의 것을 쓴다. 쉬고 있었으면 먼저 [`Runtime::pump`] 를 부른다. 다른 함수도 같다.
     pub fn command(&mut self, command: Command) -> (JobId, Status) {
         let job = self.run(command);
         let status = self.status_of(job);
@@ -147,17 +158,19 @@ impl Runtime {
         (job, status)
     }
 
-    /// 물음([`Event::Ask`])에 답한다. 이미 답했거나 없어진 물음이면 아무 일도 하지 않는다.
-    pub fn answer(&mut self, job: JobId, yes: bool) {
-        let Some(running) = self.jobs.get_mut(&job) else { return };
-        let Some(command) = running.asking.take() else { return };
+    /// 물음([`Event::Ask`])에 답하고 그 일의 상태를 돌려준다. 이미 답했거나 없어진 물음이면 아무 일도 하지 않고 None.
+    pub fn answer(&mut self, job: JobId, yes: bool) -> Option<Status> {
+        let running = self.jobs.get_mut(&job)?;
+        let command = running.asking.take()?;
         if yes {
             running.note = None;
             self.start(job, command);
-            self.settle();
         } else {
             self.finish(job, Status::Cancelled);
         }
+        let status = self.status_of(job);
+        self.settle();
+        Some(status)
     }
 
     /// 뒤에서 온 소식과 울릴 때가 된 알람을 처리한다. 소식이 아주 많으면 일부만 하고 다시 깨워 달라고 한다.
@@ -247,9 +260,9 @@ impl Runtime {
 
     fn start(&mut self, job: JobId, command: Command) {
         match self.slots.get(&command.source) {
-            None => return self.finish(job, Status::Failed(format!("데이터소스 '{}' 가 없어요", command.source))),
+            None => return self.finish(job, Status::Failed(missing(&command.source))),
             Some(slot) if slot.source.is_none() => {
-                return self.finish(job, Status::Failed("오류로 멈춘 데이터소스예요. 다시 켜 주세요".into()));
+                return self.finish(job, Status::Failed(STOPPED.into()));
             }
             Some(_) => {}
         }
@@ -405,6 +418,11 @@ impl Runtime {
 }
 
 const LOST: &str = "끝났는지 알 수 없어요";
+const STOPPED: &str = "오류로 멈췄어요. 데이터소스 창에서 다시 켜 주세요";
+
+fn missing(id: &str) -> String {
+    format!("데이터소스 '{id}' 가 없어요")
+}
 
 fn work_behind(name: String, work: Work, post: Post) {
     std::thread::spawn(move || {

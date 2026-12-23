@@ -13,6 +13,7 @@ pub use gpui_kit;
 pub use serde_json;
 
 pub mod clock;
+pub mod engine;
 pub mod guard;
 mod jobs;
 pub mod live;

@@ -6,27 +6,53 @@
 //! - 바꾸는 일은 모두 액션이다: [`invoke`]`(cx, 소스 id, "set", 인자)`.
 
 use std::cell::{Cell, RefCell};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub use corathing_core::live::*;
 pub use crate::jobs::{Job, Outcome, Progress, Status, run_job};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global};
 use serde_json::Value as Json;
 
-use crate::{Field, clock, guard};
+use crate::{Field, clock, engine, guard};
 use corathing_core::field::SOURCE;
-use corathing_runtime::rules;
+use corathing_runtime::{JobId, Source, rules};
+
+/// 데이터소스의 상태 사본. 런타임과 복사하지 않고 같이 들고, 고칠 때만 복사된다.
+/// 고치는 것은 [`DataSource`] 로 만든 데이터소스뿐이다. 모두 [`Source`] 로 옮기면 고칠 수 없게 한다.
+#[derive(Clone)]
+pub struct Snapshot(Arc<LiveState>);
+
+impl From<Arc<LiveState>> for Snapshot {
+    fn from(state: Arc<LiveState>) -> Self {
+        Snapshot(state)
+    }
+}
+
+impl Deref for Snapshot {
+    type Target = LiveState;
+    fn deref(&self) -> &LiveState {
+        &self.0
+    }
+}
+
+impl DerefMut for Snapshot {
+    fn deref_mut(&mut self) -> &mut LiveState {
+        Arc::make_mut(&mut self.0)
+    }
+}
 
 /// 데이터소스 하나의 지금 상태. 위젯이 지켜보는 엔티티다.
 pub struct Hub {
-    pub state: LiveState,
+    pub state: Snapshot,
     /// 끝을 알리지 않고 버려진 [`Job`] 이 있다.
     pub(crate) lost: Rc<Cell<bool>>,
 }
 
 impl Hub {
     pub fn new(cx: &mut App) -> Entity<Hub> {
-        cx.new(|_| Hub { state: LiveState::new(), lost: Rc::default() })
+        cx.new(|_| Hub { state: Arc::new(LiveState::new()).into(), lost: Rc::default() })
     }
 
     /// 여러 값을 한 번에 내고 지켜보는 위젯에 알린다.
@@ -98,11 +124,20 @@ pub trait DataSourceFactory: 'static {
         let _ = config;
         Err(format!("{from} 버전에서 옮기는 법이 없어요"))
     }
-    /// 데이터소스를 띄운다. 값은 `hub` 에 낸다. `config` 의 비밀 값 칸은 채워져 있다.
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource>;
+    /// 데이터소스를 만든다. 띄우는 것은 본체가 한다. `config` 의 비밀 값 칸은 채워져 있다.
+    /// 새로 만드는 것은 이쪽으로 한다. None 이면 [`DataSourceFactory::create`] 로 만든다.
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        let _ = config;
+        None
+    }
+    /// 예전 방식. 화면 안에서 돌고 값은 `hub` 에 낸다. 모두 [`DataSourceFactory::source`] 로 옮기면 지운다.
+    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
+        let _ = (config, hub, cx);
+        unimplemented!("source 나 create 가운데 하나는 만들어야 한다")
+    }
 }
 
-/// 띄운 데이터소스.
+/// 예전 방식으로 띄운 데이터소스. 새로 만드는 것은 [`Source`] 로 한다.
 pub trait DataSource {
     fn actions(&self) -> Vec<ActionInfo> {
         Vec::new()
@@ -131,7 +166,8 @@ pub struct Running {
     pub kind: String,
     pub name: String,
     pub hub: Entity<Hub>,
-    /// 종류를 모르는(플러그인이 없는) 데이터소스는 None. 설정은 파일에 그대로 둔다.
+    /// 예전 방식으로 띄운 것. 런타임에서 도는 데이터소스는 None 이고 여기서 꺼낼 수 없다.
+    /// 종류를 모르는(플러그인이 없는) 데이터소스도 None 이고, 설정은 파일에 그대로 둔다.
     pub source: Option<Rc<RefCell<Box<dyn DataSource>>>>,
 }
 
@@ -176,6 +212,9 @@ pub fn list(cx: &App) -> Vec<(String, String, String)> {
 /// 데이터소스가 할 수 있는 일. 고칠 수 있는 목록이 하나면 항목을 더하고 고치고 지우는 일을 목록의 칸 설명에서 만들어 붙인다.
 /// 고칠 수 있는 목록이 여러 개인 데이터소스는 어느 목록인지 알 수 있게 직접 적어야 한다.
 pub fn actions_of(cx: &App, id: &str) -> Vec<ActionInfo> {
+    if engine::runs(id, cx) {
+        return engine::actions(cx, id);
+    }
     let Some(running) = cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)) else { return Vec::new() };
     let own = running.source.as_ref().and_then(|s| guard::catch(|| s.borrow().actions()).ok()).unwrap_or_default();
     rules::with_item_actions(own, &running.hub.read(cx).state)
@@ -183,6 +222,9 @@ pub fn actions_of(cx: &App, id: &str) -> Vec<ActionInfo> {
 
 /// 데이터소스에 일을 시킨다. 묻고 해야 하는 일이면 본체가 묻는 동안 진행 중으로 두고, 답한 뒤에 한다.
 pub fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> Outcome {
+    if engine::runs(id, cx) {
+        return engine::invoke(cx, id, action, args);
+    }
     let Some(hub) = hub(cx, id) else { return Outcome::fail(format!("데이터소스 '{id}' 가 없어요")) };
     let info = actions_of(cx, id).into_iter().find(|a| a.id == action);
     if let Some(problem) = info.as_ref().and_then(|info| rules::problem_in(args, info)) {
@@ -191,10 +233,7 @@ pub fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> Outcome {
     let Some(text) = rules::question(&hub.read(cx).state, info.as_ref(), action, args) else { return invoke_now(cx, id, action, args) };
     let job = hub.update(cx, |hub, cx| hub.start_job("확인을 기다리는 중", cx));
     let outcome = job.outcome();
-    let question = Question { text, window: cx.active_window(), source: id.into(), action: action.into(), args: args.clone(), job };
-    if let Some(old) = cx.default_global::<Questions>().0.replace(question) {
-        old.job.cancel(cx);
-    }
+    ask(text, Asked::Here { source: id.into(), action: action.into(), args: args.clone(), job }, cx);
     outcome
 }
 
@@ -203,10 +242,28 @@ pub struct Question {
     pub text: String,
     /// 일을 시킨 창. 모르면 None.
     pub window: Option<AnyWindowHandle>,
-    source: String,
-    action: String,
-    args: Args,
-    job: Job,
+    asked: Asked,
+}
+
+/// 무엇을 물었는지.
+pub(crate) enum Asked {
+    /// 예전 방식의 데이터소스에 시킨 일.
+    Here { source: String, action: String, args: Args, job: Job },
+    /// 런타임이 들고 있는 일.
+    Runtime(JobId),
+}
+
+impl Asked {
+    fn answer(self, yes: bool, cx: &mut App) {
+        match self {
+            Asked::Runtime(job) => engine::answer(job, yes, cx),
+            Asked::Here { job, .. } if !yes => job.cancel(cx),
+            Asked::Here { source, action, args, job } => {
+                let outcome = invoke_now(cx, &source, &action, &args);
+                job.follow(outcome, cx);
+            }
+        }
+    }
 }
 
 /// 물어보는 중인 일은 하나뿐이다. 새로 물으면 앞의 것은 그만둔다.
@@ -215,6 +272,20 @@ pub struct Questions(Option<Question>);
 
 impl Global for Questions {}
 
+pub(crate) fn ask(text: String, asked: Asked, cx: &mut App) {
+    let question = Question { text, window: cx.active_window(), asked };
+    if let Some(old) = cx.default_global::<Questions>().0.replace(question) {
+        old.asked.answer(false, cx);
+    }
+}
+
+/// 답이 필요 없어진 물음을 거둔다.
+pub(crate) fn withdraw(job: JobId, cx: &mut App) {
+    if pending_question(cx).is_some_and(|q| matches!(q.asked, Asked::Runtime(asked) if asked == job)) {
+        cx.default_global::<Questions>().0 = None;
+    }
+}
+
 pub fn pending_question(cx: &App) -> Option<&Question> {
     cx.try_global::<Questions>()?.0.as_ref()
 }
@@ -222,12 +293,7 @@ pub fn pending_question(cx: &App) -> Option<&Question> {
 /// 물음에 답한다. 하겠다고 하면 이제 시킨다.
 pub fn answer(yes: bool, cx: &mut App) {
     let Some(q) = cx.default_global::<Questions>().0.take() else { return };
-    if yes {
-        let outcome = invoke_now(cx, &q.source, &q.action, &q.args);
-        q.job.follow(outcome, cx);
-    } else {
-        q.job.cancel(cx);
-    }
+    q.asked.answer(yes, cx);
 }
 
 fn invoke_now(cx: &mut App, id: &str, action: &str, args: &Args) -> Outcome {

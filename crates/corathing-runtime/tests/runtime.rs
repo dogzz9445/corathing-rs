@@ -417,7 +417,7 @@ fn only_the_broken_source_stops() {
     assert_eq!(b.broken(), [("ds2", "누를 때 고장"), ("ds3", "뒤에서 고장")]);
     // 마지막 값은 옛 값으로 남고, 다른 데이터소스는 그대로 된다.
     assert_eq!((b.value("ds2", "n"), b.stale("ds2", "n")), (number(5.0), Some(START)));
-    assert_eq!(b.command("ds2", "now", &[]).1, Status::Failed("오류로 멈춘 데이터소스예요. 다시 켜 주세요".into()));
+    assert_eq!(b.command("ds2", "now", &[]).1, Status::Failed("오류로 멈췄어요. 데이터소스 창에서 다시 켜 주세요".into()));
     assert_eq!(b.rt.config("ds2"), None);
     assert_eq!(b.set("ds1", "a", "2"), Status::Done(None));
     // 같은 id 로 다시 띄우면 살아난다.
