@@ -149,11 +149,14 @@ impl SourcesView {
         let kind_name = data_sources::described(cx).into_iter().find(|(i, _, _)| i == id).map(|(_, _, k)| k).unwrap_or_default();
         let fields = data_sources::config_fields(id, cx);
         let config = data_sources::config(id, cx);
-        let inputs = self.config.iter().map(|(key, state)| {
-            let label = fields.iter().find(|f| f.id == *key).map_or(key, |f| &f.name);
-            labeled(label.clone(), 140.0, input(state), p)
+        // 칸은 플러그인이 적은 순서대로, 칩으로 고르는 칸은 그 뒤에 모은다.
+        let inputs = fields.iter().filter_map(|field| {
+            if let Some((_, new)) = self.secrets.iter().find(|(f, _)| f.id == field.id) {
+                return Some(self.secret_row(id, field, new, config.get(&field.id), p, cx));
+            }
+            let (_, state) = self.config.iter().find(|(key, _)| *key == field.id)?;
+            Some(labeled(field.name.clone(), 140.0, input(state), p))
         });
-        let secrets = self.secrets.iter().map(|(field, input)| self.secret_row(id, field, input, config.get(&field.id), p, cx));
         let choices = fields.iter().filter(|f| !f.fixed_choices().is_empty()).map(|field| {
             let current = config.get(&field.id).unwrap_or(&Json::Null);
             let chips = field.fixed_choices().into_iter().map(|(value, label)| {
@@ -174,7 +177,6 @@ impl SourcesView {
         section(format!("{kind_name} · {id}"), p)
             .children(self.name.as_ref().map(|name| labeled("이름", 60.0, input(name), p)))
             .children(inputs)
-            .children(secrets)
             .children(choices)
             .children(state.status.clone().map(|status| div().text_xs().text_color(p.warning).child(status)))
             .child(div().flex().justify_end().child(remove))
