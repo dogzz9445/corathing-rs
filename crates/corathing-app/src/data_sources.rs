@@ -84,17 +84,17 @@ fn current_config(r: &Running, cx: &App) -> Json {
 /// 저장할 목록. 비밀 값은 자리만 남기고 따로 저장한다. 비밀 값을 저장하지 못했으면 그 까닭도 준다.
 pub fn collect(cx: &mut App) -> (Vec<DataSourceDef>, Result<(), String>) {
     let registry = registry(cx);
-    let now: Vec<(String, String, String, bool, Json)> = cx
+    let now: Vec<(String, String, String, Json)> = cx
         .try_global::<Sources>()
-        .map(|s| s.0.iter().map(|r| (r.id.clone(), r.kind.clone(), r.name.clone(), r.source.is_some(), current_config(r, cx))).collect())
+        .map(|s| s.0.iter().map(|r| (r.id.clone(), r.kind.clone(), r.name.clone(), current_config(r, cx))).collect())
         .unwrap_or_default();
     let mut defs = Vec::new();
-    for (id, kind, name, running, mut config) in now {
+    for (id, kind, name, mut config) in now {
         let saved = cx.default_global::<SavedConfigs>().0.entry(id.clone()).or_insert(Saved { version: 1, config: Json::Null });
         saved.config = config.clone();
         let version = saved.version;
-        // 띄우지 못한 데이터소스의 설정은 파일에 있던 그대로라 손대지 않는다.
-        if running && let Some(factory) = registry.as_ref().and_then(|r| r.find_source(&kind)) {
+        // 띄우지 못한 데이터소스의 설정에는 비밀 값의 자리가 그대로 있고, 자리는 건드리지 않는다.
+        if let Some(factory) = registry.as_ref().and_then(|r| r.find_source(&kind)) {
             cx.global_mut::<SecretStore>().0.strip(&id, &factory.config_fields(), &mut config);
         }
         defs.push(DataSourceDef { id, kind, name, version, config });
@@ -114,8 +114,19 @@ pub fn is_locked(id: &str, field: &Field, cx: &App) -> bool {
     cx.try_global::<SecretStore>().is_some_and(|s| s.0.is_locked(id, &field.id))
 }
 
+/// 저장된 설정이 지금 모양이 아니면(옮기지 못했거나 더 새 버전이면) 칸을 고칠 수 없다. 그 까닭.
+fn not_editable(id: &str, cx: &App) -> Option<String> {
+    let kind = cx.try_global::<Sources>()?.0.iter().find(|r| r.id == id)?.kind.clone();
+    let version = registry(cx)?.find_source(&kind)?.config_version();
+    let saved = cx.try_global::<SavedConfigs>()?.0.get(id)?;
+    (saved.version != version).then(|| "저장된 설정의 버전이 달라서 여기서는 고칠 수 없어요".to_string())
+}
+
 /// 비밀 값 한 칸을 바꾼다. 빈 값이면 지운다.
 pub fn set_secret(id: &str, field: &Field, value: Json, cx: &mut App) -> Option<String> {
+    if let Some(problem) = not_editable(id, cx) {
+        return Some(problem);
+    }
     if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
         cx.global_mut::<SecretStore>().0.forget(id, &field.id);
     }
@@ -168,6 +179,9 @@ pub fn config_fields(id: &str, cx: &App) -> Vec<Field> {
 
 /// 설정 한 칸을 바꾸고 데이터소스에 알린다. 칸의 범위를 벗어났거나 데이터소스가 그 숫자를 받지 않았으면 그렇다고 알려 준다.
 pub fn set_config_value(id: &str, field: &Field, value: Json, cx: &mut App) -> Option<String> {
+    if let Some(problem) = not_editable(id, cx) {
+        return Some(problem);
+    }
     let key = field.id.as_str();
     let mut config = config(id, cx);
     if let Err(problem) = field.check(&value) {
