@@ -33,7 +33,7 @@ Corathing 은 윈도우용 위젯 대시보드이고, 여기는 Rust + GPUI 판�
 
 ```bash
 cargo build --workspace                          # 플러그인까지 모두
-cargo test -p corathing-core                     # 가장 빠르다. 시스템 패키지가 필요 없다
+cargo test -p corathing-core -p corathing-runtime  # 가장 빠르다. 시스템 패키지가 필요 없다
 cargo test --workspace                           # GPUI 를 링크하므로 README 의 리눅스 패키지가 필요하다
 cargo run -p corathing-app -- --check-plugins    # 창 없이 플러그인만 불러 보기
 cargo run -p corathing-app
@@ -52,6 +52,8 @@ scripts/screenshot.sh docs/screenshots           # 리눅스 가상 화면에서
 ## 코드를 어디에 두나
 
 - 화면과 상관없는 규칙(배치 계산, 값·글자 해석, id)은 `crates/corathing-core` 에 두고 거기서 테스트한다.
+- 데이터소스를 돌리는 규칙(차례, 알람, 뒤에서 하는 일, 묻기, 다른 데이터소스의 값 받기)은 `crates/corathing-runtime`. 여기는 GPUI 를 쓰지 않고, 시각은 밖에서 받아 가짜 시계로 테스트한다.
+  앱은 아직 이것으로 데이터소스를 돌리지 않는다. 옮기는 차례는 백로그 "데이터소스 런타임 떼어 내기".
 - 플러그인이 쓰는 것은 `crates/corathing-sdk`, 창과 저장은 `crates/corathing-app`.
 - 위젯과 데이터소스는 `plugins/basics/src/widgets/`, `sources/` 에 파일 하나씩 만들고 `lib.rs` 에 등록한다. 겹치는 코드는 `common.rs` 로 모은다.
 - 자세한 구조는 README "구조", 규약은 README "플러그인 규약".
@@ -60,7 +62,7 @@ scripts/screenshot.sh docs/screenshots           # 리눅스 가상 화면에서
 
 - **운영체제 API 를 부르는 크레이트를 플러그인에서 직접 쓰지 않는다.** sysinfo, ureq, tungstenite, serialport, chrono 의 지역 시각은 SDK 의 `system`, `net`, `clock` 을 거친다.
   직접 부르면 리눅스에서는 되고 윈도우에서만 플러그인 DLL 이 열리지 않는다(os error 127). `windows` CI 가 통과해야 확인된 것이다.
-- **SDK 나 core 를 고치면 플러그인도 다시 빌드한다.** ABI 줄에 소스 지문이 들어 있어서 `cargo run -p corathing-app` 만 하면 옛 플러그인이 거절된다. `cargo build --workspace` 를 먼저 한다.
+- **SDK, core, runtime 을 고치면 플러그인도 다시 빌드한다.** ABI 줄에 소스 지문이 들어 있어서 `cargo run -p corathing-app` 만 하면 옛 플러그인이 거절된다. `cargo build --workspace` 를 먼저 한다.
 - SDK 는 dylib 이고 `prefer-dynamic` 으로 링크한다. 실행 파일만 옮기면 안 돌아간다.
 - `gpui-kit` 과 rustc 는 버전을 고정해 뒀다. 올리는 것은 따로 PR 로 한다.
 - 위젯·데이터소스의 key(`basics.memo`)와 데이터소스 id 는 저장 파일에 들어간다. key 는 바꾸지 않고, 지운 id 는 다시 쓰지 않는다.
