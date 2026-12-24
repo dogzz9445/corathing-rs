@@ -364,7 +364,8 @@ pub(crate) mod tests {
         }
     }
 
-    struct Plain;
+    /// 잠그지 않는 비밀 값 저장소.
+    pub(crate) struct Plain;
     impl corathing_sdk::corathing_core::secrets::Sealer for Plain {
         fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
             Ok(plain.to_vec())

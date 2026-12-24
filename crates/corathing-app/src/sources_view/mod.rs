@@ -2,6 +2,7 @@
 //! 바꾸면 바로 데이터소스에 들어가고, 본 창이 2초마다 workspace.json 에 저장한다.
 
 mod render;
+mod rows;
 
 use corathing_sdk::{Field, FieldKind, SecretShape};
 use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Hub, Outcome, actions, host};
@@ -49,9 +50,17 @@ pub fn open(select: Option<String>, cx: &mut App) {
 struct ItemRow {
     collection: String,
     item: String,
-    inputs: Vec<(String, Entity<InputState>)>,
+    inputs: Vec<RowInput>,
     /// 고른 일의 인자를 적는 칸들.
     args: Option<ArgsForm>,
+}
+
+/// 항목의 칸 하나.
+struct RowInput {
+    field: String,
+    input: Entity<InputState>,
+    /// 데이터소스가 마지막으로 알린 값.
+    known: String,
 }
 
 struct ArgsForm {
@@ -209,6 +218,8 @@ impl SourcesView {
                 let have: Vec<(String, String)> = this.rows.iter().map(|r| (r.collection.clone(), r.item.clone())).collect();
                 if now != have {
                     this.build_rows(window, cx);
+                } else {
+                    this.follow_items(window, cx);
                 }
                 this.build_args(window, cx);
                 cx.notify();
@@ -263,7 +274,7 @@ impl SourcesView {
                 let mut inputs = Vec::new();
                 for field in collection.fields.iter().filter(|f| f.kind != FieldKind::Boolean && !picks::is_picked(f) && !matches!(f.kind, FieldKind::Args { .. })) {
                     let value = item.fields.get(&field.id).cloned().unwrap_or_default();
-                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.hint.clone().unwrap_or_else(|| field.name.clone())).default_value(value));
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.hint.clone().unwrap_or_else(|| field.name.clone())).default_value(value.clone()));
                     let (sid, field_id) = (id.clone(), field.id.clone());
                     let row_index = self.rows.len();
                     cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
@@ -273,7 +284,7 @@ impl SourcesView {
                         }
                     })
                     .detach();
-                    inputs.push((field.id.clone(), input));
+                    inputs.push(RowInput { field: field.id.clone(), input, known: value });
                 }
                 self.rows.push(ItemRow { collection: collection.id.clone(), item: item.id.clone(), inputs, args: None });
             }
