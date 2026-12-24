@@ -184,8 +184,8 @@ fn close(number: u64, cx: &mut App) {
 /// 본 창을 앞으로. 트레이에 있으면 다시 보인다.
 fn open_main(cx: &mut App) {
     let Some(main) = cx.try_global::<MainWindow>().map(|m| m.0) else { return };
-    let _ = main.update(cx, |_, window, _| {
-        let _ = crate::app_settings::show(window);
+    let _ = main.update(cx, |_, window, cx| {
+        let _ = crate::app_settings::show(window, cx);
     });
     cx.activate(true);
     let _ = main.update(cx, |_, window, _| window.activate_window());

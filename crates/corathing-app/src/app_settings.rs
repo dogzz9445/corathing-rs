@@ -78,15 +78,27 @@ pub fn set_border_color(window: &Window, color: Hsla) {
     native::set_border_color(window, color);
 }
 
-/// 창을 화면과 작업 표시줄에서 감춘다. 앱은 계속 돈다.
-pub fn hide(window: &Window) -> Result<(), String> {
-    native::set_visible(window, false)
+/// 본 창이 트레이에 들어가 있는가. 바뀌면 위젯에 알린다.
+#[derive(Default)]
+pub struct InTray(pub bool);
+impl Global for InTray {}
+
+/// 본 창을 화면과 작업 표시줄에서 감춘다. 앱은 계속 돈다.
+pub fn hide(window: &Window, cx: &mut App) -> Result<(), String> {
+    native::set_visible(window, false)?;
+    cx.set_global(InTray(true));
+    Ok(())
 }
 
 /// 감춘 창을 다시 보인다.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn show(window: &Window) -> Result<(), String> {
-    native::set_visible(window, true)
+pub fn show(window: &Window, cx: &mut App) -> Result<(), String> {
+    native::set_visible(window, true)?;
+    // 이미 보이는 창을 앞으로 가져올 때도 부른다.
+    if cx.try_global::<InTray>().is_some_and(|t| t.0) {
+        cx.set_global(InTray(false));
+    }
+    Ok(())
 }
 
 /// 항상 위만 바꾼다 (창을 켤 때 부른다).
