@@ -171,6 +171,8 @@ struct CardOptions<'a> {
     /// 카드 번호 (자리가 아니라 `Slot::id`).
     id: u64,
     state: &'a Json,
+    /// 카드의 설정 칸 모두.
+    fields: &'a [Field],
 }
 
 impl CardOptions<'_> {
@@ -212,7 +214,7 @@ impl CardOptions<'_> {
     }
 
     fn choices(&self, field: &Field, cx: &App) -> Option<Vec<Pick>> {
-        picks::choices(field, &|key| self.get(key).to_string(), cx)
+        picks::choices(field, self.fields, &|key| self.get(key).to_string(), cx)
     }
 
     /// 고른 데이터소스 안에서 고르는 칩. 고를 것이 없으면 `none` 을 보인다.
@@ -257,14 +259,15 @@ impl WorkspaceView {
         let placement = &self.ws.current_board().widgets[index];
         let factory = self.registry.find(&placement.widget);
         let kind_name = factory.map(|f| f.display_name()).unwrap_or(&placement.widget);
-        let card = CardOptions { id, state: &placement.state };
+        let fields = factory.map(|f| f.options()).unwrap_or_default();
+        let card = CardOptions { id, state: &placement.state, fields: &fields };
 
         let mut body: Vec<AnyElement> = Vec::new();
         if let Some(title) = &self.title_input {
             body.push(section_label("제목", p));
             body.push(Input::new(title).small().into_any_element());
         }
-        for field in factory.map(|f| f.options()).unwrap_or_default() {
+        for field in &fields {
             if let FieldKind::Args { .. } = field.kind {
                 body.extend(self.args_form.clone().filter(|f| !f.read(cx).is_empty()).map(|f| div().pt_2().child(f).into_any_element()));
                 continue;
@@ -274,7 +277,7 @@ impl WorkspaceView {
                 let input = self.option_inputs.iter().find(|(k, _)| *k == field.id);
                 body.extend(input.map(|(_, input)| Input::new(input).small().into_any_element()));
             } else {
-                body.push(div().flex().flex_wrap().gap_1().children(card.chips(&field, p, cx)).into_any_element());
+                body.push(div().flex().flex_wrap().gap_1().children(card.chips(field, p, cx)).into_any_element());
             }
         }
 

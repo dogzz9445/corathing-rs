@@ -4,14 +4,14 @@
 mod render;
 
 use corathing_sdk::{Field, FieldKind, SecretShape};
-use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Hub, Outcome, actions};
+use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Hub, Outcome, actions, host};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, Global, SharedString, Subscription, Window, px, size};
 use serde_json::Value as Json;
 
 use crate::data_sources;
-use crate::field_form::FieldForm;
+use crate::field_form::{Changed, FieldForm};
 use crate::picks;
 
 #[derive(Default)]
@@ -20,6 +20,8 @@ impl Global for OpenSources {}
 
 /// 데이터소스 창을 연다. `select` 를 주면 그 데이터소스를 고른 채로 연다.
 pub fn open(select: Option<String>, cx: &mut App) {
+    // 본체 자리는 이 창에 없다.
+    let select = select.filter(|id| id != host::ID);
     if let Some(handle) = cx.try_global::<OpenSources>().and_then(|s| s.0) {
         let ok = handle
             .update(cx, |view, window, cx| {
@@ -48,6 +50,14 @@ struct ItemRow {
     collection: String,
     item: String,
     inputs: Vec<(String, Entity<InputState>)>,
+    /// 고른 일의 인자를 적는 칸들.
+    args: Option<ArgsForm>,
+}
+
+struct ArgsForm {
+    /// 어느 데이터소스의 어느 일인지. 바뀌면 칸을 다시 만든다.
+    of: (String, String),
+    form: Entity<FieldForm>,
 }
 
 pub struct SourcesView {
@@ -105,7 +115,7 @@ impl SourcesView {
             action_form: None,
             watch: None,
         };
-        let first = select.or_else(|| live::list(cx).first().map(|(id, _, _)| id.clone()));
+        let first = select.or_else(|| data_sources::described(cx).first().map(|(id, _, _)| id.clone()));
         if let Some(id) = first {
             this.select(id, window, cx);
         }
@@ -194,6 +204,7 @@ impl SourcesView {
                 if now != have {
                     this.build_rows(window, cx);
                 }
+                this.build_args(window, cx);
                 cx.notify();
             })
         });
@@ -244,7 +255,7 @@ impl SourcesView {
             let items = hub.read(cx).state.items(&collection.id).to_vec();
             for item in items {
                 let mut inputs = Vec::new();
-                for field in collection.fields.iter().filter(|f| f.kind != FieldKind::Boolean && !picks::is_picked(f)) {
+                for field in collection.fields.iter().filter(|f| f.kind != FieldKind::Boolean && !picks::is_picked(f) && !matches!(f.kind, FieldKind::Args { .. })) {
                     let value = item.fields.get(&field.id).cloned().unwrap_or_default();
                     let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.hint.clone().unwrap_or_else(|| field.name.clone())).default_value(value));
                     let (sid, field_id) = (id.clone(), field.id.clone());
@@ -258,8 +269,38 @@ impl SourcesView {
                     .detach();
                     inputs.push((field.id.clone(), input));
                 }
-                self.rows.push(ItemRow { collection: collection.id.clone(), item: item.id.clone(), inputs });
+                self.rows.push(ItemRow { collection: collection.id.clone(), item: item.id.clone(), inputs, args: None });
             }
+        }
+        self.build_args(window, cx);
+    }
+
+    /// 항목마다 고른 일에 맞는 인자 칸을 만든다. 고른 일이 그대로면 치던 칸을 그대로 둔다.
+    fn build_args(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let Some(hub) = live::hub(cx, &id) else { return };
+        let state = hub.read(cx).state.clone();
+        for row in &mut self.rows {
+            let Some(collection) = state.collection(&row.collection) else { continue };
+            let Some((field, action)) = collection.fields.iter().find_map(|f| if let FieldKind::Args { action } = &f.kind { Some((f, action)) } else { None }) else { continue };
+            let Some(item) = state.items(&collection.id).iter().find(|i| i.id == row.item) else { continue };
+            let value = |key: &str| item.fields.get(key).cloned().unwrap_or_default();
+            let source = collection.fields.iter().find(|f| f.id == *action).and_then(Field::follows).map(value).unwrap_or_default();
+            let of = (source, value(action));
+            if row.args.as_ref().is_some_and(|a| a.of == of) {
+                continue;
+            }
+            row.args = None;
+            let Some(info) = live::actions_of(cx, &of.0).into_iter().find(|a| a.id == of.1 && !a.params.is_empty()) else { continue };
+            let values = serde_json::from_str(&value(&field.id)).unwrap_or(Json::Null);
+            let form = cx.new(|cx| FieldForm::new(of.0.clone(), info.params, &values, window, cx));
+            let (source, collection, item, field) = (id.clone(), collection.id.clone(), item.id.clone(), field.id.clone());
+            cx.subscribe(&form, move |this, form, _: &Changed, cx| {
+                let values = form.read(cx).json().to_string();
+                this.run(&source, actions::UPDATE, live::args(&[(actions::COLLECTION, &collection), (actions::ITEM, &item), (&field, &values)]), cx);
+            })
+            .detach();
+            row.args = Some(ArgsForm { of, form });
         }
     }
 
@@ -290,11 +331,11 @@ impl SourcesView {
 
     /// 항목의 칸에 고른 것을 넣는다. 그 칸을 따르는 칸은 비우고 이어서 고르게 펼친다.
     fn pick(&mut self, source: &str, collection: &CollectionInfo, item: &str, field: &str, value: &str, cx: &mut Context<Self>) {
-        let followers: Vec<&str> = collection.fields.iter().filter(|f| f.follows() == Some(field)).map(|f| f.id.as_str()).collect();
+        let followers: Vec<&Field> = collection.fields.iter().filter(|f| f.follows() == Some(field)).collect();
         let mut pairs = vec![(actions::COLLECTION, collection.id.as_str()), (actions::ITEM, item), (field, value)];
-        pairs.extend(followers.iter().map(|f| (*f, "")));
+        pairs.extend(followers.iter().map(|f| (f.id.as_str(), "")));
         self.run(source, actions::UPDATE, live::args(&pairs), cx);
-        self.picking = followers.first().map(|next| (collection.id.clone(), item.to_string(), next.to_string()));
+        self.picking = followers.iter().find(|f| picks::is_picked(f)).map(|next| (collection.id.clone(), item.to_string(), next.id.clone()));
     }
 
     fn run(&mut self, source: &str, action: &str, args: Args, cx: &mut Context<Self>) {
@@ -334,7 +375,7 @@ impl SourcesView {
         self.rows.clear();
         self.picking = None;
         self.watch = None;
-        if let Some((next, _, _)) = live::list(cx).first().cloned() {
+        if let Some((next, _, _)) = data_sources::described(cx).first().cloned() {
             self.select(next, window, cx);
         }
         self.message = Some("지웠어요. 이 데이터소스를 쓰던 카드와 계산은 다시 골라 주세요.".into());

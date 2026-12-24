@@ -12,6 +12,7 @@ pub mod link;
 pub mod metric;
 pub mod net_profiles;
 pub mod obs;
+pub mod rules;
 pub mod system;
 pub mod todos;
 pub mod variables;

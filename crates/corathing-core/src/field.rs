@@ -205,6 +205,20 @@ impl Field {
         Self::new(id, name, FieldKind::Args { action: action.into() })
     }
 
+    /// 칸의 id 를 바꾼다. 한 묶음에서 데이터소스를 둘 고를 때 쓴다.
+    pub fn named(mut self, id: &str) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    /// 어느 데이터소스 칸을 따를지 바꾼다. 적지 않으면 [`SOURCE`] 칸이다.
+    pub fn of(mut self, leader: &str) -> Self {
+        if let FieldKind::Point { source, .. } | FieldKind::Action { source } | FieldKind::Collection { source } = &mut self.kind {
+            *source = leader.into();
+        }
+        self
+    }
+
     pub fn hint(mut self, hint: &str) -> Self {
         self.hint = Some(hint.into());
         self
@@ -331,6 +345,9 @@ mod tests {
         let fields = [Field::text("a", "A"), Field::text("a", "A"), Field::point("p", "값", PointFilter::Any), Field::value_of("v", "값", "a")];
         assert_eq!(problems(&fields).len(), 3);
         assert!(problems(&[Field::own_point("p", "값", PointFilter::Any)]).is_empty(), "빈 source 는 자기 자신");
+        let two = [Field::source("볼 곳", &[]), Field::source("시킬 곳", &[]).named("target"), Field::action("action", "일").of("target")];
+        assert!(problems(&two).is_empty());
+        assert_eq!(two[2].follows(), Some("target"));
     }
 
     #[test]
