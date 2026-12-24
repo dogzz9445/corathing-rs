@@ -88,7 +88,14 @@ function From-Bottom($x, $up) {
   $c = New-Object C+RECT; [C]::GetClientRect($settings, [ref]$c) | Out-Null
   Click $settings $x ($c.Bottom - $up)
 }
-function Flip { From-Bottom 624 100; Start-Sleep -Milliseconds 700 }
+function Flip { From-Bottom 624 100 }
+# 느린 컴퓨터에서는 밀린 휠을 다 그린 뒤에야 누른 것을 받는다.
+function Check-List($name, $off) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  Check $name (Wait-For { (Is-Off) -eq $off } 10)
+  "  누르고 $($clock.ElapsedMilliseconds)ms 뒤"
+  Start-Sleep -Milliseconds 700
+}
 function Restart-Now {
   From-Bottom 158 51
   Check "$args`: 앞의 앱이 끝난다" ($started.WaitForExit(15000))
@@ -102,8 +109,8 @@ try {
   Open-Settings
   Shot "plugins-on"
   Flip
+  Check-List "끄면 바로 적는다" $true
   Shot "plugins-turned-off"
-  Check "끄면 바로 적는다" (Is-Off)
   Restart-Now "끄고 다시 켜기"
   $main = Main
   [C]::SetWindowPos($main, [IntPtr]::Zero, 20, 40, 960, 600, 0x14) | Out-Null
@@ -125,7 +132,7 @@ try {
   Open-Settings
   Shot "plugins-off"
   Flip
-  Check "켜면 바로 적는다" (-not (Is-Off))
+  Check-List "켜면 바로 적는다" $false
   Restart-Now "켜고 다시 켜기"
   $main = Main
   [C]::SetWindowPos($main, [IntPtr]::Zero, 20, 40, 960, 600, 0x14) | Out-Null
