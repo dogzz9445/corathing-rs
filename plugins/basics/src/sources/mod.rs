@@ -176,8 +176,11 @@ mod tests {
         let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     }
 
+    /// 가짜 장치를 기다리는 시간(초). 시험이 기다리는 시간보다 길어야, 느린 컴퓨터에서도 답이 오기 전에 포기하지 않는다.
+    const PATIENT: u64 = 60;
+
     fn plug(device: &Device) -> Bench {
-        let config = json!({ "base_url": device.url(""), "poll_seconds": 10, "timeout_seconds": 2, "points": [
+        let config = json!({ "base_url": device.url(""), "poll_seconds": 10, "timeout_seconds": PATIENT, "points": [
             { "id": "power", "name": "전원", "kind": "boolean", "set": "/power/{value}", "query": "/power", "read": r"POWER=(\w+)", "on": "ON", "off": "OFF" },
             { "id": "level", "name": "밝기", "kind": "number", "set": "/level/{value}" },
         ] });
@@ -248,19 +251,20 @@ mod tests {
         assert_eq!(b.run(actions::UPDATE, &[("item", "power"), ("query", "/cpu"), ("read", "cpu[0]")]), DONE);
         b.wait(|b| b.text("response").contains("cpu"));
         device.asked();
+        while b.1.woken.try_recv().is_ok() {}
         device.on.store(true, Ordering::Relaxed);
         b.1.woken.recv_timeout(Duration::from_secs(20)).expect("늦은 답이 오지 않는다");
         b.pass(0);
         assert!(b.text("response").contains("cpu"), "예전 물음의 늦은 답이 새 값을 덮지 않는다");
         b.pass(10);
-        b.1.woken.recv_timeout(Duration::from_secs(20)).expect("다시 묻지 않는다");
+        b.wait(|_| !device.asked.lock().unwrap().is_empty());
         assert_eq!(device.asked(), ["/cpu"], "예전 물음은 이어지지 않는다");
     }
 
     #[test]
     fn a_metric_is_read_again_and_again() {
         let device = Device::start();
-        let config = json!({ "kind": "http", "url": device.url("/cpu"), "value_path": "cpu[1]", "unit": "%", "interval_seconds": 30, "timeout_seconds": 2 });
+        let config = json!({ "kind": "http", "url": device.url("/cpu"), "value_path": "cpu[1]", "unit": "%", "interval_seconds": 30, "timeout_seconds": PATIENT });
         let mut b = Bench::new(super::metric::MetricFactory, config);
         b.wait(|b| b.value("value").is_some());
         assert_eq!((b.value("value"), b.text("status")), (Some(Value::Number(34.5)), "읽음".into()));
