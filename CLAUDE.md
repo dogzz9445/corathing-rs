@@ -55,7 +55,7 @@ scripts/screenshot.sh docs/screenshots           # 리눅스 가상 화면에서
 - 데이터소스를 돌리는 규칙(차례, 알람, 뒤에서 하는 일, 묻기, 다른 데이터소스의 값 받기)은 `crates/corathing-runtime`. 여기는 GPUI 를 쓰지 않고, 시각은 밖에서 받아 가짜 시계로 테스트한다.
   화면과 잇는 곳은 `corathing-sdk` 의 `engine.rs` 하나다.
 - 플러그인이 쓰는 것은 `crates/corathing-sdk`, 창과 저장은 `crates/corathing-app`.
-- 위젯과 데이터소스는 `plugins/basics/src/widgets/`, `sources/` 에 파일 하나씩 만들고 `lib.rs` 에 등록한다. 새 데이터소스는 `DataSourceFactory::source` 로 만든다(바로 끝나는 것은 `variables.rs`, 가끔 읽는 것은 `metric.rs`, 이어 두는 것은 `link/` 참고). 창 없이 돌려 보는 테스트는 `bench.rs` 로 쓴다. 겹치는 코드는 `common.rs` 로 모은다.
+- 위젯과 데이터소스는 `plugins/basics/src/widgets/`, `sources/` 에 파일 하나씩 만들고 `lib.rs` 에 등록한다. 새 데이터소스는 `DataSourceFactory::source` 로 만든다(바로 끝나는 것은 `variables.rs`, 가끔 읽는 것은 `metric.rs`, 이어 두는 것은 `link/`, 다른 데이터소스의 값을 쓰는 것은 `calc.rs` 참고). 창 없이 돌려 보는 테스트는 `bench.rs` 로 쓴다. 겹치는 코드는 `common.rs` 로 모은다.
 - 자세한 구조는 README "구조", 규약은 README "플러그인 규약".
 
 ## 이미 한 번 걸린 함정

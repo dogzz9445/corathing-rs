@@ -61,6 +61,10 @@
     지금은 읽기만 한다 (CalDAV 로 서버에 쓰기는 나중에).
   - 네트워크 프로필: 고정 IP·DHCP·DNS 묶음을 저장해 두고 `apply` 로 바꾼다 (netsh, 관리자 확인 창). 윈도우에서만 된다.
     지금 설정과 맞는 프로필에 표시가 붙고, `capture` 로 지금 설정을 새 프로필로 저장한다.
+  - 계산: 다른 데이터소스의 값을 골라 이름을 붙이고 식으로 잇는다. 식 하나가 값 하나가 되고 값 타일 같은 위젯에 그대로 붙는다.
+    셈 `+ - * / %`, 비교 `= != < <= > >=`, `and or not`, `if(조건, 참일 때, 거짓일 때)`, `min max avg abs round floor ceil`,
+    글 `"…"`(`+` 로 이어 붙인다). 이름은 한글도 된다. 예: `(a + b) / 2`, `온도 > 28 and 창문`, `if(전원, "켜짐", "꺼짐")`.
+    식에 나온 값이 하나라도 끊기거나 읽지 못하면 계산한 값도 마지막 값으로 남아 흐려지고, 다시 읽으면 돌아온다.
   - 데이터소스 창에서 추가·이름 바꾸기·지우기, 설정 칸(고르는 칸은 칩), 항목(변수·할 일·앱·장치 포인트·프로필) 고치기,
     인자 없는 일은 버튼, 값 하나를 받는 일(보내기)은 입력칸, 인자가 여럿인 일은 누르면 칸이 펼쳐지는 버튼, 참거짓 포인트는 "뒤집기", 지금 값 보기를 한다.
     설정 글자를 고치면 0.7초 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
@@ -133,7 +137,7 @@ CI 의 `windows` 작업이 묶음을 만든 뒤 돌리고, 캡처를 `corathing-
 ## 구조
 
 ```
-crates/corathing-core            UI 없는 부분: 보드 상태, 값과 id 규칙, 일정·HTTP·OBS 해석, ABI 정보 (리눅스 테스트)
+crates/corathing-core            UI 없는 부분: 보드 상태, 값과 id 규칙, 계산식, 일정·HTTP·OBS 해석, ABI 정보 (리눅스 테스트)
   src/samples.rs                 처음 실행할 때 들어 있는 예제 보드와 데이터소스
 crates/corathing-runtime         UI 없이 데이터소스를 돌리는 부분 (리눅스 테스트). 모든 데이터소스가 여기서 돈다
 crates/corathing-sdk             플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
@@ -142,6 +146,7 @@ crates/corathing-app             본체 (실행 파일 corathing)
   src/workspace_view/            작업 공간 창: 캔버스, 끌기 계산(drag), 고치기, 되돌리기, 도구줄, 레이어 창, 카드 설정
   src/storage.rs                 작업 공간과 비밀 값 파일 열기, 예전 형식 옮기기, 윈도우 계정으로 잠그기
   src/field_form.rs, confirm.rs  할 일의 인자를 적는 칸들, 하기 전에 묻는 창
+  src/picks.rs                   데이터소스와 그 안의 값·할 일·목록을 고르는 칸의 고를 것들
   src/settings_view.rs           설정창
   src/sources_view/              데이터소스 창 (mod 는 상태, render 는 그리기)
   src/ui.rs                      창들이 같이 쓰는 색 모음, 버튼, 패널
@@ -175,6 +180,7 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   다른 데이터소스의 설정은 SDK 로 읽을 수 없다. 위젯 상태에는 비밀 값을 둘 수 없다.
 - 데이터소스는 `DataSourceFactory::source` 로 `corathing_runtime::Source` 를 돌려준다. 화면을 모르고, 할 수 있는 일은 모두 `Cx` 에 있다: 값 내기(`publish`), 알람(`after`), 뒤에서 할 일(`work`).
   계속 이어 두는 연결은 `work` 로 맡기고, 오는 소식은 `outbox` 로 보내 `received` 에서 받는다(`sources/link` 참고).
+  다른 데이터소스의 값을 쓰려면 `Source::inputs` 에 적는다. 바뀌거나 옛 값이 되면 `inputs_changed` 로 온다(`sources/calc.rs` 참고).
 - 위젯은 `live::Binding::from_state` 로 데이터소스의 상태(`live::Hub`)에 붙어 `cx.observe` 로 지켜본다. 읽기만 할 수 있다.
   값의 종류는 숫자·글자·참거짓·시각·목록과 값 없음(`Value::Empty`)이다. 걸린 시간은 단위가 `DURATION` 인 숫자로 낸다.
   읽지 못했으면 `publish_results` 에 까닭을, 장치와의 연결이 바뀌면 `set_link` 를 준다. 그러면 `connected`·`online`·`status` 포인트와 옛 값 표시는 본체가 맡는다.
@@ -182,7 +188,7 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   바꾸는 일은 모두 액션(`live::invoke`)이다. 받는 인자는 `ActionInfo::params` 에 `Field` 로 적고, 값은 글자가 아니라 `Value` 로 온다.
   바로 끝나면 `Reply::done()` 이나 `Reply::fail(까닭)` 을 돌려주고, 오래 걸리면 `Cx::start_job` 으로 시작하고 `Reply::Started` 를 돌려준 뒤 끝날 때 알린다. 알리지 않고 버린 일은 실패로 남는다.
   하기 전에 물어야 하는 일은 `ActionInfo::confirm`, 켜고 끄는 값은 `PointInfo::confirm` 에 물을 글을 적는다. 묻는 창은 본체가 띄운다.
-  고칠 수 있는 항목 목록이 하나면 항목 추가·고치기·지우기 액션은 목록의 칸 설명에서 본체가 만든다. 모르는 종류의 데이터소스는 띄우지 않고 설정을 그대로 둔다.
+  고칠 수 있는 항목 목록이 하나면 항목 추가·고치기·지우기 액션은 목록의 칸 설명에서 본체가 만든다. 목록이 여러 개면 `collection` 인자로 어느 목록인지 가린다(`sources/calc.rs` 참고). 항목의 칸에도 `Field::source` 와 `Field::point` 를 쓸 수 있다. 모르는 종류의 데이터소스는 띄우지 않고 설정을 그대로 둔다.
 - 운영체제 API 를 부르는 크레이트(sysinfo, ureq, tungstenite, serialport, chrono 의 지역 시각)는 플러그인이 직접 쓰지 않고
   SDK 의 `system`, `net`, `clock` 모듈을 거친다. 플러그인 DLL 이 이것들을 직접 부르면 윈도우에서 열리지 않았다(os error 127).
 
