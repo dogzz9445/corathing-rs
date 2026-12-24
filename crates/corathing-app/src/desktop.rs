@@ -41,6 +41,44 @@ pub fn end_now() -> ! {
     std::process::abort()
 }
 
+/// 윈도우가 부른 함수(다시 그리기 등) 안에서 난 panic 은 커널을 거슬러 올라가지 못해, 러스트가 더 손쓰기 전에 윈도우가 앱을 끝낸다.
+/// 그 직전에 `last_words` 를 부르게 한다.
+pub fn before_windows_ends_us(last_words: fn()) {
+    #[cfg(windows)]
+    last::install(last_words);
+    #[cfg(not(windows))]
+    let _ = last_words;
+}
+
+#[cfg(windows)]
+mod last {
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::STATUS_FATAL_USER_CALLBACK_EXCEPTION;
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+
+    static LAST_WORDS: OnceLock<fn()> = OnceLock::new();
+    /// 러스트의 panic 이 쓰는 예외 번호 (C++ 예외와 같다).
+    const PANIC: i32 = 0xE06D_7363_u32 as i32;
+    const CONTINUE_SEARCH: i32 = 0;
+
+    pub fn install(last_words: fn()) {
+        let _ = LAST_WORDS.set(last_words);
+        // SAFETY: 아래 함수는 프로그램이 끝날 때까지 있다.
+        unsafe { SetUnhandledExceptionFilter(Some(filter)) };
+    }
+
+    unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: 윈도우가 이 호출 동안 살아 있는 값을 준다.
+        let code = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()).map(|r| r.ExceptionCode) };
+        if let (Some(PANIC | STATUS_FATAL_USER_CALLBACK_EXCEPTION), Some(last_words)) = (code, LAST_WORDS.get()) {
+            last_words();
+        }
+        // 나머지는 윈도우가 하던 대로 한다.
+        CONTINUE_SEARCH
+    }
+}
+
 /// 오류로 꺼질 때 트레이 아이콘을 지운다. 그냥 끝나면 마우스를 올릴 때까지 남는다.
 pub fn drop_tray_icon() {
     #[cfg(windows)]

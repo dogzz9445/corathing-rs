@@ -77,6 +77,7 @@ try {
     Click $main 478 260
     if ($when -eq "later") { [C]::PostMessageW($main, 0x112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null }  # 트레이로 보낸다
     Check "$when`: 오류로 꺼진다" ($started.WaitForExit(15000))
+    "  끝난 번호 0x{0:X8}" -f $started.ExitCode
     Check "$when`: 다시 켜진다" (Wait-For { $h = Main; $h -ne [IntPtr]::Zero -and [C]::Pid($h) -ne $started.Id } 30)
     Start-Sleep 4
     Shot "crash-$when-2"

@@ -1,9 +1,10 @@
 //! 오류(panic)로 앱이 꺼질 때 앱을 다시 켜고 까닭을 알린다.
 //!
 //! 플러그인이 버튼을 누른 순간, `cx.spawn` 으로 띄운 일, 직접 칠하는 함수에서 낸 panic 은 GPUI 가 부르는 곳에서 나서
-//! 그 카드만 멈출 수 없다. 그런 오류로 앱이 꺼지는 길은 셋이고, 셋 다 여기서 다시 켠다.
+//! 그 카드만 멈출 수 없다. 그런 오류로 앱이 꺼지는 길은 넷이고, 모두 여기서 다시 켠다.
 //! - panic 이 `main` 까지 올라온다 (리눅스). [`run`] 이 받는다.
-//! - panic 이 운영체제가 부른 함수에 닿아 러스트가 앱을 바로 끝낸다 (윈도우). 끝내기 직전에 panic 훅이 한 번 더 불린다.
+//! - panic 이 운영체제가 부른 함수에 닿아 러스트가 앱을 바로 끝낸다 (윈도우에서 누를 때). 끝내기 직전에 panic 훅이 한 번 더 불린다.
+//! - 그 함수를 커널이 불렀으면 윈도우가 앱을 바로 끝낸다 (윈도우에서 다시 그릴 때). 훅도 불리지 않는다 ([`crate::desktop::before_windows_ends_us`]).
 //! - SDK 가 화면을 더 고칠 수 없다고 보고 앱을 끝낸다 ([`corathing_sdk::guard::gave_up`]).
 //!
 //! 이때는 화면의 상태를 믿을 수 없어서 새로 저장하지 않는다. 2초마다 하는 저장까지가 남는다.
@@ -107,6 +108,12 @@ pub fn run(before: Option<&Crash>, app: impl FnOnce()) {
         let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
         last.get_or_insert_default().insert(std::thread::current().id(), describe(text, info));
     }));
+    crate::desktop::before_windows_ends_us(|| {
+        if last_reason().is_some() {
+            start_again();
+            crate::desktop::end_now();
+        }
+    });
     let ended = catch_unwind(AssertUnwindSafe(app));
     if ended.is_err() {
         start_again();
@@ -136,16 +143,20 @@ fn short(file: &str) -> String {
     parts[parts.len().saturating_sub(3)..].join("/")
 }
 
+/// 이 스레드의 마지막 panic.
+fn last_reason() -> Option<String> {
+    LAST.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(&std::thread::current().id()).cloned()
+}
+
 /// 새로 켜거나, 자꾸 꺼지면 까닭을 알리는 창만 띄운다. 한 번만 한다.
 fn start_again() {
     let Some(past) = PAST.get() else { return };
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let reason = LAST.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|last| last.get(&std::thread::current().id()).cloned());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
     let again = may_restart(past, now);
-    let mut crash = Crash { times: past.clone(), reason: reason.unwrap_or_else(|| "알 수 없는 오류".into()), in_tray: IN_TRAY.load(Ordering::Relaxed) };
+    let mut crash = Crash { times: past.clone(), reason: last_reason().unwrap_or_else(|| "알 수 없는 오류".into()), in_tray: IN_TRAY.load(Ordering::Relaxed) };
     if again {
         crash.times.retain(|t| now.saturating_sub(*t) < HOUR);
         crash.times.push(now);
