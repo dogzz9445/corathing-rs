@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use corathing_sdk::corathing_core::board::{Board, WidgetPlacement};
 use corathing_sdk::corathing_core::datasource;
-use corathing_sdk::corathing_core::field::SOURCE;
+use corathing_sdk::corathing_core::field;
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live;
@@ -256,7 +256,8 @@ impl WorkspaceView {
 
     fn rebind(&self, mut slots: Vec<Slot>, (project, board): (usize, usize), window: &mut Window, cx: &mut Context<Self>) -> Vec<Slot> {
         for (slot, placement) in slots.iter_mut().zip(&self.ws.projects[project].workflows[board].widgets) {
-            if placement.state.get(SOURCE).is_some() {
+            let fields = self.registry.find(&placement.widget).map(|f| f.options()).unwrap_or_default();
+            if field::is_bound(&fields, &placement.state) {
                 slot.card = self.make_card(placement, window, cx);
             }
         }

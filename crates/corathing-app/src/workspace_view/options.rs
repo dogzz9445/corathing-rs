@@ -1,5 +1,6 @@
 //! 카드 설정 창: 고른 카드 하나의 제목과 위젯 설정, 데이터소스 연결.
 
+use corathing_sdk::corathing_core::field::SOURCE;
 use corathing_sdk::live;
 use corathing_sdk::{Field, FieldKind};
 use gpui_kit::component::Sizable as _;
@@ -144,6 +145,12 @@ impl WorkspaceView {
     }
 }
 
+/// 둘째 이후의 데이터소스를 아직 고르지 않아 숨겨 둘 칸인가. 첫째([`SOURCE`])를 따르는 칸은 늘 보인다.
+fn waits_for_source(field: &Field, fields: &[Field], is_empty: &dyn Fn(&str) -> bool) -> bool {
+    let is_source = |id: &str| fields.iter().any(|f| f.id == id && matches!(f.kind, FieldKind::Source { .. }));
+    field.follows().is_some_and(|leader| leader != SOURCE && is_source(leader) && is_empty(leader))
+}
+
 /// `key` 칸을 따르는 칸들과, 그 칸들을 따르는 칸들.
 fn all_followers(fields: &[Field], key: &str) -> Vec<String> {
     let mut found = vec![key.to_string()];
@@ -231,6 +238,10 @@ impl CardOptions<'_> {
         let choices = self.choices(field, cx).unwrap_or_default();
         let mut chips: Vec<AnyElement> = choices.into_iter().map(|(id, name)| self.pick(key, Json::from(id.as_str()), name, current == id, p, cx)).collect();
         chips.push(self.pick(key, Json::Null, "연결 안 함", current.is_empty(), p, cx));
+        // 둘째부터는 비워 둘 때가 많아서 고른 뒤에만 보인다.
+        if key != SOURCE && current.is_empty() {
+            return chips;
+        }
         let open_id = (!current.is_empty()).then(|| current.to_string());
         chips.push(
             chip("데이터소스 창 열기", false, p)
@@ -268,6 +279,9 @@ impl WorkspaceView {
             body.push(Input::new(title).small().into_any_element());
         }
         for field in &fields {
+            if waits_for_source(field, &fields, &|key| card.get(key).is_empty()) {
+                continue;
+            }
             if let FieldKind::Args { .. } = field.kind {
                 body.extend(self.args_form.clone().filter(|f| !f.read(cx).is_empty()).map(|f| div().pt_2().child(f).into_any_element()));
                 continue;
@@ -331,5 +345,20 @@ mod tests {
         assert_eq!(all_followers(&fields, "source"), ["action", "point", "args"]);
         assert_eq!(all_followers(&fields, "action"), ["args"]);
         assert!(all_followers(&fields, "label").is_empty());
+    }
+
+    #[test]
+    fn a_second_source_is_on_its_own() {
+        let fields = [
+            Field::source("데이터소스", &[]),
+            Field::point("point", "값", PointFilter::Any),
+            Field::source("둘째 데이터소스", &[]).named("source2"),
+            Field::point("point2", "둘째 값", PointFilter::Any).of("source2"),
+        ];
+        assert_eq!(all_followers(&fields, "source"), ["point"]);
+        assert_eq!(all_followers(&fields, "source2"), ["point2"]);
+        let hidden = |picked: &[&str]| fields.iter().filter(|f| waits_for_source(f, &fields, &|key| !picked.contains(&key))).map(|f| f.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(hidden(&[]), ["point2"]);
+        assert!(hidden(&["source2"]).is_empty());
     }
 }

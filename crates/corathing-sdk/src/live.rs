@@ -233,7 +233,12 @@ pub struct Binding {
 impl Binding {
     /// 위젯 상태 JSON 의 `source` 를 읽는다. 비었으면 None.
     pub fn from_state(state: &Json, cx: &App) -> Option<Binding> {
-        let source = state.get(SOURCE)?.as_str()?.trim().to_string();
+        Self::from_field(state, SOURCE, cx)
+    }
+
+    /// 카드 설정의 데이터소스 칸 `field` 를 읽는다. 데이터소스를 여럿 보는 위젯이 칸마다 부른다. 비었으면 None.
+    pub fn from_field(state: &Json, field: &str, cx: &App) -> Option<Binding> {
+        let source = state.get(field)?.as_str()?.trim().to_string();
         if source.is_empty() {
             return None;
         }

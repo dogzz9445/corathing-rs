@@ -293,6 +293,12 @@ impl Field {
     }
 }
 
+/// 카드의 설정이 데이터소스를 하나라도 가리키는가. [`SOURCE`] 말고 다른 이름의 데이터소스 칸도 본다.
+pub fn is_bound(fields: &[Field], state: &Json) -> bool {
+    let sources = fields.iter().filter(|f| matches!(f.kind, FieldKind::Source { .. })).map(|f| f.id.as_str());
+    sources.chain([SOURCE]).any(|key| state.get(key).is_some())
+}
+
 /// 한 창에 같이 나오는 칸들이 서로 맞는지 본다: 같은 id 가 없고, 가리키는 칸이 있다. 틀린 곳을 돌려준다.
 pub fn problems(fields: &[Field]) -> Vec<String> {
     let mut out = Vec::new();
@@ -348,6 +354,16 @@ mod tests {
         let two = [Field::source("볼 곳", &[]), Field::source("시킬 곳", &[]).named("target"), Field::action("action", "일").of("target")];
         assert!(problems(&two).is_empty());
         assert_eq!(two[2].follows(), Some("target"));
+    }
+
+    #[test]
+    fn a_card_is_bound_by_any_of_its_source_fields() {
+        let fields = [Field::source("첫째", &[]), Field::source("둘째", &[]).named("source2"), Field::text("label", "이름")];
+        assert!(is_bound(&fields, &json!({ "source": "ds1" })));
+        assert!(is_bound(&fields, &json!({ "source2": "ds2", "label": "온도" })));
+        assert!(!is_bound(&fields, &json!({ "label": "온도" })));
+        // 칸을 적지 않은 위젯도 `source` 는 본다.
+        assert!(is_bound(&[], &json!({ "source": "ds1" })) && !is_bound(&[], &Json::Null));
     }
 
     #[test]
