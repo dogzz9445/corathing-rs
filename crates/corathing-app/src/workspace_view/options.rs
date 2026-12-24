@@ -1,15 +1,16 @@
 //! 카드 설정 창: 고른 카드 하나의 제목과 위젯 설정, 데이터소스 연결.
 
-use corathing_sdk::live::{self, Hub};
+use corathing_sdk::live;
 use corathing_sdk::{Field, FieldKind};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px};
 use serde_json::Value as Json;
 
 use super::WorkspaceView;
 use crate::field_form::{Changed, FieldForm};
+use crate::picks::{self, Pick};
 use crate::ui::{Palette, chip};
 
 impl WorkspaceView {
@@ -177,11 +178,6 @@ impl CardOptions<'_> {
         self.state.get(key).and_then(Json::as_str).unwrap_or("")
     }
 
-    /// 데이터소스 칸 `source` 에서 고른 데이터소스.
-    fn hub(&self, source: &str, cx: &App) -> Option<Entity<Hub>> {
-        Some(self.get(source)).filter(|id| !id.is_empty()).and_then(|id| live::hub(cx, id))
-    }
-
     /// 누르면 설정 한 칸을 `value` 로 바꾸는 칩.
     fn pick(&self, key: &str, value: Json, text: impl Into<SharedString>, on: bool, p: &Palette, cx: &Context<WorkspaceView>) -> AnyElement {
         let (id, key) = (self.id, key.to_string());
@@ -199,50 +195,39 @@ impl CardOptions<'_> {
     /// 칩으로 고르는 칸의 칩들. 글자·숫자 칸은 입력칸이라 여기로 오지 않는다.
     fn chips(&self, field: &Field, p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
         let key = field.id.as_str();
-        let current = self.get(key);
-        let pick_id = |id: &str, name: &str| self.pick(key, Json::from(id), name.to_string(), current == id, p, cx);
-        let first_source = || vec![note("먼저 데이터소스를 고르세요", p)];
         match &field.kind {
             FieldKind::Boolean | FieldKind::Choice { .. } => {
                 let now = self.state.get(key).unwrap_or(&Json::Null);
                 let is_on = |value: &Json| now == value || (*value == Json::Bool(false) && *now != Json::Bool(true));
                 field.fixed_choices().into_iter().map(|(value, name)| self.pick(key, value.clone(), name, is_on(&value), p, cx)).collect()
             }
-            FieldKind::Source { kinds } => self.source_chips(key, kinds, p, cx),
-            FieldKind::Point { source, filter } => {
-                let Some(hub) = self.hub(source, cx) else { return first_source() };
-                let points = hub.read(cx).state.points();
-                let chips = points.iter().filter(|x| filter.accepts(x.kind, x.writable)).map(|x| pick_id(&x.id, &x.name)).collect();
-                or_note(chips, "고를 수 있는 값이 없어요", p)
-            }
-            FieldKind::Action { source } => {
-                let source = self.get(source);
-                if source.is_empty() {
-                    return first_source();
-                }
-                live::actions_of(cx, source).iter().map(|a| pick_id(&a.id, &a.name)).collect()
-            }
-            FieldKind::Collection { source } => {
-                let Some(hub) = self.hub(source, cx) else { return first_source() };
-                let chips = hub.read(cx).state.collections().iter().map(|c| pick_id(&c.id, &c.name)).collect();
-                or_note(chips, "이 데이터소스에는 목록이 없어요", p)
-            }
+            FieldKind::Source { .. } => self.source_chips(field, p, cx),
+            FieldKind::Point { .. } => self.picked_chips(field, "고를 수 있는 값이 없어요", p, cx),
+            FieldKind::Action { .. } => self.picked_chips(field, "이 데이터소스에 시킬 일이 없어요", p, cx),
+            FieldKind::Collection { .. } => self.picked_chips(field, "이 데이터소스에는 목록이 없어요", p, cx),
             // 글자·숫자는 입력칸이고, 비밀 값은 데이터소스 설정에만, 인자는 따로 그리고, 항목과 새 값은 할 일의 인자에만 쓴다.
             FieldKind::Secret { .. } | FieldKind::Args { .. } => Vec::new(),
             FieldKind::Text | FieldKind::Number { .. } | FieldKind::Item { .. } | FieldKind::ValueOf { .. } => Vec::new(),
         }
     }
 
-    fn source_chips(&self, key: &str, kinds: &[String], p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
+    fn choices(&self, field: &Field, cx: &App) -> Option<Vec<Pick>> {
+        picks::choices(field, &|key| self.get(key).to_string(), cx)
+    }
+
+    /// 고른 데이터소스 안에서 고르는 칩. 고를 것이 없으면 `none` 을 보인다.
+    fn picked_chips(&self, field: &Field, none: &'static str, p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
+        let Some(choices) = self.choices(field, cx) else { return vec![note("먼저 데이터소스를 고르세요", p)] };
+        let current = self.get(&field.id);
+        let chips = choices.into_iter().map(|(id, name)| self.pick(&field.id, Json::from(id.as_str()), name, current == id, p, cx)).collect();
+        or_note(chips, none, p)
+    }
+
+    fn source_chips(&self, field: &Field, p: &Palette, cx: &Context<WorkspaceView>) -> Vec<AnyElement> {
+        let key = field.id.as_str();
         let current = self.get(key);
-        let mut chips: Vec<AnyElement> = live::list(cx)
-            .into_iter()
-            .filter(|(_, _, kind)| kinds.is_empty() || kinds.contains(kind))
-            .map(|(id, name, _)| {
-                let on = current == id;
-                self.pick(key, Json::String(id), name, on, p, cx)
-            })
-            .collect();
+        let choices = self.choices(field, cx).unwrap_or_default();
+        let mut chips: Vec<AnyElement> = choices.into_iter().map(|(id, name)| self.pick(key, Json::from(id.as_str()), name, current == id, p, cx)).collect();
         chips.push(self.pick(key, Json::Null, "연결 안 함", current.is_empty(), p, cx));
         let open_id = (!current.is_empty()).then(|| current.to_string());
         chips.push(
