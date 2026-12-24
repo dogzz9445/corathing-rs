@@ -146,26 +146,51 @@ fn fetch(source: &str) -> Result<String, String> {
     }
 }
 
-/// 구독한 일정을 모두 읽는다. (일정, 읽은 곳마다 한 줄 상태)
-fn load(sources: &[String]) -> Remote {
-    let mut events = Vec::new();
-    let mut notes = Vec::new();
-    for (i, s) in sources.iter().enumerate() {
+/// 구독한 주소 하나에서 읽은 것.
+struct Feed {
+    address: String,
+    events: Vec<VEvent>,
+    /// 상태 줄에 보일 글: 몇 개를 읽었는지, 또는 왜 읽지 못했는지.
+    note: String,
+    /// 한 번이라도 읽었는가. 읽지 못했으면 앞의 일정을 그대로 두므로 `events` 가 옛 것일 수 있다.
+    read: bool,
+}
+
+/// 주소마다 읽은 결과. 읽지 못했으면 그 까닭. 까닭에는 주소 전체를 적지 않는다.
+type Loaded = Vec<(String, Result<Feed, String>)>;
+
+/// 구독한 일정을 모두 읽는다.
+fn load(sources: &[String]) -> Loaded {
+    let read = |(i, s): (usize, &String)| {
         let label = short_source(s, i);
-        match fetch(s).and_then(|text| ical::parse(&text)) {
+        let feed = match fetch(s).and_then(|text| ical::parse(&text)) {
             Ok(cal) => {
-                let name = if cal.name.is_empty() { label } else { cal.name.clone() };
-                notes.push(if cal.problems.is_empty() {
-                    format!("{name}: {}개", cal.events.len())
-                } else {
-                    format!("{name}: {}개, 못 읽은 것 {}개", cal.events.len(), cal.problems.len())
-                });
-                events.extend(cal.events);
+                let name = if cal.name.is_empty() { label } else { cal.name };
+                let count = cal.events.len();
+                let note = if cal.problems.is_empty() { format!("{name}: {count}개") } else { format!("{name}: {count}개, 못 읽은 것 {}개", cal.problems.len()) };
+                Ok(Feed { address: s.clone(), events: cal.events, note, read: true })
             }
-            Err(e) => notes.push(format!("{label}: {e}")),
+            Err(e) => Err(format!("{label}: {e}")),
+        };
+        (s.clone(), feed)
+    };
+    sources.iter().enumerate().map(read).collect()
+}
+
+/// 새로 읽은 것으로 바꾼다. 읽지 못한 주소는 전에 읽은 일정을 두고 옛 것이라고 적는다.
+fn renew(feeds: Vec<Feed>, loaded: Loaded) -> Vec<Feed> {
+    let mut old = feeds;
+    let keep = |(address, result): (String, Result<Feed, String>)| {
+        let problem = match result {
+            Ok(feed) => return feed,
+            Err(problem) => problem,
+        };
+        match old.iter().position(|f| f.read && f.address == address) {
+            Some(i) => Feed { note: format!("{problem} (전에 읽은 일정을 보여요)"), ..old.swap_remove(i) },
+            None => Feed { address, events: Vec::new(), note: problem, read: false },
         }
-    }
-    (events, notes)
+    };
+    loaded.into_iter().map(keep).collect()
 }
 
 /// 상태 줄에 쓸 짧은 이름 (비공개 주소 전체를 보이지 않게 호스트만).
@@ -263,29 +288,31 @@ impl DataSourceFactory for IcalFactory {
         Ok(config)
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
-        Box::new(IcalSource { config: first_config(config), remote: Remote::default(), job: None })
+        Box::new(IcalSource { config: first_config(config), feeds: Vec::new(), job: None })
     }
 }
 
 struct IcalSource {
     config: Config,
-    remote: Remote,
+    /// 구독에서 읽은 일정. 설정의 주소와 같은 차례.
+    feeds: Vec<Feed>,
     /// 다음 읽기의 결과를 기다리는 일.
     job: Option<Job>,
 }
-
-/// 구독에서 읽은 일정과, 읽은 곳마다 한 줄 상태.
-type Remote = (Vec<VEvent>, Vec<String>);
 
 /// 구독을 뒤에서 읽는 일과 다음에 읽을 때를 알리는 알람의 이름.
 const LOAD: &str = "load";
 /// 1분마다 "다음 일정까지" 와 오늘·내일 표시를 고치는 알람.
 const TICK: &str = "tick";
 
-fn publish(config: &Config, remote: &Remote, cx: &mut Cx) {
+fn notes(feeds: &[Feed]) -> String {
+    feeds.iter().map(|f| f.note.as_str()).collect::<Vec<_>>().join(" / ")
+}
+
+fn publish(config: &Config, feeds: &[Feed], cx: &mut Cx) {
     let now = cx.now();
     let offset = corathing_sdk::clock::local_offset();
-    let mut events = remote.0.clone();
+    let mut events: Vec<VEvent> = feeds.iter().flat_map(|f| f.events.iter().cloned()).collect();
     events.extend(config.events.iter().filter_map(MyEvent::to_vevent));
     let day = 86_400;
     let today_start = now - (now + i64::from(offset)).rem_euclid(day);
@@ -315,10 +342,10 @@ fn publish(config: &Config, remote: &Remote, cx: &mut Cx) {
             updates.push(("next_in_minutes".into(), Value::Empty));
         }
     }
-    let status = if remote.1.is_empty() {
+    let status = if feeds.is_empty() {
         if config.sources.is_empty() { "구독 주소가 없어요".to_string() } else { "읽는 중".to_string() }
     } else {
-        remote.1.join(" / ")
+        notes(feeds)
     };
     updates.push(("status".into(), Value::Text(status)));
     let upcoming_items: Vec<Item> = upcoming.iter().take(200).map(|o| occurrence_item(o, now, offset)).collect();
@@ -377,9 +404,10 @@ fn default_export_path() -> std::path::PathBuf {
 }
 
 impl IcalSource {
-    /// 읽어 둔 구독을 버리고 지금 설정으로 바로 다시 읽는다.
+    /// 지금 설정으로 바로 다시 읽는다. 읽어 둔 것은 새로 읽을 때까지 두고, 설정에서 뺀 주소의 일정만 버린다.
     fn reload(&mut self, cx: &mut Cx) {
-        self.remote = Remote::default();
+        let sources = &self.config.sources;
+        self.feeds.retain(|f| sources.contains(&f.address));
         self.republish(cx);
         cx.cancel_timer(LOAD);
         cx.cancel_work(LOAD);
@@ -397,7 +425,7 @@ impl IcalSource {
 
     /// 지금 설정과 읽어 둔 구독으로 다시 낸다 (구독은 다시 읽지 않는다).
     fn republish(&self, cx: &mut Cx) {
-        publish(&self.config, &self.remote, cx);
+        publish(&self.config, &self.feeds, cx);
         cx.after(Duration::from_secs(60), TICK);
     }
 
@@ -492,11 +520,11 @@ impl Source for IcalSource {
     }
 
     fn received(&mut self, message: Message, cx: &mut Cx) {
-        let Ok(remote) = message.downcast::<Remote>() else { return };
-        self.remote = *remote;
-        publish(&self.config, &self.remote, cx);
+        let Ok(loaded) = message.downcast::<Loaded>() else { return };
+        self.feeds = renew(std::mem::take(&mut self.feeds), *loaded);
+        publish(&self.config, &self.feeds, cx);
         if let Some(job) = self.job.take() {
-            job.done(self.remote.1.join(" / "), cx);
+            job.done(notes(&self.feeds), cx);
         }
         cx.after(Duration::from_secs(self.config.refresh_minutes.clamp(1, 1440) * 60), LOAD);
     }
@@ -547,6 +575,7 @@ impl Source for IcalSource {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bench::Bench;
     use super::*;
 
     #[test]
@@ -557,6 +586,50 @@ mod tests {
         assert_eq!(config.days_ahead, 7);
         // 이 PC 에서 열지 못해 빈 채로 와도 옮길 수 있어야 한다.
         assert!(IcalFactory.migrate(1, serde_json::json!({ "sources": null })).is_ok());
+    }
+
+    #[test]
+    fn a_calendar_that_cannot_be_read_keeps_its_last_events() {
+        let dir = std::env::temp_dir().join(format!("corathing-ical-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name).display().to_string();
+        let write = |name: &str, title: &str| {
+            // 시험 시계(bench::START)의 다음 날
+            let text = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:{name}\nDTSTART:20251224T010000Z\nSUMMARY:{title}\nEND:VEVENT\nEND:VCALENDAR\n");
+            std::fs::write(file(name), text).unwrap();
+        };
+        let titles = |b: &Bench| {
+            let mut all = b.titles(UPCOMING);
+            all.sort();
+            all
+        };
+        write("a.ics", "회의");
+        write("b.ics", "점심");
+        let mut b = Bench::new(IcalFactory, serde_json::json!({ "sources": [file("a.ics"), file("b.ics"), file("none.ics")] }));
+        b.wait(|b| !b.titles(UPCOMING).is_empty());
+        assert_eq!(titles(&b), ["점심", "회의"]);
+
+        // 하나를 읽지 못해도 전에 읽은 것을 두고, 다른 것은 새로 읽는다.
+        std::fs::remove_file(file("a.ics")).unwrap();
+        write("b.ics", "늦은 점심");
+        b.pass(30 * 60);
+        b.wait(|b| b.titles(UPCOMING).contains(&"늦은 점심".to_string()));
+        assert_eq!(titles(&b), ["늦은 점심", "회의"]);
+        let status = b.text("status");
+        assert_eq!(status.matches("전에 읽은 일정을 보여요").count(), 1, "{status}");
+
+        // 지금 다시 읽기를 눌러도 그대로 있고, 다시 읽히면 새것으로 바뀐다.
+        b.finish(actions::REFRESH, &[]);
+        assert_eq!(titles(&b), ["늦은 점심", "회의"]);
+        write("a.ics", "옮긴 회의");
+        b.finish(actions::REFRESH, &[]);
+        assert_eq!(titles(&b), ["늦은 점심", "옮긴 회의"]);
+        assert!(!b.text("status").contains("전에 읽은"));
+
+        // 구독에서 뺀 주소의 일정은 바로 사라진다.
+        b.0.reconfigure("ds1", &serde_json::json!({ "sources": [file("b.ics")] })).unwrap();
+        assert_eq!(titles(&b), ["늦은 점심"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
