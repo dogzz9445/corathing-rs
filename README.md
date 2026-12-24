@@ -191,6 +191,7 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
 - 입력칸은 모두 `Field` 하나로 적는다: 카드 설정(`options`), 데이터소스 설정(`config_fields`), 항목의 칸(`CollectionInfo::fields`), 할 일의 인자(`ActionInfo::params`).
   예: `Field::number("port", "포트").range(0.0, 65535.0)`, `Field::source("데이터소스", &[])`, `Field::point("point", "보여 줄 값", PointFilter::Any)`.
   범위를 벗어난 숫자는 본체가 막는다. `corathing --describe` 가 모든 위젯·데이터소스와 그 칸을 JSON 으로 낸다.
+- 카드 설정의 참거짓·고르기 칸은 `default_state()` 에 처음 값을 적는다. 고른 적 없는 칸은 카드 설정 창이 그 값으로 보인다.
 - 설정 모양을 바꾸면 `config_version()` 을 하나 올리고 `migrate(옛 버전, 옛 설정)` 으로 한 버전씩 옮긴다 (위젯과 데이터소스 모두).
   옮기지 못했거나 저장된 것이 더 새 버전이면 띄우지 않고, 저장된 내용은 그대로 둔다.
 - 카드 설정이나 붙은 데이터소스가 바뀌면 본체가 `WidgetInstance::with_update` 로 새 상태를 준다. 위젯은 새로 만들어지지 않아서 적던 글이 남는다.

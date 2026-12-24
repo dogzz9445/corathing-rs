@@ -6,7 +6,6 @@ use corathing_sdk::corathing_core::link::{self, DevicePoint, DevicePoints};
 use corathing_sdk::live::{Args, CollectionInfo, Item, LiveState, Value, ValueKind, actions, texts};
 
 use super::common::{arg, new_item_fields};
-use super::link::RESERVED;
 
 /// 장치 포인트 항목 목록의 id.
 pub const POINTS: &str = "points";
@@ -34,7 +33,8 @@ pub fn point_items(defs: &[DevicePoint]) -> Vec<Item> {
 }
 
 /// add / update / remove / duplicate 를 장치 포인트 목록에 한다. 다른 액션이면 None.
-pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Option<Result<(), String>> {
+/// `reserved` 는 그 데이터소스가 스스로 내는 포인트라 쓸 수 없는 id.
+pub fn edit_points(defs: &mut Vec<DevicePoint>, reserved: &[&str], action: &str, args: &Args) -> Option<Result<(), String>> {
     let collection = arg(args, actions::COLLECTION);
     let item = arg(args, actions::ITEM);
     let index = defs.iter().position(|d| d.id == item);
@@ -42,7 +42,7 @@ pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Op
         actions::ADD if collection.is_empty() || collection == POINTS => {
             let mut fields = new_item_fields(args);
             // 항목 목록 위젯은 id 칸에 이름을 적어 보낸다. id 로 쓸 수 없으면 새로 짓는다.
-            let given = fields.remove("id").filter(|id| ids::valid(id) && !RESERVED.contains(&id.as_str()) && defs.iter().all(|d| d.id != *id));
+            let given = fields.remove("id").filter(|id| ids::valid(id) && !reserved.contains(&id.as_str()) && defs.iter().all(|d| d.id != *id));
             let id = given.unwrap_or_else(|| ids::next("point", defs.iter().map(|d| d.id.as_str())));
             let mut d = DevicePoint::new(&id);
             d.apply_fields(&fields).map(|_| defs.push(d))
@@ -59,7 +59,7 @@ pub fn edit_points(defs: &mut Vec<DevicePoint>, action: &str, args: &Args) -> Op
             let mut fields = texts(args);
             fields.remove(actions::ITEM);
             d.apply_fields(&fields).and_then(|_| {
-                if defs.iter().enumerate().any(|(j, o)| j != i && o.id == d.id) || RESERVED.contains(&d.id.as_str()) {
+                if defs.iter().enumerate().any(|(j, o)| j != i && o.id == d.id) || reserved.contains(&d.id.as_str()) {
                     Err(format!("포인트 id '{}' 는 이미 있어요", d.id))
                 } else {
                     defs[i] = d;
@@ -118,17 +118,39 @@ mod tests {
     fn edits_device_points() {
         let mut defs = vec![];
         let add = args(&[(actions::COLLECTION, POINTS), ("name", "새 항목")]);
-        edit_points(&mut defs, actions::ADD, &add).unwrap().unwrap();
+        edit_points(&mut defs, &["status"], actions::ADD, &add).unwrap().unwrap();
         assert_eq!(defs[0].id, "point1");
         assert_eq!(defs[0].name, "");
         let up = args(&[(actions::ITEM, "point1"), ("id", "power"), ("set", "P {value}")]);
-        edit_points(&mut defs, actions::UPDATE, &up).unwrap().unwrap();
+        edit_points(&mut defs, &["status"], actions::UPDATE, &up).unwrap().unwrap();
         assert_eq!(defs[0].id, "power");
         let reserved = args(&[(actions::ITEM, "power"), ("id", "status")]);
-        assert!(edit_points(&mut defs, actions::UPDATE, &reserved).unwrap().is_err());
-        edit_points(&mut defs, actions::DUPLICATE, &args(&[(actions::ITEM, "power")])).unwrap().unwrap();
+        assert!(edit_points(&mut defs, &["status"], actions::UPDATE, &reserved).unwrap().is_err());
+        edit_points(&mut defs, &["status"], actions::DUPLICATE, &args(&[(actions::ITEM, "power")])).unwrap().unwrap();
         assert_eq!(defs.len(), 2);
-        assert!(edit_points(&mut defs, super::super::common::SEND, &Args::new()).is_none());
-        assert!(edit_points(&mut defs, actions::SET, &Args::new()).is_none());
+        assert!(edit_points(&mut defs, &["status"], super::super::common::SEND, &Args::new()).is_none());
+        assert!(edit_points(&mut defs, &["status"], actions::SET, &Args::new()).is_none());
+    }
+
+    /// 값 이름이 겹치면 안 되는 것은 데이터소스마다 다르다.
+    #[test]
+    fn each_kind_keeps_its_own_names() {
+        use super::super::bench::{Bench, failed};
+        use super::super::{http_device::HttpDeviceFactory, link::SocketFactory};
+        let mut http = Bench::new(HttpDeviceFactory, serde_json::json!({}));
+        let mut socket = Bench::new(SocketFactory, serde_json::json!({ "auto_connect": false }));
+        let kinds = [(&mut http, ["online", "status", "response"], ["connected", "received"]), (&mut socket, ["connected", "received", "status"], ["online", "response"])];
+        for (bench, taken, free) in kinds {
+            bench.run(actions::ADD, &[(actions::COLLECTION, POINTS), ("id", taken[0])]);
+            assert_eq!(bench.config()["points"][0]["id"], "point1", "쓸 수 없는 이름이면 새로 짓는다");
+            for id in taken {
+                assert!(failed(bench.run(actions::UPDATE, &[(actions::ITEM, "point1"), ("id", id)])).contains("이미 있어요"), "{id}");
+            }
+            for id in free {
+                let before = bench.config()["points"][0]["id"].as_str().unwrap().to_string();
+                bench.run(actions::UPDATE, &[(actions::ITEM, &before), ("id", id)]);
+                assert_eq!(bench.config()["points"][0]["id"], id);
+            }
+        }
     }
 }

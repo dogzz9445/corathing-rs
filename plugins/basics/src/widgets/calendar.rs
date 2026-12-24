@@ -24,6 +24,9 @@ impl WidgetFactory for CalendarFactory {
     fn default_size(&self) -> (u32, u32) {
         (260, 250)
     }
+    fn default_state(&self) -> Json {
+        serde_json::json!({ "week_start": "sun" })
+    }
     fn options(&self) -> Vec<Field> {
         vec![
             Field::choice("week_start", "한 주의 시작", &[("sun", "일요일"), ("mon", "월요일")]),

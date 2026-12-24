@@ -22,6 +22,9 @@ impl WidgetFactory for TextInputFactory {
     fn default_size(&self) -> (u32, u32) {
         (300, 150)
     }
+    fn default_state(&self) -> Json {
+        serde_json::json!({ "clear": true })
+    }
     fn options(&self) -> Vec<Field> {
         vec![
             Field::text("label", "이름"),

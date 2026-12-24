@@ -22,6 +22,9 @@ impl WidgetFactory for ItemListFactory {
     fn default_size(&self) -> (u32, u32) {
         (320, 220)
     }
+    fn default_state(&self) -> Json {
+        serde_json::json!({ "edit": true })
+    }
     fn options(&self) -> Vec<Field> {
         vec![
             Field::source("데이터소스", &[]),

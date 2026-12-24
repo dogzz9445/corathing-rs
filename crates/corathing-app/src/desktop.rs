@@ -15,16 +15,16 @@ struct TrayReady;
 impl Global for TrayReady {}
 
 /// 본 창을 닫으려 할 때 (앱의 × 버튼, Alt+F4, 작업 표시줄의 닫기).
-/// 트레이가 있으면 창만 감추고 `false`, 없으면 앱을 끝내고 `true` 를 돌려준다.
-pub fn close_main(window: &mut Window, cx: &mut App) -> bool {
+/// 트레이가 있으면 창만 감추고, 없으면 앱을 끝낸다.
+/// 끝낼 때도 창을 따로 닫지 않는다. 먼저 닫으면 화면이 사라져서 마지막에 바뀐 것을 저장하지 못한다.
+pub fn close_main(window: &mut Window, cx: &mut App) {
     if cx.has_global::<TrayReady>() {
         match crate::app_settings::hide(window, cx) {
-            Ok(()) => return false,
+            Ok(()) => return,
             Err(reason) => eprintln!("트레이로 보내기: {reason}"),
         }
     }
     cx.quit();
-    true
 }
 
 #[cfg(windows)]

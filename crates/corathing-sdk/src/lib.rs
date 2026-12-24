@@ -184,7 +184,8 @@ pub trait WidgetFactory: 'static {
     fn default_size(&self) -> (u32, u32) {
         (220, 140)
     }
-    /// 새로 추가할 때의 상태.
+    /// 새로 추가할 때의 상태. 참거짓과 정해진 값 칸은 여기에 처음 값을 적는다.
+    /// 고른 적 없는 칸은 카드 설정 창이 이 값으로 보인다. 적지 않은 참거짓은 "아니요" 로 보인다.
     fn default_state(&self) -> serde_json::Value {
         serde_json::Value::Null
     }

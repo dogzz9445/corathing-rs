@@ -82,6 +82,19 @@ mod tests {
         }
     }
 
+    /// 카드 설정 창은 고른 적 없는 칸에 `default_state` 의 값을 보인다. 없으면 켜져 있어도 "아니요" 로 보인다.
+    #[test]
+    fn every_choice_says_how_it_starts() {
+        for widget in registry().widgets() {
+            let state = widget.default_state();
+            for field in widget.options() {
+                let choices = field.fixed_choices();
+                let starts = state.get(&field.id).is_some_and(|now| choices.iter().any(|(value, _)| value == now));
+                assert!(choices.is_empty() || starts, "{} {}", widget.key(), field.id);
+            }
+        }
+    }
+
     #[test]
     fn default_settings_pass_their_own_fields() {
         for source in registry().data_sources() {

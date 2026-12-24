@@ -41,6 +41,11 @@ struct Saved {
 struct SavedConfigs(HashMap<String, Saved>);
 impl Global for SavedConfigs {}
 
+/// 치는 중이라 아직 데이터소스에 넣지 않은 설정 칸. 창이 닫히거나 앱이 끝나도 잃지 않게 창 밖에 둔다.
+#[derive(Default)]
+struct Waiting(Vec<(String, Field, Json)>);
+impl Global for Waiting {}
+
 struct SecretStore(Secrets);
 impl Global for SecretStore {}
 
@@ -214,6 +219,7 @@ fn restart_with(id: &str, config: &Json, cx: &mut App) {
 }
 
 pub fn remove(id: &str, cx: &mut App) {
+    cx.default_global::<Waiting>().0.retain(|(owner, _, _)| owner != id);
     keeper(cx).remove(id, cx);
     cx.default_global::<Sources>().0.retain(|r| r.id != id);
     cx.default_global::<SavedConfigs>().0.remove(id);
@@ -236,6 +242,20 @@ pub fn config(id: &str, cx: &App) -> Json {
 pub fn config_fields(id: &str, cx: &App) -> Vec<Field> {
     let kind = live::list(cx).into_iter().find(|(i, _, _)| i == id).map(|(_, _, kind)| kind);
     kind.and_then(|kind| registry(cx)?.find_source(&kind).map(|f| f.config_fields())).unwrap_or_default()
+}
+
+/// 고친 칸을 적어 두기만 한다. [`apply_waiting`] 이 넣는다. 같은 칸은 마지막 값만 남는다.
+pub fn put_off(id: &str, field: &Field, value: Json, cx: &mut App) {
+    let waiting = &mut cx.default_global::<Waiting>().0;
+    waiting.retain(|(owner, f, _)| owner != id || f.id != field.id);
+    waiting.push((id.to_string(), field.clone(), value));
+}
+
+/// 적어 둔 칸을 고친 차례대로 모두 넣는다. 넣지 못한 것이 있으면 그 까닭.
+pub fn apply_waiting(cx: &mut App) -> Option<String> {
+    let waiting = std::mem::take(&mut cx.default_global::<Waiting>().0);
+    let problems: Vec<String> = waiting.into_iter().filter_map(|(id, field, value)| set_config_value(&id, &field, value, cx)).collect();
+    (!problems.is_empty()).then(|| problems.join(" / "))
 }
 
 /// 설정 한 칸을 바꾸고 데이터소스에 알린다. 칸의 범위를 벗어났거나 데이터소스가 그 숫자를 받지 않았으면 그렇다고 알려 준다.
@@ -355,7 +375,8 @@ pub(crate) mod tests {
         }
     }
 
-    fn open(cx: &mut App) {
+    /// 숫자·메모·열쇠 칸이 있는 ds1, ds2 와 종류를 모르는 ds3 을 띄운다.
+    pub(crate) fn open(cx: &mut App) {
         let mut registry = Registry::default();
         registry.data_source(Boxes);
         let def = |id: &str, kind: &str| DataSourceDef { id: id.into(), kind: kind.into(), name: id.into(), version: 1, config: json!({ "n": 1.0 }) };
