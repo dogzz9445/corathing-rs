@@ -5,7 +5,7 @@ use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Item, LiveStat
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px};
 use serde_json::Value as Json;
 
 use super::{ItemRow, SourcesView};
@@ -102,7 +102,7 @@ impl Render for SourcesView {
 }
 
 impl SourcesView {
-    fn source_list(&self, p: &Palette, cx: &Context<Self>) -> Div {
+    fn source_list(&self, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let entries = data_sources::described(cx).into_iter().map(|(id, name, kind)| {
             let on = self.selected.as_deref() == Some(id.as_str());
             list_entry(name, kind, on, p)
@@ -125,8 +125,10 @@ impl SourcesView {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.add_source(key, w, cx)))
         });
         div()
+            .id("source-list")
             .w(px(250.0))
             .flex_none()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
