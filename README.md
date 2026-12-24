@@ -144,6 +144,7 @@
 CI 의 `screenshots-linux` 작업도 같은 걸 돌려서 `corathing-screenshots` 아티팩트로 올린다.
 
 `scripts/windows-window-check.ps1` 은 윈도우에서 창을 마우스로 눌러 보며 × → 트레이 → 다시 열기, 옮기기, 최대화, 끝내기를 확인한다.
+`scripts/crash-check.sh`(리눅스)와 `scripts/windows-crash-check.ps1` 은 시험용 플러그인으로 일부러 오류를 내고, 앱이 다시 켜지는지와 자꾸 꺼지면 멈추는지 확인한다.
 CI 의 `windows` 작업이 묶음을 만든 뒤 돌리고, 캡처를 `corathing-window-check` 아티팩트로 올린다.
 
 ## 구조
@@ -161,6 +162,7 @@ crates/corathing-app             본체 (실행 파일 corathing)
   src/host.rs, notices.rs        본체가 하는 일을 받는 데이터소스 `host`, 알림 창
   src/commands.rs                버튼과 단축키가 시키는 일. 고르는 칸은 command_editor.rs
   src/hotkeys.rs, desktop.rs     단축키 목록, 윈도우에 거는 일과 트레이
+  src/restart.rs                 오류로 꺼지면 앱을 다시 켜기
   src/picks.rs                   데이터소스와 그 안의 값·할 일·목록을 고르는 칸의 고를 것들
   src/settings_view.rs           설정창
   src/sources_view/              데이터소스 창 (mod 는 상태, render 는 그리기)
@@ -168,6 +170,7 @@ crates/corathing-app             본체 (실행 파일 corathing)
 plugins/basics                   기본 위젯·데이터소스 플러그인
   src/widgets/                   위젯. 파일 하나가 위젯 하나, 같이 쓰는 것은 common.rs
   src/sources/                   데이터소스. 파일이나 폴더 하나가 종류 하나, 같이 쓰는 것은 common.rs
+plugins/crash-test               일부러 오류를 내는 시험용 플러그인. 받아 가는 빌드에는 없다
 scripts/screenshot.sh            리눅스 가상 화면에서 화면 찍기
 scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
 ```
@@ -182,7 +185,8 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
 - 본체는 `corathing_abi_line` 을 먼저 불러 `플러그인 규약|rustc|SDK|gpui-kit` 이 하나라도 다르면 불러오지 않는다.
   SDK 는 버전 번호에 SDK·core·runtime 소스와 `Cargo.lock` 의 지문을 붙여 비교한다. 그래서 SDK 를 조금이라도 고치면 플러그인도 다시 빌드해야 한다.
 - 데이터소스의 코드는 어디서 panic 이 나도(뒤에서 하는 `Cx::work` 까지) 그 데이터소스만 멈춘다. 위젯은 만들고 그리고 저장하는 함수의 panic 을 잡아 그 카드만 멈춘다. 둘 다 "다시 켜기" 로 되살린다.
-  위젯에서 버튼을 눌렀을 때 도는 함수와 `cx.spawn` 으로 띄운 일, 그림을 직접 칠하는 함수의 panic 은 아직 잡지 못해 앱이 꺼진다.
+  위젯에서 버튼을 눌렀을 때 도는 함수와 `cx.spawn` 으로 띄운 일, 그림을 직접 칠하는 함수의 panic 은 잡을 자리가 없어서 앱이 꺼졌다가 스스로 다시 켜진다. 저장은 2초마다 하므로 그 뒤에 바뀐 것은 사라진다.
+  켜고 10초 안에 또 꺼지거나, 한 시간에 세 번 다시 켠 뒤에 또 꺼지면 켜지 않고 까닭만 알린다.
 - 불러온 플러그인은 내리지 않는다(끄기·지우기는 재시작 후).
 - 위젯은 바뀌지 않는 key(`basics.memo`)로 보드 파일에 저장된다. 모르는 key 는 건너뛰고 상태는 지우지 않는다.
 - 규약 버전 5: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.

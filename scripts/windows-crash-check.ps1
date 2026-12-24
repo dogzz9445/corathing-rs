@@ -1,0 +1,104 @@
+# 윈도우에서 일부러 오류를 내고, 앱이 다시 켜지는지와 자꾸 꺼지면 멈추는지 본다.
+#   pwsh scripts/windows-crash-check.ps1 <corathing.exe 가 있는 폴더> <corathing_crash_test.dll> <캡처 폴더>
+# 앱을 다른 폴더에 복사하고 그 plugins 폴더에만 시험용 플러그인을 넣는다. 받아 갈 빌드에는 들어가지 않는다.
+param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Plugin, [Parameter(Mandatory)][string]$Out)
+$ErrorActionPreference = "Stop"
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class C {
+  public struct POINT { public int X, Y; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+}
+"@
+[C]::SetProcessDPIAware() | Out-Null
+$script:failed = 0
+function Check($name, $ok) { if ($ok) { "통과  $name" } else { "실패  $name"; $script:failed++ } }
+function Wait-For([scriptblock]$cond, $seconds = 10) {
+  for ($i = 0; $i -lt $seconds * 10; $i++) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 100 }
+  return $false
+}
+function Shot($name) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $bmp.Save((Join-Path $Out "$name.png")); $g.Dispose(); $bmp.Dispose()
+}
+function Click($h, $x, $y) {
+  $p = New-Object C+POINT; $p.X = $x; $p.Y = $y
+  [C]::ClientToScreen($h, [ref]$p) | Out-Null
+  [C]::SetCursorPos($p.X, $p.Y) | Out-Null
+  [C]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  [C]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [C]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+function Main { [C]::FindWindowW([NullString]::Value, "Corathing") }
+function Running { @(Get-Process corathing -ErrorAction SilentlyContinue) }
+function Stop-All { Running | Stop-Process -Force; Wait-For { (Running).Count -eq 0 } 10 | Out-Null }
+
+$dir = Join-Path ([System.IO.Path]::GetTempPath()) ("corathing-crash-" + [guid]::NewGuid())
+Copy-Item $App $dir -Recurse
+Copy-Item $Plugin (Join-Path $dir "plugins/corathing_plugin_crash_test.dll")
+$exe = Join-Path $dir "corathing.exe"
+$template = Get-Content (Join-Path $PSScriptRoot "sim/crash.json") -Raw
+function Open-With($when) {
+  $env:CORATHING_HOME = Join-Path $dir "home-$when"
+  New-Item -ItemType Directory -Path $env:CORATHING_HOME | Out-Null
+  $script:file = Join-Path $env:CORATHING_HOME "workspace.json"
+  $template.Replace("WHEN", $when) | Set-Content $file
+  $script:log = Join-Path $Out "$when.log"
+  $script:app = Start-Process $exe -PassThru -RedirectStandardError $log
+}
+
+try {
+  foreach ($when in "click", "spawn", "paint", "later") {
+    Open-With $when
+    if (-not (Wait-For { [C]::IsWindowVisible((Main)) } 30)) { Check "$when`: 창이 뜬다" $false; Get-Content $log; Stop-All; continue }
+    Start-Sleep 2
+    $main = Main
+    [C]::SetWindowPos($main, [IntPtr]::Zero, 20, 40, 960, 600, 0x14) | Out-Null
+    Start-Sleep 1
+    Click $main 108 260
+    Start-Sleep -Milliseconds 500
+    [System.Windows.Forms.SendKeys]::SendWait("kept$when")
+    Start-Sleep 3  # 2초마다 저장한다
+    Shot "crash-$when-1"
+    Click $main 478 260
+    if ($when -eq "later") { [C]::PostMessageW($main, 0x112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null }  # 트레이로 보낸다
+    Check "$when`: 오류로 꺼진다" ($app.WaitForExit(15000))
+    Check "$when`: 다시 켜진다" (Wait-For { $h = Main; $h -ne [IntPtr]::Zero -and [C]::Pid($h) -ne $app.Id } 30)
+    Start-Sleep 4
+    Shot "crash-$when-2"
+    Check "$when`: 앱이 하나만 돌고 있다" ((Running).Count -eq 1)
+    if ($when -eq "later") { Check "later: 트레이에 있던 앱은 트레이로 돌아간다" (-not [C]::IsWindowVisible((Main))) }
+    else { Check "$when`: 창이 보인다" ([C]::IsWindowVisible((Main))) }
+    Check "$when`: 저장한 것이 남아 있다" ((Get-Content $file -Raw).Contains("kept$when"))
+    Stop-All
+  }
+
+  # 켤 때마다 오류가 나면 한 번만 다시 켜 보고, 까닭을 알리는 창만 남는다.
+  Open-With "start"
+  Check "start: 멈추고 까닭을 알린다" (Wait-For { [C]::FindWindowW([NullString]::Value, "Corathing 오류") -ne [IntPtr]::Zero } 60)
+  Start-Sleep 1
+  Shot "crash-start"
+  Check "start: 본 창은 없다" ((Main) -eq [IntPtr]::Zero)
+  Check "start: 다시 켜 본 것은 한 번" (@(Select-String -Path $log -Pattern "꺼져서 다시 켠다" -Encoding utf8).Count -eq 1)
+  [C]::PostMessageW([C]::FindWindowW([NullString]::Value, "Corathing 오류"), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Check "start: 알림을 닫으면 아무것도 남지 않는다" (Wait-For { (Running).Count -eq 0 } 10)
+} finally {
+  Stop-All
+  Get-ChildItem $Out -Filter *.log | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName }
+}
+"실패 $script:failed 건"
+exit $(if ($script:failed) { 1 } else { 0 })

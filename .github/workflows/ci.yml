@@ -31,6 +31,7 @@ jobs:
       # 플러그인 테스트는 GPUI 를 링크하므로 시스템 패키지가 있는 이 작업에서 돌린다.
       - run: cargo test -p corathing-sdk -p corathing-app -p corathing-plugin-basics
       - run: scripts/screenshot.sh dist/screenshots
+      - run: scripts/crash-check.sh dist/screenshots/crash
       - uses: actions/upload-artifact@v7
         with:
           name: corathing-screenshots
@@ -83,6 +84,9 @@ jobs:
       - name: Click the window (close to tray, move, maximize, quit)
         shell: pwsh
         run: scripts/windows-window-check.ps1 dist/corathing/corathing.exe dist/window-check
+      - name: Crash on purpose (restart, stop when it keeps crashing)
+        shell: pwsh
+        run: scripts/windows-crash-check.ps1 dist/corathing target/release/corathing_crash_test.dll dist/window-check
       - uses: actions/upload-artifact@v7
         if: always()
         with:
