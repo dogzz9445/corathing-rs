@@ -51,8 +51,8 @@ impl DataSourceFactory for SystemFactory {
             Field::number("history", "그래프에 남길 개수").hint("10 ~ 600"),
         ]
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(SystemSource { config: limited(first_config(config)), sampler: Arc::new(Mutex::new(Sampler::new())) }))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(SystemSource { config: limited(first_config(config)), sampler: Arc::new(Mutex::new(Sampler::new())) })
     }
 }
 

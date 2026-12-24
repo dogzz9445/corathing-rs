@@ -97,8 +97,8 @@ impl DataSourceFactory for ObsFactory {
             Field::number("poll_seconds", "방송 시간 읽는 간격 (초)"),
         ]
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(ObsSource::new(config, Arc::new(worker))))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(ObsSource::new(config, Arc::new(worker)))
     }
 }
 

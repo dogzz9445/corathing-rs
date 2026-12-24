@@ -25,8 +25,8 @@ impl DataSourceFactory for VariablesFactory {
     fn default_config(&self) -> Json {
         serde_json::to_value(Variables::default()).unwrap_or_default()
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(VariablesSource { data: first_config(config) }))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(VariablesSource { data: first_config(config) })
     }
 }
 

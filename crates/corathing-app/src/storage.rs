@@ -174,9 +174,9 @@ impl Sealer for System {
 
 #[cfg(test)]
 mod tests {
-    use corathing_sdk::live::{DataSource, DataSourceFactory, Hub};
     use corathing_sdk::Field;
-    use gpui_kit::{App, Entity};
+    use corathing_sdk::corathing_runtime::Source;
+    use corathing_sdk::live::DataSourceFactory;
     use serde_json::json;
 
     use super::*;
@@ -193,7 +193,7 @@ mod tests {
         fn config_fields(&self) -> Vec<Field> {
             vec![Field::text("host", "주소"), Field::secret("password", "비밀번호")]
         }
-        fn create(&self, _: &Json, _: Entity<Hub>, _: &mut App) -> Box<dyn DataSource> {
+        fn source(&self, _: &Json) -> Box<dyn Source> {
             unreachable!("띄우지 않는다")
         }
     }

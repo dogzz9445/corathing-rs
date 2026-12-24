@@ -21,7 +21,7 @@ pub const START: i64 = 1_766_448_000;
 
 impl Bench {
     pub fn new(factory: impl DataSourceFactory, config: Json) -> Self {
-        Self::with(factory.source(&config).expect("런타임에서 도는 종류"))
+        Self::with(factory.source(&config))
     }
 
     pub fn with(source: Box<dyn Source>) -> Self {

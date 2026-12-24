@@ -114,8 +114,8 @@ impl DataSourceFactory for SocketFactory {
         f.extend(common_fields());
         f
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(LinkSource::new(parse_socket, config)))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(LinkSource::new(parse_socket, config))
     }
 }
 
@@ -158,8 +158,8 @@ impl DataSourceFactory for SerialFactory {
         f.extend(common_fields());
         f
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(LinkSource::new(parse_serial, config)))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(LinkSource::new(parse_serial, config))
     }
 }
 

@@ -63,8 +63,8 @@ impl DataSourceFactory for NetProfilesFactory {
     fn config_fields(&self) -> Vec<Field> {
         vec![Field::text("default_adapter", "기본 어댑터").hint("예: 이더넷, Wi-Fi. 비우면 인터넷에 연결된 어댑터")]
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(NetSource { config: first_config(config), adapters: Vec::new(), jobs: HashMap::new(), last_job: 0 }))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(NetSource { config: first_config(config), adapters: Vec::new(), jobs: HashMap::new(), last_job: 0 })
     }
 }
 

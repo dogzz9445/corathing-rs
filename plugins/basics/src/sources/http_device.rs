@@ -65,8 +65,8 @@ impl DataSourceFactory for HttpDeviceFactory {
             Field::number("history", "그래프에 남길 개수"),
         ]
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(HttpDeviceSource { config: first_config(config), devices: DevicePoints::default(), talks: HashMap::new(), last_talk: 0, poll: None }))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(HttpDeviceSource { config: first_config(config), devices: DevicePoints::default(), talks: HashMap::new(), last_talk: 0, poll: None })
     }
 }
 
