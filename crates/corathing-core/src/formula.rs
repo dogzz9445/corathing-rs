@@ -5,6 +5,8 @@
 //! - 글은 `"…"` 나 `'…'`, 참거짓은 `true false 참 거짓`. 글에 `+` 를 하면 이어 붙인다.
 //! - 함수: [`FUNCTIONS`]. 참거짓은 셈에서 1 과 0 이고, 숫자는 논리에서 0 만 거짓이다.
 
+use std::ops::Range;
+
 use crate::live::{Value, ValueKind, format_at};
 
 /// (이름, 가장 적은 인자 수, 가장 많은 인자 수).
@@ -27,6 +29,26 @@ pub fn valid_name(name: &str) -> bool {
 
 fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// 식에 나오는 이름 `from` 을 `to` 로 바꾼 식. 따옴표 안의 글과 같은 이름의 함수는 그대로 둔다. 적다 만 식도 된다.
+/// 바꿀 것이 없거나, `to` 라는 이름이 이미 나와서 둘을 가릴 수 없게 되면 None.
+pub fn rename(text: &str, from: &str, to: &str) -> Option<String> {
+    let tokens = placed_tokens(text).ok()?;
+    let is_called = |i: usize| tokens.get(i + 1).is_some_and(|(next, _)| *next == Token::Open);
+    let places = |wanted: &str| -> Vec<Range<usize>> {
+        let named = tokens.iter().enumerate().filter(|(i, (token, _))| matches!(token, Token::Name(name) if name == wanted) && !is_called(*i));
+        named.map(|(_, (_, place))| place.clone()).collect()
+    };
+    let found = places(from);
+    if found.is_empty() || !places(to).is_empty() {
+        return None;
+    }
+    let mut out = text.to_string();
+    for place in found.into_iter().rev() {
+        out.replace_range(place, to);
+    }
+    Some(out)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -293,6 +315,11 @@ const OPS: [(&str, Op); 17] = [
 ];
 
 fn tokens(text: &str) -> Result<Vec<Token>, String> {
+    Ok(placed_tokens(text)?.into_iter().map(|(token, _)| token).collect())
+}
+
+/// 조각마다 식의 어느 자리에 있는지도 준다.
+fn placed_tokens(text: &str) -> Result<Vec<(Token, Range<usize>)>, String> {
     let mut out = Vec::new();
     let mut rest = text.trim_start();
     while let Some(c) = rest.chars().next() {
@@ -318,7 +345,8 @@ fn tokens(text: &str) -> Result<Vec<Token>, String> {
             };
             (token, c.len_utf8())
         };
-        out.push(token);
+        let start = text.len() - rest.len();
+        out.push((token, start..start + length));
         rest = rest[length..].trim_start();
     }
     Ok(out)
@@ -557,6 +585,18 @@ mod tests {
     fn nothing_in_nothing_out() {
         assert_eq!(run("없음 + a"), Ok(Value::Empty));
         assert_eq!(run("if(켬, a, 없음)"), Ok(Value::Empty));
+    }
+
+    #[test]
+    fn renames_only_the_name_itself() {
+        let to_temperature = |text: &str| rename(text, "a", "온도");
+        assert_eq!(to_temperature(" (a + b)/2 -a").unwrap(), " (온도 + b)/2 -온도");
+        assert_eq!(to_temperature("if(a > 1, 'a', \"a b\") + ab + a1").unwrap(), "if(온도 > 1, 'a', \"a b\") + ab + a1");
+        assert_eq!(rename("max(max, 1) + 2max", "max", "가장").unwrap(), "max(가장, 1) + 2가장");
+        assert_eq!(to_temperature("a *").unwrap(), "온도 *", "적다 만 식");
+        assert_eq!(to_temperature("b + 1"), None);
+        assert_eq!(to_temperature("a + 온도"), None, "둘이 섞이면 되돌릴 수 없다");
+        assert_eq!(to_temperature("a + 'b"), None);
     }
 
     #[test]

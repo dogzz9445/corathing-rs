@@ -1,11 +1,11 @@
 //! 계산 데이터소스: 다른 데이터소스의 값을 골라 식으로 잇는다. 식의 규칙은 `corathing_core::formula` 에 있다.
 //!
-//! - "쓸 값": 식에서 부를 이름과, 어느 데이터소스의 어느 값인지.
+//! - "쓸 값": 식에서 부를 이름과, 어느 데이터소스의 어느 값인지. 이름을 바꾸면 식에 적힌 것도 따라 바뀐다.
 //! - "계산": 식 하나가 포인트 하나가 된다. 식에 나온 값이 하나라도 지금 값이 아니면(끊김, 읽기 실패) 결과도 옛 값이 된다.
 
 use std::collections::{BTreeMap, HashMap};
 
-use corathing_sdk::corathing_core::formula::{Formula, valid_name};
+use corathing_sdk::corathing_core::formula::{self, Formula, valid_name};
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::corathing_runtime::{Cx, Inputs, PointRef, Reply, Source};
 use corathing_sdk::live::{Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Texts, Value, ValueKind, actions, texts};
@@ -270,7 +270,13 @@ impl CalcSource {
         match index {
             Found::Input(index) => {
                 if let Some(id) = fields.get("id") {
-                    self.config.inputs[index].id = self.free_name(id.trim(), Some(index))?;
+                    let name = self.free_name(id.trim(), Some(index))?;
+                    let old = std::mem::replace(&mut self.config.inputs[index].id, name.clone());
+                    for result in &mut self.config.results {
+                        if let Some(formula) = formula::rename(&result.formula, &old, &name) {
+                            result.formula = formula;
+                        }
+                    }
                 }
                 self.config.inputs[index].apply(&fields);
             }
@@ -556,6 +562,22 @@ mod tests {
         assert_eq!(b.run(actions::REMOVE, &[(actions::COLLECTION, INPUTS), (actions::ITEM, "온도")]), DONE);
         assert_eq!(b.run(actions::REMOVE, &[(actions::COLLECTION, RESULTS), (actions::ITEM, "calc1")]), DONE);
         assert_eq!((b.titles(INPUTS), b.value("calc1")), (vec!["b".to_string()], None));
+    }
+
+    #[test]
+    fn formulas_follow_a_renamed_input() {
+        let mut b = joined(&["(a + b) / 2", "a *", "b", "a + 온"]);
+        send(&mut b, "ds2", "on", "20");
+        send(&mut b, "ds3", "on", "30");
+        // 이름 칸은 한 글자 칠 때마다 바뀐다.
+        for (from, to) in [("a", "온"), ("온", "온도")] {
+            assert_eq!(update(&mut b, INPUTS, from, "id", to), DONE);
+        }
+        let formulas: Vec<Json> = b.config()["results"].as_array().unwrap().iter().map(|r| r["formula"].clone()).collect();
+        assert_eq!(formulas, ["(온도 + b) / 2", "온도 *", "b", "a + 온도"], "없는 이름과 섞일 식은 그대로 둔다");
+        assert_eq!((b.text("calc1"), b.stale("calc1")), ("25".into(), false));
+        failed(update(&mut b, INPUTS, "온도", "id", "b"));
+        assert_eq!(b.config()["results"][0]["formula"], "(온도 + b) / 2", "바꾸지 못했으면 식도 그대로다");
     }
 
     #[test]

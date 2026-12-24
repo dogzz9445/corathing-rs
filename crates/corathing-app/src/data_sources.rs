@@ -287,7 +287,7 @@ pub fn described(cx: &App) -> Vec<(String, String, String)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use corathing_sdk::corathing_core::datasource::DataSourceDef;
     use corathing_sdk::corathing_runtime::{Cx, Reply};
     use corathing_sdk::live::{Args, DataSourceFactory, Value, actions, args_from_json};
@@ -344,7 +344,8 @@ mod tests {
         }
     }
 
-    struct Plain;
+    /// 잠그지 않는 비밀 값 저장소.
+    pub(crate) struct Plain;
     impl corathing_sdk::corathing_core::secrets::Sealer for Plain {
         fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
             Ok(plain.to_vec())

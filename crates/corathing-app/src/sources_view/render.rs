@@ -352,8 +352,8 @@ impl SourcesView {
             } else if picks::is_picked(field) {
                 let pick = self.pick_button(collection, row, item, field, p, cx);
                 line = line.child(cell(div().flex().child(pick).into_any_element(), &field.name));
-            } else if let Some((_, state)) = row.inputs.iter().find(|(f, _)| *f == field.id) {
-                line = line.child(cell(input(state).into_any_element(), &field.name));
+            } else if let Some(typed) = row.inputs.iter().find(|i| i.field == field.id) {
+                line = line.child(cell(input(&typed.input).into_any_element(), &field.name));
             }
         }
         let this_item = || live::args(&[(actions::COLLECTION, &collection.id), (actions::ITEM, &row.item)]);
