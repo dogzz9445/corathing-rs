@@ -105,9 +105,7 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
         host::install(cx);
 
         let bounds = app_settings::startup_bounds(&workspace.settings, cx);
-        let mut options = chrome::window_options(bounds, "Corathing");
-        // GPUI 는 창을 조금 뒤에 보인다. 트레이로 돌아갈 창을 보이게 만들면, 감춘 뒤에 다시 나타날 수 있다.
-        options.show = !crash.as_ref().is_some_and(|c| c.in_tray);
+        let options = chrome::window_options(bounds, "Corathing");
         let task = gpui_kit::open_window(options, cx, move |window, cx| {
             window.on_window_should_close(cx, |window, cx| {
                 desktop::close_main(window, cx);
@@ -132,11 +130,7 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
                 desktop::install(cx);
                 if let Some(crash) = crash {
                     if crash.in_tray {
-                        let _ = window.update(cx, |_, w, cx| {
-                            if !desktop::send_to_tray(w, cx) {
-                                w.activate_window();
-                            }
-                        });
+                        let _ = window.update(cx, |_, w, cx| desktop::send_to_tray(w, cx));
                     }
                     notices::show("오류가 나서 앱을 다시 켰어요. 까닭은 창 아래에 적어 뒀어요.".into(), cx);
                 }
