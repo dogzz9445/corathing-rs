@@ -1,23 +1,26 @@
-//! 설정창: 창 자리(켤 때 자리, 크기, 항상 위)와 빠른 실행 바(자리, 버튼 목록).
+//! 설정창: 창 자리(켤 때 자리, 크기, 항상 위), 빠른 실행 바(자리, 버튼 목록), 단축키.
 //! 바꾸면 바로 전역 설정에 들어가고, 본 창이 2초마다 workspace.json 에 저장한다.
 
-use corathing_sdk::corathing_core::quick::{QuickAction, QuickKind};
+use corathing_sdk::corathing_core::live::host;
+use corathing_sdk::corathing_core::quick::{Hotkey, Kept, Keys, QuickButton, SavedCommand};
 use corathing_sdk::corathing_core::settings::{BarPosition, Placement};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, Global, Hsla, MouseButton, MouseDownEvent, SharedString,
-    Window, div, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, Div, Entity, FocusHandle, Global, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    SharedString, Window, div, px, size,
 };
 
 use crate::app_settings;
-use crate::quick_bar::QuickActions;
-use crate::ui::{Palette, panel, pill, quick_kind_label};
+use crate::command_editor::{self, CommandEditor};
+use crate::hotkeys::{self, Hotkeys, Paused};
+use crate::quick_bar::{self, QuickButtons};
+use crate::ui::{Palette, panel, pill};
 
-/// 쉽게 고를 수 있게 버튼 수를 묶어 둔다 (한 줄 10개 × 2줄).
-const MAX_ACTIONS: usize = 20;
+/// 쉽게 고를 수 있게 버튼 수를 묶어 둔다 (한 줄 10개 × 2줄). 단축키도 같은 수까지.
+const MAX_ROWS: usize = 20;
 
 /// 본 창. "지금 적용" 이 옮길 창.
 pub struct MainWindow(pub AnyWindowHandle);
@@ -44,37 +47,26 @@ pub fn open(cx: &mut App) {
     .detach();
 }
 
-struct Row {
-    action: QuickAction,
-    label: Entity<InputState>,
-    target: Entity<InputState>,
+/// 버튼이나 단축키 한 줄. 모르는 줄은 고칠 수 없고 옮기고 지울 수만 있다.
+struct Row<T> {
+    kept: Kept<T>,
+    editor: Option<Entity<CommandEditor>>,
+}
+
+struct ButtonRow {
+    row: Row<QuickButton>,
+    label: Option<Entity<InputState>>,
 }
 
 pub struct SettingsView {
     width: Entity<InputState>,
     height: Entity<InputState>,
-    rows: Vec<Row>,
+    buttons: Vec<ButtonRow>,
+    hotkeys: Vec<Row<Hotkey>>,
+    /// 새 단축키를 누르기를 기다리는 줄.
+    recording: Option<usize>,
+    record_focus: FocusHandle,
     message: Option<SharedString>,
-}
-
-fn next_kind(kind: QuickKind) -> QuickKind {
-    match kind {
-        QuickKind::Folder => QuickKind::File,
-        QuickKind::File => QuickKind::Link,
-        QuickKind::Link => QuickKind::App,
-        QuickKind::App => QuickKind::Copy,
-        QuickKind::Copy => QuickKind::Folder,
-    }
-}
-
-fn target_hint(kind: QuickKind) -> &'static str {
-    match kind {
-        QuickKind::Link => "https://…",
-        QuickKind::File => "열 파일 경로",
-        QuickKind::Folder => "열 폴더 경로",
-        QuickKind::App => "실행 파일 (예: notepad.exe)",
-        QuickKind::Copy => "복사할 글",
-    }
 }
 
 impl SettingsView {
@@ -83,9 +75,15 @@ impl SettingsView {
         let prefs = app_settings::get(cx).window;
         let width = Self::number_input(prefs.width, window, cx);
         let height = Self::number_input(prefs.height, window, cx);
-        let actions = cx.try_global::<QuickActions>().map(|a| a.0.clone()).unwrap_or_default();
-        let rows = actions.into_iter().map(|a| Self::make_row(a, window, cx)).collect();
-        Self { width, height, rows, message: None }
+        let buttons = cx.try_global::<QuickButtons>().map(|b| b.0.clone()).unwrap_or_default();
+        let buttons = buttons.into_iter().map(|b| Self::button_row(b, window, cx)).collect();
+        let hotkeys = hotkeys::list(cx).into_iter().map(|h| Self::hotkey_row(h, window, cx)).collect();
+        let record_focus = cx.focus_handle();
+        cx.on_blur(&record_focus, window, |this, _, cx| this.stop_recording(cx)).detach();
+        // 누르기를 기다리다 창을 닫아도 단축키가 다시 듣게 한다.
+        cx.on_release(|_, cx| cx.set_global(Paused(false))).detach();
+        cx.observe_global::<hotkeys::Refused>(|_, cx| cx.notify()).detach();
+        Self { width, height, buttons, hotkeys, recording: None, record_focus, message: None }
     }
 
     fn number_input(value: f32, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
@@ -99,20 +97,28 @@ impl SettingsView {
         input
     }
 
-    fn make_row(action: QuickAction, window: &mut Window, cx: &mut Context<Self>) -> Row {
-        let label = cx.new(|cx| InputState::new(window, cx).placeholder("이름").default_value(action.label.clone()));
-        let target = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(target_hint(action.kind)).default_value(action.target.clone())
-        });
-        for input in [&label, &target] {
-            cx.subscribe_in(input, window, |this, _, event: &InputEvent, _window, cx| {
-                if let InputEvent::Change = event {
-                    this.store_actions(cx);
-                }
-            })
-            .detach();
-        }
-        Row { action, label, target }
+    fn editor(command: SavedCommand, label: Option<Entity<InputState>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<CommandEditor> {
+        let editor = cx.new(|cx| CommandEditor::new(command, label, window, cx));
+        cx.subscribe(&editor, |this, _, _: &command_editor::Changed, cx| this.store_rows(cx)).detach();
+        editor
+    }
+
+    fn button_row(kept: Kept<QuickButton>, window: &mut Window, cx: &mut Context<Self>) -> ButtonRow {
+        let Some(button) = kept.known().cloned() else { return ButtonRow { row: Row { kept, editor: None }, label: None } };
+        let label = cx.new(|cx| InputState::new(window, cx).placeholder("이름").default_value(button.label));
+        cx.subscribe_in(&label, window, |this, _, event: &InputEvent, _window, cx| {
+            if let InputEvent::Change = event {
+                this.store_rows(cx);
+            }
+        })
+        .detach();
+        let editor = Self::editor(button.command, Some(label.clone()), window, cx);
+        ButtonRow { row: Row { kept, editor: Some(editor) }, label: Some(label) }
+    }
+
+    fn hotkey_row(kept: Kept<Hotkey>, window: &mut Window, cx: &mut Context<Self>) -> Row<Hotkey> {
+        let editor = kept.known().map(|h| h.command.clone()).map(|command| Self::editor(command, None, window, cx));
+        Row { kept, editor }
     }
 
     fn store_size(&mut self, cx: &mut Context<Self>) {
@@ -128,14 +134,21 @@ impl SettingsView {
         });
     }
 
-    /// 입력칸 내용을 버튼 목록에 옮기고 전역에 넣는다.
-    fn store_actions(&mut self, cx: &mut Context<Self>) {
-        for row in &mut self.rows {
-            row.action.label = row.label.read(cx).value().to_string();
-            row.action.target = row.target.read(cx).value().to_string();
+    /// 칸에 적힌 것을 버튼과 단축키 목록에 옮기고 전역에 넣는다.
+    fn store_rows(&mut self, cx: &mut Context<Self>) {
+        for ButtonRow { row, label } in &mut self.buttons {
+            if let (Kept::Known(button), Some(editor), Some(label)) = (&mut row.kept, &row.editor, label) {
+                button.label = label.read(cx).value().to_string();
+                button.command = editor.read(cx).command().clone();
+            }
         }
-        let actions = self.rows.iter().map(|r| r.action.clone()).collect();
-        cx.set_global(QuickActions(actions));
+        for row in &mut self.hotkeys {
+            if let (Kept::Known(hotkey), Some(editor)) = (&mut row.kept, &row.editor) {
+                hotkey.command = editor.read(cx).command().clone();
+            }
+        }
+        cx.set_global(QuickButtons(self.buttons.iter().map(|b| b.row.kept.clone()).collect()));
+        cx.set_global(Hotkeys(self.hotkeys.iter().map(|h| h.kept.clone()).collect()));
         cx.notify();
     }
 
@@ -158,39 +171,145 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rows.len() >= MAX_ACTIONS {
-            self.message = Some(format!("버튼은 {MAX_ACTIONS}개까지예요").into());
-        } else {
-            let action = QuickAction { label: "새 버튼".into(), kind: QuickKind::Link, target: String::new(), args: String::new() };
-            let row = Self::make_row(action, window, cx);
-            self.rows.push(row);
+    fn is_full(&mut self, count: usize, what: &str) -> bool {
+        if count >= MAX_ROWS {
+            self.message = Some(format!("{what} {MAX_ROWS}개까지예요").into());
         }
-        self.store_actions(cx);
+        count >= MAX_ROWS
     }
 
-    fn remove_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.rows.len() {
-            self.rows.remove(index);
+    fn add_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_full(self.buttons.len(), "버튼은") {
+            let button = QuickButton::new("새 버튼", SavedCommand::host(host::OPEN, &[]));
+            self.buttons.push(Self::button_row(Kept::Known(button), window, cx));
         }
-        self.store_actions(cx);
+        self.store_rows(cx);
     }
 
-    fn move_row(&mut self, index: usize, up: bool, cx: &mut Context<Self>) {
+    fn add_hotkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_full(self.hotkeys.len(), "단축키는") {
+            let hotkey = Hotkey::new("", SavedCommand::host(host::OPEN, &[]));
+            self.hotkeys.push(Self::hotkey_row(Kept::Known(hotkey), window, cx));
+            self.record(self.hotkeys.len() - 1, window, cx);
+        }
+        self.store_rows(cx);
+    }
+
+    fn remove_button(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.buttons.len() {
+            self.buttons.remove(index);
+        }
+        self.store_rows(cx);
+    }
+
+    fn remove_hotkey(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.stop_recording(cx);
+        if index < self.hotkeys.len() {
+            self.hotkeys.remove(index);
+        }
+        self.store_rows(cx);
+    }
+
+    fn move_button(&mut self, index: usize, up: bool, cx: &mut Context<Self>) {
         let other = if up { index.checked_sub(1) } else { Some(index + 1) };
-        if let Some(other) = other.filter(|&o| o < self.rows.len()) {
-            self.rows.swap(index, other);
+        if let Some(other) = other.filter(|&o| o < self.buttons.len()) {
+            self.buttons.swap(index, other);
         }
-        self.store_actions(cx);
+        self.store_rows(cx);
     }
 
-    fn cycle_kind(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get_mut(index) {
-            row.action.kind = next_kind(row.action.kind);
-            let hint = target_hint(row.action.kind);
-            row.target.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+    /// 이 줄의 단축키를 새로 누르기를 기다린다.
+    fn record(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording = Some(index);
+        cx.set_global(Paused(true));
+        window.focus(&self.record_focus, cx);
+        cx.notify();
+    }
+
+    fn stop_recording(&mut self, cx: &mut Context<Self>) {
+        if self.recording.take().is_some() {
+            cx.set_global(Paused(false));
+            cx.notify();
         }
-        self.store_actions(cx);
+    }
+
+    /// 기다리던 줄에 누른 단축키를 넣는다. 쓸 수 없는 것이면 까닭을 보이고 계속 기다린다.
+    fn pressed(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(index) = self.recording else { return };
+        cx.stop_propagation();
+        let (held, key) = (event.keystroke.modifiers, event.keystroke.key.as_str());
+        if key == "escape" {
+            return self.stop_recording(cx);
+        }
+        match Keys::new(held.control, held.alt, held.shift, held.platform, key) {
+            Ok(keys) => {
+                if let Some(Row { kept: Kept::Known(hotkey), .. }) = self.hotkeys.get_mut(index) {
+                    hotkey.keys = keys.to_string();
+                }
+                self.message = None;
+                self.stop_recording(cx);
+                self.store_rows(cx);
+            }
+            Err(problem) => {
+                self.message = Some(problem.into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// 버튼 한 줄: 번호, 시킬 일, 옮기기와 지우기.
+    fn button_line(&self, i: usize, ButtonRow { row, .. }: &ButtonRow, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let number = if i < 10 { format!("{}", (i + 1) % 10) } else { "·".into() };
+        let button = |label: &'static str| small_button(label, p.border);
+        line()
+            .child(div().w(px(14.0)).pt_1p5().text_xs().text_color(p.muted).child(number))
+            .child(what(&row.editor, quick_bar::UNKNOWN, p))
+            .child(button("↑").on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.move_button(i, true, cx))))
+            .child(button("↓").on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.move_button(i, false, cx))))
+            .child(button("×").on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.remove_button(i, cx))))
+            .into_any_element()
+    }
+
+    /// 단축키 한 줄: 누르는 키, 시킬 일, 지우기. 쓸 수 없으면 아래에 까닭.
+    fn hotkey_line(&self, i: usize, row: &Row<Hotkey>, problem: Option<String>, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let recording = self.recording == Some(i);
+        let keys = row.kept.known().map(|hotkey| {
+            let text = if recording { "누르세요 · Esc 취소" } else if hotkey.keys.is_empty() { "눌러서 정하기" } else { &hotkey.keys };
+            pill(text.to_string(), recording, p.border, p)
+                .w(px(150.0))
+                .flex_none()
+                .text_center()
+                .truncate()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.record(i, w, cx);
+                    }),
+                )
+        });
+        let remove = small_button("×", p.border)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.remove_hotkey(i, cx)));
+        let problem = problem.filter(|_| !recording);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(line().children(keys).child(what(&row.editor, "모르는 단축키", p)).child(remove))
+            .children(problem.map(|text| div().text_xs().text_color(p.warning).child(text)))
+            .into_any_element()
+    }
+}
+
+fn line() -> Div {
+    div().flex().items_start().gap_2()
+}
+
+fn what(editor: &Option<Entity<CommandEditor>>, unknown: &'static str, p: &Palette) -> Div {
+    let place = div().flex_1().min_w_0();
+    match editor {
+        Some(editor) => place.child(editor.clone()),
+        None => place.pt_1().text_xs().text_color(p.muted).child(format!("{unknown} — 더 새 판에서 만든 것이라 그대로 둬요")),
     }
 }
 
@@ -241,49 +360,10 @@ impl Render for SettingsView {
             )
         });
 
-        let rows: Vec<AnyElement> = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let number = if i < 10 { format!("{}", (i + 1) % 10) } else { "·".into() };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(14.0)).text_xs().text_color(muted).child(number))
-                    .child(
-                        div()
-                            .w(px(46.0))
-                            .py_1()
-                            .flex()
-                            .justify_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(accent)
-                            .text_xs()
-                            .text_color(accent)
-                            .cursor_pointer()
-                            .child(quick_kind_label(row.action.kind))
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.cycle_kind(i, w, cx))),
-                    )
-                    .child(div().w(px(120.0)).child(Input::new(&row.label).small()))
-                    .child(div().flex_1().child(Input::new(&row.target).small()))
-                    .child(small_button("↑", border).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.move_row(i, true, cx)),
-                    ))
-                    .child(small_button("↓", border).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.move_row(i, false, cx)),
-                    ))
-                    .child(small_button("×", border).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.remove_row(i, cx)),
-                    ))
-                    .into_any_element()
-            })
-            .collect();
+        let buttons: Vec<AnyElement> = self.buttons.iter().enumerate().map(|(i, row)| self.button_line(i, row, &p, cx)).collect();
+        let problems = hotkeys::problems(cx).into_iter().chain(std::iter::repeat(None));
+        let hotkeys: Vec<AnyElement> =
+            self.hotkeys.iter().zip(problems).enumerate().map(|(i, (row, problem))| self.hotkey_line(i, row, problem, &p, cx)).collect();
 
         let content = div()
             .id("settings")
@@ -334,22 +414,41 @@ impl Render for SettingsView {
                     ),
             )
             .child(
-                section("빠른 실행 바", "Ctrl+Alt+Space 로 여는 버튼 줄. 종류를 누르면 바뀌고, 숫자는 단축키예요")
+                section("빠른 실행 바", "버튼마다 일 하나를 시켜요. 왼쪽 종류를 누르면 할 일을 고르고, 숫자는 바가 열렸을 때 누르는 키예요")
                     .child(div().flex().items_center().gap_2().child(field("띄울 자리")).children(bar_positions))
-                    .child(div().flex().flex_col().gap_2().children(rows))
+                    .child(div().flex().flex_col().gap_2().children(buttons))
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .child(pill("＋ 버튼 추가", false, border, &p).on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, w, cx| this.add_row(w, cx)),
+                                cx.listener(|this, _: &MouseDownEvent, w, cx| this.add_button(w, cx)),
                             ))
                             .child(pill("바 열어 보기", true, border, &p).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
                             )),
                     ),
+            )
+            .child(
+                section("단축키 (윈도우)", "다른 앱을 쓰고 있을 때도 들어요. 왼쪽을 누르고 새 단축키를 누르면 바뀌어요")
+                    .child(
+                        div()
+                            .track_focus(&self.record_focus)
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _w, cx| this.pressed(event, cx)))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(hotkeys),
+                    )
+                    .child(div().flex().child(pill("＋ 단축키 추가", false, border, &p).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            this.add_hotkey(w, cx);
+                        }),
+                    ))),
             );
 
         div()

@@ -22,7 +22,8 @@ impl Workspace {
                 },
             ],
             selected_project: 0,
-            quick_bar: Vec::new(),
+            quick_buttons: Vec::new(),
+            hotkeys: crate::quick::default_hotkeys(),
             settings: Settings::default(),
             data_sources: Self::sample_sources(),
         };

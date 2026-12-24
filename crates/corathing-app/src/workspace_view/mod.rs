@@ -348,9 +348,10 @@ impl WorkspaceView {
         self.sync_states(cx);
         // 설정창에서 바꾼 것도 같이 저장한다.
         self.ws.settings = crate::app_settings::get(cx);
-        if let Some(actions) = cx.try_global::<crate::quick_bar::QuickActions>() {
-            self.ws.quick_bar = actions.0.clone();
+        if let Some(buttons) = cx.try_global::<crate::quick_bar::QuickButtons>() {
+            self.ws.quick_buttons = buttons.0.clone();
         }
+        self.ws.hotkeys = crate::hotkeys::list(cx);
         if cx.has_global::<corathing_sdk::live::Sources>() {
             let (sources, secrets) = crate::data_sources::collect(cx);
             self.ws.data_sources = sources;

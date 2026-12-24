@@ -14,7 +14,8 @@ pub fn watch<T: 'static>(cx: &mut Context<T>) {
 /// 이 창에서 시킨 일을 묻는 중이면 창 전체를 덮는 물음. 어느 창에서 시켰는지 모르면 어느 창에나 뜬다.
 pub fn overlay<T: Render>(window: &Window, p: &Palette, cx: &Context<T>) -> Option<Div> {
     let question = live::pending_question(cx)?;
-    if question.window.is_some_and(|w| w != window.window_handle()) {
+    // 시킨 창이 그사이 닫혔으면(빠른 실행 바는 버튼을 누르면 닫힌다) 어느 창에나 뜬다.
+    if question.window.is_some_and(|w| w != window.window_handle() && cx.windows().contains(&w)) {
         return None;
     }
     let button = |label: &'static str, main: bool, yes: bool| {

@@ -1,6 +1,5 @@
 //! 창들이 함께 쓰는 색과 작은 요소: 알약 버튼, 구역, 펼침 메뉴.
 
-use corathing_sdk::corathing_core::quick::QuickKind;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, Hsla, SharedString, div, px};
@@ -92,15 +91,4 @@ pub fn dropdown(top: f32, width: f32, items: Vec<AnyElement>, p: &Palette) -> Di
         .rounded(px(12.0))
         .shadow_lg()
         .children(items)
-}
-
-/// 빠른 실행 바 버튼 종류의 이름.
-pub fn quick_kind_label(kind: QuickKind) -> &'static str {
-    match kind {
-        QuickKind::Link => "링크",
-        QuickKind::File => "파일",
-        QuickKind::Folder => "폴더",
-        QuickKind::App => "앱",
-        QuickKind::Copy => "복사",
-    }
 }

@@ -4,6 +4,7 @@
 //! 할 수 없는 일은 줄에 세우기 전에 그 자리에서 거절해서, 시킨 쪽이 까닭을 바로 본다.
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use corathing_sdk::Field;
 use corathing_sdk::corathing_core::text::split_args;
@@ -201,14 +202,19 @@ pub fn show_main(cx: &mut App) {
     let _ = main.update(cx, |_, window, cx| {
         let _ = crate::app_settings::show(window, cx);
     });
-    cx.activate(true);
-    let _ = main.update(cx, |_, window, _| window.activate_window());
+    cx.spawn(async move |cx| {
+        // 창이 보인 다음에 앞으로 가져온다.
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        cx.update(|cx| {
+            cx.activate(true);
+            let _ = main.update(cx, |_, window, _| window.activate_window());
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use corathing_sdk::corathing_runtime::{Command, Now, Runtime, Status};
 
     use super::*;
