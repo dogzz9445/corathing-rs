@@ -1,7 +1,7 @@
 # 윈도우에서 일부러 오류를 내고, 앱이 다시 켜지는지와 자꾸 꺼지면 멈추는지 본다.
 #   pwsh scripts/windows-crash-check.ps1 <corathing.exe 가 있는 폴더> <corathing_crash_test.dll> <캡처 폴더>
 # 앱을 다른 폴더에 복사하고 그 plugins 폴더에만 시험용 플러그인을 넣는다. 받아 갈 빌드에는 들어가지 않는다.
-param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Plugin, [Parameter(Mandatory)][string]$Out)
+param([Parameter(Mandatory)][string]$Build, [Parameter(Mandatory)][string]$Plugin, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -48,7 +48,7 @@ function Running { @(Get-Process corathing -ErrorAction SilentlyContinue) }
 function Stop-All { Running | Stop-Process -Force; Wait-For { (Running).Count -eq 0 } 10 | Out-Null }
 
 $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("corathing-crash-" + [guid]::NewGuid())
-Copy-Item $App $dir -Recurse
+Copy-Item $Build $dir -Recurse
 Copy-Item $Plugin (Join-Path $dir "plugins/corathing_plugin_crash_test.dll")
 $exe = Join-Path $dir "corathing.exe"
 $template = Get-Content (Join-Path $PSScriptRoot "sim/crash.json") -Raw
@@ -58,7 +58,7 @@ function Open-With($when) {
   $script:file = Join-Path $env:CORATHING_HOME "workspace.json"
   $template.Replace("WHEN", $when) | Set-Content $file
   $script:log = Join-Path $Out "$when.log"
-  $script:app = Start-Process $exe -PassThru -RedirectStandardError $log
+  $script:started = Start-Process $exe -PassThru -RedirectStandardError $log
 }
 
 try {
@@ -76,8 +76,8 @@ try {
     Shot "crash-$when-1"
     Click $main 478 260
     if ($when -eq "later") { [C]::PostMessageW($main, 0x112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null }  # 트레이로 보낸다
-    Check "$when`: 오류로 꺼진다" ($app.WaitForExit(15000))
-    Check "$when`: 다시 켜진다" (Wait-For { $h = Main; $h -ne [IntPtr]::Zero -and [C]::Pid($h) -ne $app.Id } 30)
+    Check "$when`: 오류로 꺼진다" ($started.WaitForExit(15000))
+    Check "$when`: 다시 켜진다" (Wait-For { $h = Main; $h -ne [IntPtr]::Zero -and [C]::Pid($h) -ne $started.Id } 30)
     Start-Sleep 4
     Shot "crash-$when-2"
     Check "$when`: 앱이 하나만 돌고 있다" ((Running).Count -eq 1)
