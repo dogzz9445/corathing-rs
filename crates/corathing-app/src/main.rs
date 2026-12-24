@@ -85,7 +85,10 @@ fn main() {
         let bounds = app_settings::startup_bounds(&workspace.settings, cx);
         let options = chrome::window_options(bounds, "Corathing");
         let task = gpui_kit::open_window(options, cx, move |window, cx| {
-            window.on_window_should_close(cx, desktop::close_main);
+            window.on_window_should_close(cx, |window, cx| {
+                desktop::close_main(window, cx);
+                false
+            });
             chrome::soften_border(window, cx);
             cx.new(|cx| WorkspaceView::new(workspace, registry, store, notice, lines, window, cx))
         });
