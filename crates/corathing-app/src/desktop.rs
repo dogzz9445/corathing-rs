@@ -18,7 +18,7 @@ impl Global for TrayReady {}
 /// 트레이가 있으면 창만 감추고 `false`, 없으면 앱을 끝내고 `true` 를 돌려준다.
 pub fn close_main(window: &mut Window, cx: &mut App) -> bool {
     if cx.has_global::<TrayReady>() {
-        match crate::app_settings::hide(window) {
+        match crate::app_settings::hide(window, cx) {
             Ok(()) => return false,
             Err(reason) => eprintln!("트레이로 보내기: {reason}"),
         }
@@ -97,7 +97,7 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) {
                 let _ = cx.update(crate::quick_bar::toggle);
             }
             if bring_front {
-                let _ = cx.update(|cx| window.update(cx, |_, window, _| crate::app_settings::show(window)));
+                let _ = cx.update(|cx| window.update(cx, |_, window, cx| crate::app_settings::show(window, cx)));
                 // 창이 보인 다음에 앞으로 가져온다.
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let _ = cx.update(|cx| {

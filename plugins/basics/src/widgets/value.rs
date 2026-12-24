@@ -5,10 +5,10 @@ use corathing_sdk::live::{self, Binding};
 use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Hsla, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, Context, Hsla, SharedString, Subscription, Window, div};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, flag, note_el, number, sparkline, text, watch, with_age};
+use super::common::{Configured, binding_note, configured, flag, note_el, number, sparkline, text, watch, with_age};
 
 /// 아래에 작게 더하는 값: (데이터소스 칸의 id, 이름, 값 칸의 id, 이름).
 const MORE: [(&str, &str, &str, &str); 3] = [
@@ -46,27 +46,29 @@ impl WidgetFactory for ValueFactory {
         }
         fields
     }
-    fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let binding = Binding::from_state(state, cx);
-        let more = MORE.iter().filter_map(|(source, _, point, _)| Some((Binding::from_field(state, source, cx)?, text(state, point).unwrap_or_default())));
-        let more: Vec<(Binding, String)> = more.collect();
-        let state = state.clone();
-        let view = cx.new(|cx| {
-            watch(&binding, cx);
-            for (binding, _) in &more {
-                watch(&Some(binding.clone()), cx);
-            }
-            ValueWidget { binding, more, state }
-        });
-        WidgetInstance::new(view)
+    fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
+        configured(state, window, cx, |_, _| ValueWidget::default()).1
     }
 }
 
+#[derive(Default)]
 struct ValueWidget {
     binding: Option<Binding>,
     /// 아래에 작게 더한 값들: 붙은 데이터소스와 값의 id.
     more: Vec<(Binding, String)>,
     state: Json,
+    watching: Vec<Subscription>,
+}
+
+impl Configured for ValueWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        self.binding = Binding::from_state(state, cx);
+        let more = MORE.iter().filter_map(|(source, _, point, _)| Some((Binding::from_field(state, source, cx)?, text(state, point).unwrap_or_default())));
+        self.more = more.collect();
+        let added = self.more.iter().map(|(binding, _)| Some(binding.clone()));
+        self.watching = std::iter::once(self.binding.clone()).chain(added).filter_map(|binding| watch(&binding, cx)).collect();
+        self.state = state.clone();
+    }
 }
 
 impl ValueWidget {

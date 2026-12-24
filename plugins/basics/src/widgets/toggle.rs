@@ -6,10 +6,11 @@ use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Window, div};
+use gpui_kit::{App, Context, Subscription, Window, div};
 use serde::Deserialize;
+use serde_json::Value as Json;
 
-use super::common::{STALE_OPACITY, bound_label, point_note, problem_el, state_object, watch, with_age};
+use super::common::{Configured, STALE_OPACITY, bound_label, configured, point_note, problem_el, same, state_object, watch, with_age};
 
 #[derive(Deserialize, Default)]
 struct ToggleOption {
@@ -44,31 +45,41 @@ impl WidgetFactory for ToggleFactory {
         ]
     }
 
-    fn create(&self, state: &serde_json::Value, _window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let option: ToggleOption = serde_json::from_value(state.clone()).unwrap_or_default();
-        let binding = Binding::from_state(state, cx);
-        let point = option.point.clone().unwrap_or_default();
-        let view = cx.new(|cx| {
-            watch(&binding, cx);
-            ToggleWidget { label: option.label.clone(), on: option.on, binding: binding.clone(), point, outcome: None }
-        });
-        let read = view.clone();
-        let saved = state.clone();
-        WidgetInstance::new(view).with_save(move |cx| {
-            let w = read.read(cx);
-            let mut out = state_object(&saved);
+    fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
+        let (view, instance) = configured(state, window, cx, |_, _| ToggleWidget::default());
+        instance.with_save(move |cx| {
+            let w = view.read(cx);
+            let mut out = state_object(&w.state);
             out["on"] = serde_json::json!(w.on);
             out
         })
     }
 }
 
+#[derive(Default)]
 struct ToggleWidget {
     label: Option<String>,
     on: bool,
+    state: Json,
     binding: Option<Binding>,
     point: String,
     outcome: Option<Outcome>,
+    watching: Option<Subscription>,
+}
+
+impl Configured for ToggleWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        if !same(&self.state, state, &["source", "point"]) {
+            self.outcome = None;
+        }
+        let option: ToggleOption = serde_json::from_value(state.clone()).unwrap_or_default();
+        self.label = option.label;
+        self.on = option.on;
+        self.point = option.point.unwrap_or_default();
+        self.binding = Binding::from_state(state, cx);
+        self.watching = watch(&self.binding, cx);
+        self.state = state.clone();
+    }
 }
 
 impl ToggleWidget {

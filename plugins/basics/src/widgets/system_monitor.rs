@@ -4,10 +4,10 @@ use corathing_sdk::live::{self, Binding, Hub};
 use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, Hsla, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, Hsla, Subscription, Window, div, px};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, flag, note_el, sparkline, text, watch};
+use super::common::{Configured, binding_note, configured, flag, note_el, sparkline, text, watch};
 
 pub struct MonitorFactory;
 
@@ -31,20 +31,24 @@ impl WidgetFactory for MonitorFactory {
             Field::boolean("graph", "CPU 그래프"),
         ]
     }
-    fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let binding = Binding::from_state(state, cx);
-        let state = state.clone();
-        let view = cx.new(|cx| {
-            watch(&binding, cx);
-            MonitorWidget { binding, state }
-        });
-        WidgetInstance::new(view)
+    fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
+        configured(state, window, cx, |_, _| MonitorWidget::default()).1
     }
 }
 
+#[derive(Default)]
 struct MonitorWidget {
     binding: Option<Binding>,
     state: Json,
+    watching: Option<Subscription>,
+}
+
+impl Configured for MonitorWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        self.binding = Binding::from_state(state, cx);
+        self.watching = watch(&self.binding, cx);
+        self.state = state.clone();
+    }
 }
 
 fn bar_row(label: String, value: Option<f64>, detail: String, color: Hsla, track: Hsla, muted: Hsla) -> AnyElement {

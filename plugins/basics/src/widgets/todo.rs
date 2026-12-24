@@ -8,10 +8,11 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, SharedString, Window, div};
+use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, SharedString, Subscription, Window, div};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
-use super::common::{problem_el, state_object, watch};
+use super::common::{Configured, configured, problem_el, same, state_object, watch};
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Item {
@@ -45,15 +46,11 @@ impl WidgetFactory for TodoFactory {
         vec![Field::source("할 일 목록 (비우면 이 카드에 따로 저장)", &["basics.todos"])]
     }
 
-    fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let option: TodoOption = serde_json::from_value(state.clone()).unwrap_or_default();
-        let binding = Binding::from_state(state, cx);
-        let view = cx.new(|cx| TodoWidget::new(option.items, binding, window, cx));
-        let read = view.clone();
-        let saved = state.clone();
-        WidgetInstance::new(view).with_save(move |cx| {
-            let w = read.read(cx);
-            let mut out = state_object(&saved);
+    fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
+        let (view, instance) = configured(state, window, cx, TodoWidget::new);
+        instance.with_save(move |cx| {
+            let w = view.read(cx);
+            let mut out = state_object(&w.state);
             if w.binding.is_none() {
                 out["items"] = serde_json::json!(w.items);
             }
@@ -70,14 +67,30 @@ struct Row {
 }
 
 struct TodoWidget {
+    /// 카드 안에 따로 저장하는 할 일.
     items: Vec<Item>,
+    state: Json,
     binding: Option<Binding>,
     input: Entity<InputState>,
     outcome: Option<Outcome>,
+    watching: Option<Subscription>,
+}
+
+impl Configured for TodoWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        if !same(&self.state, state, &["source"]) {
+            self.outcome = None;
+        }
+        let option: TodoOption = serde_json::from_value(state.clone()).unwrap_or_default();
+        self.items = option.items;
+        self.binding = Binding::from_state(state, cx);
+        self.watching = watch(&self.binding, cx);
+        self.state = state.clone();
+    }
 }
 
 impl TodoWidget {
-    fn new(items: Vec<Item>, binding: Option<Binding>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("할 일을 입력하고 Enter"));
         cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -90,8 +103,7 @@ impl TodoWidget {
             }
         })
         .detach();
-        watch(&binding, cx);
-        Self { items, binding, input, outcome: None }
+        Self { items: Vec::new(), state: Json::Null, binding: None, input, outcome: None, watching: None }
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {

@@ -18,6 +18,10 @@ open = "5"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 qrcode = { version = "0.15", default-features = false }
 
+[dev-dependencies]
+# 창 없이 위젯을 만들고 고쳐 보는 시험 도구 (TestAppContext).
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [target.'cfg(windows)'.dependencies]
 # 색 고르기 위젯이 화면의 한 점 색을 읽는다 (GetCursorPos, GetPixel).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

@@ -12,6 +12,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, Window, div};
 use serde_json::Value as Json;
 
+use super::common::{Configured, configured};
+
 pub struct WebQueryFactory;
 
 /// 옵션의 주소 글자를 주소 목록으로. ` | ` 나 줄바꿈으로 나눈다.
@@ -43,22 +45,30 @@ impl WidgetFactory for WebQueryFactory {
         vec![Field::text("urls", "주소 (| 로 나눔, {query} 에 적은 글)")]
     }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let urls = parse_urls(state.get("urls").and_then(Json::as_str).unwrap_or(""));
-        let raw = state.get("urls").and_then(Json::as_str).unwrap_or("").to_string();
-        let view = cx.new(|cx| WebQueryWidget::new(urls, window, cx));
-        WidgetInstance::new(view).with_save(move |_| serde_json::json!({ "urls": raw }))
+        let (view, instance) = configured(state, window, cx, |_, _| WebQueryWidget::default());
+        instance.with_save(move |cx| serde_json::json!({ "urls": view.read(cx).raw }))
     }
 }
 
+#[derive(Default)]
 struct WebQueryWidget {
+    /// 카드 설정에 적은 주소 글자 그대로.
+    raw: String,
     urls: Vec<String>,
     input: Option<Entity<InputState>>,
     message: Option<(bool, SharedString)>,
 }
 
-impl WebQueryWidget {
-    fn new(urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = urls.iter().any(|u| u.contains("{query}")).then(|| {
+impl Configured for WebQueryWidget {
+    fn configure(&mut self, state: &Json, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = state.get("urls").and_then(Json::as_str).unwrap_or("");
+        if self.raw != raw {
+            self.message = None;
+        }
+        self.raw = raw.to_string();
+        self.urls = parse_urls(raw);
+        // 주소를 고치는 동안 `{query}` 가 잠깐 없어져도 적던 글은 버리지 않는다.
+        if self.asks() && self.input.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("찾을 글을 적고 Enter"));
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _w, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -66,14 +76,20 @@ impl WebQueryWidget {
                 }
             })
             .detach();
-            input
-        });
-        WebQueryWidget { urls, input, message: None }
+            self.input = Some(input);
+        }
+    }
+}
+
+impl WebQueryWidget {
+    /// 찾을 글을 적는 칸이 있어야 하는가.
+    fn asks(&self) -> bool {
+        self.urls.iter().any(|u| u.contains("{query}"))
     }
 
     fn open_all(&mut self, cx: &mut Context<Self>) {
         let query = self.input.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
-        if self.input.is_some() && query.trim().is_empty() {
+        if self.asks() && query.trim().is_empty() {
             self.message = Some((false, "찾을 글을 적어 주세요".into()));
             cx.notify();
             return;
@@ -103,13 +119,13 @@ impl Render for WebQueryWidget {
             .gap_2()
             .when(self.urls.is_empty(), |d| d.child(div().text_sm().text_color(theme.muted_foreground).child("카드 설정(⚙)에서 열 주소를 적어 주세요")))
             .when(!self.urls.is_empty(), |d| d.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(hosts)))
-            .children(self.input.as_ref().map(|i| Input::new(i).small()))
+            .children(self.input.as_ref().filter(|_| self.asks()).map(|i| Input::new(i).small()))
             .when(!self.urls.is_empty(), |d| {
                 d.child(
                     Button::new("web-open")
                         .small()
                         .primary()
-                        .label(if self.input.is_some() { "찾기".to_string() } else { format!("모두 열기 ({})", self.urls.len()) })
+                        .label(if self.asks() { "찾기".to_string() } else { format!("모두 열기 ({})", self.urls.len()) })
                         .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.open_all(cx))),
                 )
             })

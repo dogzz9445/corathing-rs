@@ -6,10 +6,10 @@ use corathing_sdk::live::{Binding, Item};
 use corathing_sdk::{Field, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, MouseButton, MouseDownEvent, Window, div, px};
+use gpui_kit::{App, Context, MouseButton, MouseDownEvent, Subscription, Window, div, px};
 use serde_json::Value as Json;
 
-use super::common::watch;
+use super::common::{Configured, configured, watch};
 use crate::sources::ical::{ALL, KIND};
 
 pub struct CalendarFactory;
@@ -30,16 +30,17 @@ impl WidgetFactory for CalendarFactory {
             Field::source("일정 데이터소스 (고르면 일정 있는 날에 점)", &[KIND]),
         ]
     }
-    fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let binding = Binding::from_state(state, cx);
+    fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let (year, month, day) = corathing_sdk::clock::today();
-        let state = state.clone();
-        let view = cx.new(|cx| {
-            watch(&binding, cx);
-            CalendarWidget { year, month, selected: (year, month, day), state, binding }
+        let (view, instance) = configured(state, window, cx, |_, _| CalendarWidget {
+            year,
+            month,
+            selected: (year, month, day),
+            state: Json::Null,
+            binding: None,
+            watching: None,
         });
-        let read = view.clone();
-        WidgetInstance::new(view).with_save(move |cx| read.read(cx).state.clone())
+        instance.with_save(move |cx| view.read(cx).state.clone())
     }
 }
 
@@ -49,6 +50,15 @@ struct CalendarWidget {
     selected: (i32, u32, u32),
     state: Json,
     binding: Option<Binding>,
+    watching: Option<Subscription>,
+}
+
+impl Configured for CalendarWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        self.binding = Binding::from_state(state, cx);
+        self.watching = watch(&self.binding, cx);
+        self.state = state.clone();
+    }
 }
 
 /// 일정 항목의 날짜 범위 (YYYY-MM-DD 글자, 사전 순 비교가 곧 날짜 순).

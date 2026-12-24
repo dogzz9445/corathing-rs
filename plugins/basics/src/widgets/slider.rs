@@ -6,10 +6,11 @@ use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Window, div};
+use gpui_kit::{App, Context, Entity, Subscription, Window, div};
 use serde::Deserialize;
+use serde_json::Value as Json;
 
-use super::common::{STALE_OPACITY, bound_label, point_note, problem_el, state_object, with_age};
+use super::common::{Configured, STALE_OPACITY, bound_label, configured, point_note, problem_el, same, state_object, with_age};
 
 #[derive(Deserialize)]
 struct SliderOption {
@@ -65,22 +66,20 @@ impl WidgetFactory for SliderFactory {
         ]
     }
 
-    fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let option: SliderOption = serde_json::from_value(state.clone()).unwrap_or(SliderOption {
+    fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
+        let (view, instance) = configured(state, window, cx, |_, cx| SliderWidget {
             label: None,
-            value: 0.0,
-            min: 0.0,
-            max: default_max(),
-            step: default_step(),
-            point: None,
+            state: Json::Null,
+            slider: cx.new(|_| SliderState::new()),
+            binding: None,
+            point: String::new(),
+            unit: None,
+            outcome: None,
+            watching: Vec::new(),
         });
-        let binding = Binding::from_state(state, cx);
-        let view = cx.new(|cx| SliderWidget::new(option, binding, window, cx));
-        let read = view.clone();
-        let saved = state.clone();
-        WidgetInstance::new(view).with_save(move |cx| {
-            let w = read.read(cx);
-            let mut out = state_object(&saved);
+        instance.with_save(move |cx| {
+            let w = view.read(cx);
+            let mut out = state_object(&w.state);
             if w.binding.is_none() {
                 out["value"] = serde_json::json!(current(&w.slider, cx));
             }
@@ -98,16 +97,30 @@ fn current(slider: &Entity<SliderState>, cx: &App) -> f32 {
 
 struct SliderWidget {
     label: Option<String>,
+    state: Json,
     slider: Entity<SliderState>,
     binding: Option<Binding>,
     point: String,
     unit: Option<String>,
     outcome: Option<Outcome>,
+    watching: Vec<Subscription>,
 }
 
-impl SliderWidget {
-    fn new(option: SliderOption, binding: Option<Binding>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let point = option.point.clone().unwrap_or_default();
+impl Configured for SliderWidget {
+    fn configure(&mut self, state: &Json, window: &mut Window, cx: &mut Context<Self>) {
+        if !same(&self.state, state, &["source", "point"]) {
+            self.outcome = None;
+        }
+        let option: SliderOption = serde_json::from_value(state.clone()).unwrap_or(SliderOption {
+            label: None,
+            value: 0.0,
+            min: 0.0,
+            max: default_max(),
+            step: default_step(),
+            point: None,
+        });
+        let binding = Binding::from_state(state, cx);
+        let point = option.point.unwrap_or_default();
         let info = binding.as_ref().and_then(|b| b.point(&point, cx));
         let min = info.as_ref().and_then(|p| p.min).map(|v| v as f32).unwrap_or(option.min);
         let max = info.as_ref().and_then(|p| p.max).map(|v| v as f32).unwrap_or(option.max).max(min + 1.0);
@@ -119,29 +132,29 @@ impl SliderWidget {
             .filter(|v| v.is_finite())
             .unwrap_or(option.value);
         let slider = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(start.clamp(min, max)));
-        cx.subscribe(&slider, |this: &mut Self, slider, _: &SliderEvent, cx| {
+        let mut watching = vec![cx.subscribe(&slider, |this: &mut Self, slider, _: &SliderEvent, cx| {
             if let Some(b) = this.binding.clone() {
                 // f32 를 그대로 넓히면 0.1 이 0.10000000149 가 된다.
                 let value = format!("{}", current(&slider, cx)).parse().unwrap_or_default();
                 this.outcome = Some(b.set(&this.point, Value::Number(value), cx));
             }
             cx.notify();
-        })
-        .detach();
+        })];
         if let Some(hub) = binding.as_ref().and_then(|b| b.hub.clone()) {
             // 다른 곳(변수 창, 다른 위젯)에서 값을 바꾸면 따라간다.
-            cx.observe_in(&hub, window, |this, _, window, cx| {
+            watching.push(cx.observe_in(&hub, window, |this, _, window, cx| {
                 let Some(b) = this.binding.clone() else { return };
                 let Some(value) = b.latest(&this.point, cx).map(|v| v.as_f64() as f32).filter(|v| v.is_finite()) else { return };
                 if (current(&this.slider, cx) - value).abs() > 0.001 {
                     this.slider.update(cx, |s, cx| s.set_value(value, window, cx));
                 }
                 cx.notify();
-            })
-            .detach();
+            }));
         }
-        let unit = info.and_then(|p| p.unit);
-        Self { label: option.label, slider, binding, point, unit, outcome: None }
+        self.label = option.label;
+        self.unit = info.and_then(|p| p.unit);
+        (self.slider, self.binding, self.point, self.watching) = (slider, binding, point, watching);
+        self.state = state.clone();
     }
 }
 

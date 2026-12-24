@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px};
 use serde_json::Value as Json;
 
-use super::WorkspaceView;
+use super::{Card, WorkspaceView};
 use crate::field_form::{Changed, FieldForm};
 use crate::picks::{self, Pick};
 use crate::ui::{Palette, chip};
@@ -105,7 +105,7 @@ impl WorkspaceView {
         self.last_option_key.as_ref().is_some_and(|(last, k)| *last == id && k == key)
     }
 
-    /// 카드 설정 한 칸을 바꾸고 위젯을 새로 만든다.
+    /// 카드 설정 한 칸을 바꾸고 위젯에 알린다.
     pub(super) fn set_option(&mut self, id: u64, key: &str, value: Json, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         if !self.is_last_option(id, key) {
@@ -140,7 +140,9 @@ impl WorkspaceView {
             self.build_args_form(id, window, cx);
         }
         let placement = self.ws.current_board().widgets[index].clone();
-        self.slots[index].card = self.make_card(&placement, window, cx);
+        let mut card = std::mem::replace(&mut self.slots[index].card, Card::Missing { key: "".into() });
+        self.renew_card(&mut card, &placement, window, cx);
+        self.slots[index].card = card;
         cx.notify();
     }
 }

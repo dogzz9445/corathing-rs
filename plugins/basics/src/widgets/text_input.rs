@@ -5,10 +5,10 @@ use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Window, div};
+use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Subscription, Window, div};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, flag, note_el, text, watch, with_age};
+use super::common::{Configured, binding_note, configured, flag, note_el, same, text, watch, with_age};
 
 pub struct TextInputFactory;
 
@@ -32,10 +32,7 @@ impl WidgetFactory for TextInputFactory {
         ]
     }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let binding = Binding::from_state(state, cx);
-        let state = state.clone();
-        let view = cx.new(|cx| TextInputWidget::new(binding, state, window, cx));
-        WidgetInstance::new(view)
+        configured(state, window, cx, TextInputWidget::new).1
     }
 }
 
@@ -45,10 +42,22 @@ struct TextInputWidget {
     input: Entity<InputState>,
     /// 보낸 글과 그 결과.
     log: Vec<(String, Outcome)>,
+    watching: Option<Subscription>,
+}
+
+impl Configured for TextInputWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        if !same(&self.state, state, &["source", "point", "action"]) {
+            self.log.clear();
+        }
+        self.binding = Binding::from_state(state, cx);
+        self.watching = watch(&self.binding, cx);
+        self.state = state.clone();
+    }
 }
 
 impl TextInputWidget {
-    fn new(binding: Option<Binding>, state: Json, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("입력하고 Enter"));
         cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -60,8 +69,7 @@ impl TextInputWidget {
             }
         })
         .detach();
-        watch(&binding, cx);
-        Self { binding, state, input, log: Vec::new() }
+        Self { binding: None, state: Json::Null, input, log: Vec::new(), watching: None }
     }
 
     fn send(&mut self, value: String, cx: &mut Context<Self>) -> bool {
@@ -155,5 +163,36 @@ impl Render for TextInputWidget {
                     }),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn typed_text_stays_when_the_card_options_change() {
+        let mut cx = TestAppContext::single();
+        cx.update(gpui_kit::init);
+        let cx = cx.add_empty_window();
+        let (view, instance) = cx.update(|window, cx| {
+            let (view, instance) = configured(&json!({ "source": "ds1", "point": "message" }), window, cx, TextInputWidget::new);
+            view.read(cx).input.clone().update(cx, |input, cx| input.set_value("쓰던 글", window, cx));
+            view.update(cx, |w, _| w.log.push(("보낸 글".into(), Outcome::done())));
+            (view, instance)
+        });
+        let update = |state: Json, cx: &mut gpui_kit::VisualTestContext| {
+            assert!(cx.update(|window, cx| instance.update(&state, window, cx)));
+            cx.read(|cx| {
+                let w = view.read(cx);
+                (w.input.read(cx).value().to_string(), w.log.len(), w.binding.as_ref().map(|b| b.source.clone()))
+            })
+        };
+        assert_eq!(update(json!({ "source": "ds1", "point": "message", "label": "알림" }), cx), ("쓰던 글".into(), 1, Some("ds1".into())));
+        // 보낼 곳이 바뀌면 글은 남기고 앞서 보낸 기록은 지운다.
+        assert_eq!(update(json!({ "source": "ds2" }), cx), ("쓰던 글".into(), 0, Some("ds2".into())));
     }
 }

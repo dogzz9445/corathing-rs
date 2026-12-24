@@ -37,7 +37,7 @@ use corathing_sdk::corathing_core::field;
 use corathing_sdk::corathing_core::history::History;
 use corathing_sdk::corathing_core::workspace::Workspace;
 use corathing_sdk::live;
-use corathing_sdk::{Registry, WidgetFactory, WidgetInstance, guard};
+use corathing_sdk::{Registry, Showing, WidgetFactory, WidgetInstance, guard};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div};
@@ -48,7 +48,12 @@ use self::toolbar::ToolMenu;
 use crate::ui::Palette;
 
 enum Card {
-    Widget { title: SharedString, instance: WidgetInstance },
+    Widget {
+        title: SharedString,
+        instance: WidgetInstance,
+        /// 위젯에 마지막으로 알린, 카드가 보이는 모습.
+        told: Option<Showing>,
+    },
     /// 등록되지 않은 위젯. 상태는 파일에 그대로 둔다.
     Missing { key: SharedString },
     /// 만들다가 panic 이 난 위젯.
@@ -145,8 +150,13 @@ impl WorkspaceView {
         };
         this.slots = this.cards_of_board(window, cx);
         crate::confirm::watch(cx);
-        // 데이터소스를 더하거나 지우면, 데이터소스에 붙은 카드를 새로 만든다.
+        // 데이터소스를 더하거나 지우면, 데이터소스에 붙은 카드를 다시 맞춘다.
         cx.observe_global_in::<live::SourcesGeneration>(window, |this, window, cx| this.refresh_bound_cards(window, cx)).detach();
+        // 트레이에 있는 동안에는 그리지 않으므로 따로 지켜본다.
+        cx.observe_global::<crate::app_settings::InTray>(|this, cx| {
+            this.check_showing(true, cx);
+        })
+        .detach();
         // 창을 옮기거나 크기를 바꾸면 "지난 자리" 로 기억한다.
         cx.observe_window_bounds(window, |_, window, cx| {
             if !window.is_maximized() && !window.is_fullscreen() {
@@ -179,11 +189,65 @@ impl WorkspaceView {
                     Err(upgraded(factory, placement).err().unwrap_or_default())
                 };
                 match created {
-                    Ok(instance) => Card::Widget { title: factory.display_name().into(), instance },
+                    Ok(instance) => Card::Widget { title: factory.display_name().into(), instance, told: None },
                     Err(error) => Card::Failed { key: placement.widget.clone().into(), error: error.into() },
                 }
             }
             None => Card::Missing { key: placement.widget.clone().into() },
+        }
+    }
+
+    /// 설정이나 데이터소스가 바뀐 카드를 맞춘다. 위젯이 새 상태를 받으면 그대로 두고(적던 글이 남는다), 아니면 새로 만든다.
+    fn renew_card(&self, card: &mut Card, placement: &WidgetPlacement, window: &mut Window, cx: &mut Context<Self>) {
+        if let Card::Widget { instance, .. } = card
+            && instance.failed().is_none()
+        {
+            match guard::run(cx, |cx| instance.update(&placement.state, window, cx)) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    *card = Card::Failed { key: placement.widget.clone().into(), error: error.into() };
+                    return;
+                }
+            }
+        }
+        *card = self.make_card(placement, window, cx);
+    }
+
+    /// 카드마다 지금 보이는지와 크기. 마지막으로 알린 것과 다르면 위젯에 알린다. 달라진 것이 있었는지 돌려준다.
+    /// `tell` 이 거짓이면 보기만 한다.
+    fn check_showing(&mut self, tell: bool, cx: &mut App) -> bool {
+        let in_tray = cx.try_global::<crate::app_settings::InTray>().is_some_and(|t| t.0);
+        let key = self.board_key();
+        let mut changed = false;
+        let boards = std::iter::once((key, &mut self.slots)).chain(self.parked.iter_mut().map(|(k, slots)| (*k, slots)));
+        for ((project, board), slots) in boards {
+            let open = !in_tray && (project, board) == key;
+            for (slot, placement) in slots.iter_mut().zip(&self.ws.projects[project].workflows[board].widgets) {
+                let Card::Widget { instance, told, .. } = &mut slot.card else { continue };
+                let now = Showing { visible: open && !placement.hidden, width: placement.rect.width, height: placement.rect.height };
+                if *told == Some(now) || instance.failed().is_some() {
+                    continue;
+                }
+                changed = true;
+                if tell {
+                    *told = Some(now);
+                    if let Err(error) = guard::run(cx, |cx| instance.show(now, cx)) {
+                        slot.card = Card::Failed { key: placement.widget.clone().into(), error: error.into() };
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// 그릴 때마다 부른다. 그리는 중에는 위젯을 고칠 수 없어서 그린 다음에 알린다.
+    fn tell_showing_later(&mut self, cx: &mut Context<Self>) {
+        if self.check_showing(false, cx) {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.check_showing(true, cx));
+            });
         }
     }
 
@@ -242,7 +306,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 데이터소스에 붙은 카드만 새로 만든다 (자리·번호·되돌리기 기록은 그대로). 보이지 않는 보드의 카드도 같이 한다.
+    /// 데이터소스에 붙은 카드만 다시 맞춘다 (자리·번호·되돌리기 기록은 그대로). 보이지 않는 보드의 카드도 같이 한다.
     fn refresh_bound_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_states(cx);
         let slots = std::mem::take(&mut self.slots);
@@ -258,7 +322,7 @@ impl WorkspaceView {
         for (slot, placement) in slots.iter_mut().zip(&self.ws.projects[project].workflows[board].widgets) {
             let fields = self.registry.find(&placement.widget).map(|f| f.options()).unwrap_or_default();
             if field::is_bound(&fields, &placement.state) {
-                slot.card = self.make_card(placement, window, cx);
+                self.renew_card(&mut slot.card, placement, window, cx);
             }
         }
         slots
@@ -332,6 +396,7 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tell_showing_later(cx);
         let p = Palette::of(cx);
         div()
             .size_full()
@@ -391,5 +456,132 @@ fn save_cards(slots: &[Slot], board: &mut Board, cx: &App) {
         if let Ok(Some(state)) = guard::catch(|| instance.save(cx)) {
             placement.state = state;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use corathing_sdk::corathing_core::board::Rect;
+    use gpui_kit::{Empty, TestAppContext, VisualTestContext};
+    use serde_json::{Value as Json, json};
+
+    use super::*;
+    use crate::app_settings::InTray;
+
+    /// 만들어진 수, 받은 상태, 받은 신호를 적어 두는 위젯.
+    #[derive(Default)]
+    struct Seen {
+        created: Cell<usize>,
+        states: RefCell<Vec<Json>>,
+        showing: RefCell<Vec<(bool, u32)>>,
+    }
+
+    struct Probe {
+        key: &'static str,
+        /// 새 상태를 받을 줄 아는가.
+        updates: bool,
+        seen: Rc<Seen>,
+    }
+
+    struct Blank;
+    impl Render for Blank {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    impl WidgetFactory for Probe {
+        fn key(&self) -> &'static str {
+            self.key
+        }
+        fn display_name(&self) -> &'static str {
+            "시험"
+        }
+        fn create(&self, _state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {
+            self.seen.created.set(self.seen.created.get() + 1);
+            let (states, showing) = (self.seen.clone(), self.seen.clone());
+            let instance = WidgetInstance::new(cx.new(|_| Blank)).with_showing(move |s, _| showing.showing.borrow_mut().push((s.visible, s.width)));
+            if !self.updates {
+                return instance;
+            }
+            instance.with_update(move |state, _, _| {
+                assert_ne!(state["label"], "고장");
+                states.states.borrow_mut().push(state.clone());
+            })
+        }
+    }
+
+    /// 첫 보드에 새 상태를 받는 위젯과 받지 못하는 위젯을 하나씩 둔다.
+    fn open(cx: &mut TestAppContext) -> (Entity<WorkspaceView>, &mut VisualTestContext, [Rc<Seen>; 2]) {
+        cx.update(gpui_kit::init);
+        let seen = [Rc::new(Seen::default()), Rc::new(Seen::default())];
+        let mut registry = Registry::default();
+        registry.widget(Probe { key: "test.kept", updates: true, seen: seen[0].clone() });
+        registry.widget(Probe { key: "test.made", updates: false, seen: seen[1].clone() });
+        let mut ws = Workspace::sample();
+        ws.data_sources.clear();
+        ws.current_board_mut().widgets =
+            ["test.kept", "test.made"].iter().enumerate().map(|(i, key)| WidgetPlacement::new(key, Rect::new(i as i32 * 300, 0, 200, 100), json!({}))).collect();
+        let (view, cx) = cx.add_window_view(|window, cx| WorkspaceView::new(ws, Rc::new(registry), None, None, Vec::new(), window, cx));
+        cx.run_until_parked();
+        (view, cx, seen)
+    }
+
+    #[test]
+    fn a_card_keeps_its_widget_when_its_options_change() {
+        let mut cx = TestAppContext::single();
+        let (view, cx, [kept, made]) = open(&mut cx);
+        let set = |index: usize, label: &str, cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                let id = view.slots[index].id;
+                view.set_option(id, "label", label.into(), window, cx);
+            });
+            cx.run_until_parked();
+        };
+        set(0, "이름", cx);
+        set(1, "이름", cx);
+        assert_eq!((kept.created.get(), made.created.get()), (1, 2));
+        assert_eq!(*kept.states.borrow(), [json!({ "label": "이름" })]);
+        // 새 상태를 받다가 고장 나면 그 카드만 멈추고, 설정을 고치면 새로 만든다.
+        set(0, "고장", cx);
+        view.read_with(cx, |view, _| assert!(matches!(view.slots[0].card, Card::Failed { .. }) && matches!(view.slots[1].card, Card::Widget { .. })));
+        set(0, "고침", cx);
+        assert_eq!(kept.created.get(), 2);
+    }
+
+    #[test]
+    fn widgets_hear_when_they_are_seen_and_how_big() {
+        let mut cx = TestAppContext::single();
+        let (view, cx, [seen, _]) = open(&mut cx);
+        let heard = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            std::mem::take(&mut *seen.showing.borrow_mut())
+        };
+        assert_eq!(heard(cx), [(true, 200)]);
+        view.update(cx, |_, cx| cx.notify());
+        assert_eq!(heard(cx), [], "달라진 것이 없으면 알리지 않는다");
+        let widget = |cx: &mut VisualTestContext, change: fn(&mut WidgetPlacement)| {
+            view.update(cx, |view, cx| {
+                change(&mut view.ws.current_board_mut().widgets[0]);
+                cx.notify();
+            })
+        };
+        widget(cx, |w| w.rect.width = 320);
+        assert_eq!(heard(cx), [(true, 320)]);
+        widget(cx, |w| w.hidden = true);
+        assert_eq!(heard(cx), [(false, 320)]);
+        widget(cx, |w| w.hidden = false);
+        assert_eq!(heard(cx), [(true, 320)]);
+        view.update_in(cx, |view, window, cx| view.add_workflow(window, cx));
+        assert_eq!(heard(cx), [(false, 320)]);
+        view.update_in(cx, |view, window, cx| view.select_workflow(0, window, cx));
+        assert_eq!(heard(cx), [(true, 320)]);
+        cx.update(|_, cx| cx.set_global(InTray(true)));
+        assert_eq!(heard(cx), [(false, 320)]);
+        cx.update(|_, cx| cx.set_global(InTray(false)));
+        assert_eq!(heard(cx), [(true, 320)]);
+        assert_eq!(seen.created.get(), 1);
     }
 }

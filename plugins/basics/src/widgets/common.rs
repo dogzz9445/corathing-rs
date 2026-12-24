@@ -1,8 +1,9 @@
 //! 위젯들이 함께 쓰는 것: 상태 JSON 읽기, 데이터소스 지켜보기, 안내 글과 작은 그래프.
 
+use corathing_sdk::WidgetInstance;
 use corathing_sdk::live::{Binding, Outcome, Status};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Hsla, SharedString, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, Hsla, SharedString, Subscription, Window, div, px};
 use serde_json::Value as Json;
 
 pub fn text(state: &Json, key: &str) -> Option<String> {
@@ -17,11 +18,40 @@ pub fn flag(state: &Json, key: &str, default: bool) -> bool {
     state.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
 
-/// 데이터소스를 지켜보며 다시 그리는 위젯을 만든다.
-pub fn watch<T: 'static>(binding: &Option<Binding>, cx: &mut Context<T>) {
-    if let Some(hub) = binding.as_ref().and_then(|b| b.hub.clone()) {
-        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
-    }
+/// 카드 설정이 바뀌어도 새로 만들지 않고 고쳐 쓰는 위젯. 적던 글이 남는다.
+pub trait Configured: Render + Sized {
+    /// 상태에서 설정을 읽고 데이터소스에 붙는다. 만들 때와, 설정이나 데이터소스가 바뀔 때마다 부른다.
+    /// 적던 글처럼 상태에 없는 것은 그대로 둔다.
+    fn configure(&mut self, state: &Json, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// [`Configured`] 위젯 `empty` 에 상태를 읽혀 카드에 놓는다.
+pub fn configured<V: Configured>(state: &Json, window: &mut Window, cx: &mut App, empty: impl FnOnce(&mut Window, &mut Context<V>) -> V) -> (Entity<V>, WidgetInstance) {
+    let view = cx.new(|cx| {
+        let mut widget = empty(window, cx);
+        widget.configure(state, window, cx);
+        widget
+    });
+    let target = view.clone();
+    let instance = WidgetInstance::new(view.clone()).with_update(move |state, window, cx| {
+        target.update(cx, |widget, cx| {
+            widget.configure(state, window, cx);
+            cx.notify();
+        })
+    });
+    (view, instance)
+}
+
+/// 두 상태에서 `keys` 가 모두 같은가. 시킬 곳이 바뀌었으면 앞서 시킨 결과를 지우는 데 쓴다.
+pub fn same(a: &Json, b: &Json, keys: &[&str]) -> bool {
+    keys.iter().all(|key| a.get(key) == b.get(key))
+}
+
+/// 데이터소스가 바뀌면 다시 그린다. 돌려받은 것을 들고 있는 동안만 지켜본다.
+#[must_use]
+pub fn watch<T: 'static>(binding: &Option<Binding>, cx: &mut Context<T>) -> Option<Subscription> {
+    let hub = binding.as_ref()?.hub.clone()?;
+    Some(cx.observe(&hub, |_, _, cx| cx.notify()))
 }
 
 /// 옛 값을 보이는 부분의 흐린 정도.
