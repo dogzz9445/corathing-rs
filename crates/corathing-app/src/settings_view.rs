@@ -1,7 +1,8 @@
-//! 설정창: 창 자리(켤 때 자리, 크기, 항상 위), 빠른 실행 바(자리, 버튼 목록), 단축키.
-//! 바꾸면 바로 전역 설정에 들어가고, 본 창이 2초마다 workspace.json 에 저장한다.
+//! 설정창: 창 자리(켤 때 자리, 크기, 항상 위), 빠른 실행 바(자리, 버튼 목록), 단축키, 플러그인.
+//! 바꾸면 바로 전역 설정에 들어가고, 본 창이 2초마다 workspace.json 에 저장한다. 플러그인을 끄고 켠 것만 바로 plugins.json 에 적는다.
 
 use corathing_sdk::corathing_core::live::host;
+use corathing_sdk::corathing_core::plugin_list::ALWAYS_ON;
 use corathing_sdk::corathing_core::quick::{Hotkey, Kept, Keys, QuickButton, SavedCommand};
 use corathing_sdk::corathing_core::settings::{BarPosition, Placement};
 use gpui_kit::component::Sizable as _;
@@ -16,8 +17,9 @@ use gpui_kit::{
 use crate::app_settings;
 use crate::command_editor::{self, CommandEditor};
 use crate::hotkeys::{self, Hotkeys, Paused};
+use crate::plugins::{self, Outcome, PluginReport, Plugins};
 use crate::quick_bar::{self, QuickButtons};
-use crate::ui::{Palette, panel, pill};
+use crate::ui::{Palette, action_pill, panel, pill};
 
 /// 쉽게 고를 수 있게 버튼 수를 묶어 둔다 (한 줄 10개 × 2줄). 단축키도 같은 수까지.
 const MAX_ROWS: usize = 20;
@@ -299,6 +301,65 @@ impl SettingsView {
             .children(problem.map(|text| div().text_xs().text_color(p.warning).child(text)))
             .into_any_element()
     }
+
+    fn set_plugin(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        self.message = plugins::set_on(id, on, cx).err().map(|e| format!("플러그인을 끄거나 켜지 못했어요: {e}").into());
+        cx.notify();
+    }
+
+    fn open_plugin_folder(&mut self, cx: &mut Context<Self>) {
+        let opened = plugins::folder().ok_or("폴더가 없어요".to_string()).and_then(|dir| open::that_detached(dir).map_err(|e| e.to_string()));
+        self.message = opened.err().map(|e| format!("플러그인 폴더를 열지 못했어요: {e}").into());
+        cx.notify();
+    }
+
+    /// 플러그인 한 줄: 이름과 파일, 지금 어떤지, 끄고 켜기.
+    fn plugin_line(&self, plugins: &Plugins, report: &PluginReport, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let (name, counts) = plugins.about(report);
+        let counts = counts.map(|(widgets, sources)| format!("위젯 {widgets}개 · 데이터소스 {sources}개"));
+        let (now, color) = match &report.outcome {
+            Outcome::Loaded { .. } => ("켜짐", p.accent),
+            Outcome::Off => ("꺼 둠", p.muted),
+            Outcome::Rejected { .. } | Outcome::Failed(_) => ("불러오지 못함", p.warning),
+        };
+        let on = plugins.will_be_on(report);
+        let next = plugins.is_waiting(report).then_some(if on { "앱을 다시 켜면 켜져요" } else { "앱을 다시 켜면 꺼져요" });
+        let id = report.id.clone();
+        let switch = if report.id == ALWAYS_ON {
+            div().text_xs().text_color(p.muted).child("늘 켜 둬요").into_any_element()
+        } else {
+            Switch::new(SharedString::from(id.clone()))
+                .checked(on)
+                .on_click(cx.listener(move |this, checked: &bool, _w, cx| this.set_plugin(&id, *checked, cx)))
+                .into_any_element()
+        };
+        let about = std::iter::once(report.id.clone()).chain(counts).collect::<Vec<_>>().join(" · ");
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().child(name))
+                            .child(div().text_xs().text_color(color).child(now))
+                            .children(next.map(|text| div().text_xs().text_color(p.warning).child(text))),
+                    )
+                    .child(div().text_xs().text_color(p.muted).child(about))
+                    .children(report.trouble().map(|text| div().text_xs().text_color(p.warning).child(text))),
+            )
+            .child(div().flex_none().child(switch))
+            .into_any_element()
+    }
 }
 
 fn line() -> Div {
@@ -364,6 +425,10 @@ impl Render for SettingsView {
         let problems = hotkeys::problems(cx).into_iter().chain(std::iter::repeat(None));
         let hotkeys: Vec<AnyElement> =
             self.hotkeys.iter().zip(problems).enumerate().map(|(i, (row, problem))| self.hotkey_line(i, row, problem, &p, cx)).collect();
+
+        let found = cx.try_global::<Plugins>();
+        let plugin_lines: Vec<AnyElement> = found.iter().flat_map(|f| f.reports.iter().map(|report| self.plugin_line(f, report, &p, cx))).collect();
+        let waiting = found.is_some_and(|f| f.reports.iter().any(|report| f.is_waiting(report)));
 
         let content = div()
             .id("settings")
@@ -449,6 +514,23 @@ impl Render for SettingsView {
                             this.add_hotkey(w, cx);
                         }),
                     ))),
+            )
+            .child(
+                section("플러그인", "끄면 그 위젯과 데이터소스가 멈춰요. 내용과 설정은 남아 있어서 다시 켜면 돌아와요. 앱을 다시 켜야 적용돼요")
+                    .children(plugin_lines)
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(pill("폴더 열기", false, border, &p).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _w, cx| this.open_plugin_folder(cx)),
+                            ))
+                            .children(waiting.then(|| {
+                                action_pill("지금 다시 켜기", accent, &p)
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::restart::again(cx)))
+                            })),
+                    ),
             );
 
         div()

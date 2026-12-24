@@ -9,6 +9,7 @@
 //!
 //! 이때는 화면의 상태를 믿을 수 없어서 새로 저장하지 않는다. 2초마다 하는 저장까지가 남는다.
 //! 켜지자마자 또 꺼지거나 한 시간에 세 번 넘게 꺼지면 다시 켜지 않고 까닭만 보인다 ([`may_restart`]).
+//! 설정창에서 다시 켜는 것([`again`])도 여기서 한다. 이때는 평소처럼 저장하고 끝낸 뒤에 켠다.
 //! 러스트의 panic 이 아닌 것(메모리 오류, 스택 넘침, 강제 종료)은 다루지 않는다.
 
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use serde_json::{Value as Json, json};
 
 const AFTER_CRASH: &str = "--after-crash";
 const TELL_CRASH: &str = "--tell-crash";
+const RESTARTED: &str = "--restarted";
 /// 한 시간에 이만큼까지만 다시 켠다.
 const MOST: usize = 3;
 const HOUR: u64 = 3600;
@@ -66,6 +68,17 @@ pub fn after_crash(args: &[String]) -> Option<Crash> {
     Crash::from_args(args, AFTER_CRASH)
 }
 
+/// 끝나는 중인 앱이 켠 것이다. 그 앱이 다 끝나기를 기다려야 한다.
+pub fn is_restart(args: &[String]) -> bool {
+    args.iter().any(|a| a == AFTER_CRASH || a == RESTARTED)
+}
+
+/// 저장하고 끝낸 뒤에 다시 켠다.
+pub fn again(cx: &mut gpui_kit::App) {
+    AGAIN.store(true, Ordering::Relaxed);
+    cx.quit();
+}
+
 /// 다시 켜지 않는다고 알리려고 켠 것이면 알리고 `true` 를 돌려준다. 플러그인은 부르지 않는다.
 pub fn tell(args: &[String]) -> bool {
     let Some(crash) = Crash::from_args(args, TELL_CRASH) else { return false };
@@ -85,6 +98,7 @@ fn may_restart(past: &[u64], now: u64) -> bool {
 /// 앞서 다시 켠 때들. [`run`] 이 정하고, 그 전에는 다시 켜지 않는다.
 static PAST: OnceLock<Vec<u64>> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
+static AGAIN: AtomicBool = AtomicBool::new(false);
 static IN_TRAY: AtomicBool = AtomicBool::new(false);
 /// 스레드마다 마지막 panic 의 글.
 static LAST: Mutex<Option<HashMap<ThreadId, String>>> = Mutex::new(None);
@@ -120,6 +134,10 @@ pub fn run(before: Option<&Crash>, app: impl FnOnce()) {
         crate::desktop::end_now();
     } else if corathing_sdk::guard::gave_up() {
         start_again();
+    } else if AGAIN.load(Ordering::Relaxed)
+        && let Err(e) = start_new(&[RESTARTED])
+    {
+        crate::desktop::tell_error(&format!("앱을 다시 켜지 못했어요. 직접 켜 주세요: {e}"));
     }
 }
 
@@ -163,11 +181,13 @@ fn start_again() {
     }
     crate::desktop::drop_tray_icon();
     eprintln!("{}", if again { "오류로 앱이 꺼져서 다시 켠다" } else { "오류로 앱이 자꾸 꺼져서 다시 켜지 않는다" });
-    let started = std::env::current_exe()
-        .and_then(|exe| std::process::Command::new(exe).arg(if again { AFTER_CRASH } else { TELL_CRASH }).arg(crash.to_arg()).spawn());
-    if let Err(e) = started {
+    if let Err(e) = start_new(&[if again { AFTER_CRASH } else { TELL_CRASH }, &crash.to_arg()]) {
         eprintln!("다시 켜지 못했다: {e}");
     }
+}
+
+fn start_new(args: &[&str]) -> std::io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?).args(args).spawn().map(drop)
 }
 
 #[cfg(test)]

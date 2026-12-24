@@ -32,6 +32,7 @@ jobs:
       - run: cargo test -p corathing-sdk -p corathing-app -p corathing-plugin-basics
       - run: scripts/screenshot.sh dist/screenshots
       - run: scripts/crash-check.sh dist/screenshots/crash
+      - run: scripts/plugins-check.sh dist/screenshots/plugins
       - uses: actions/upload-artifact@v7
         with:
           name: corathing-screenshots
@@ -87,6 +88,9 @@ jobs:
       - name: Crash on purpose (restart, stop when it keeps crashing)
         shell: pwsh
         run: scripts/windows-crash-check.ps1 dist/corathing target/release/corathing_crash_test.dll dist/window-check
+      - name: Turn a plugin off and on in the settings window
+        shell: pwsh
+        run: scripts/windows-plugins-check.ps1 dist/corathing target/release/corathing_crash_test.dll dist/window-check
       - uses: actions/upload-artifact@v7
         if: always()
         with:

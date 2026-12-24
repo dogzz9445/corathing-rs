@@ -55,7 +55,7 @@ enum Card {
         told: Option<Showing>,
     },
     /// 등록되지 않은 위젯. 상태는 파일에 그대로 둔다.
-    Missing { key: SharedString },
+    Missing { key: SharedString, why: Option<String> },
     /// 만들다가 panic 이 난 위젯.
     Failed { key: SharedString, error: SharedString },
 }
@@ -100,7 +100,8 @@ pub struct WorkspaceView {
     notice: Option<SharedString>,
     add_menu_open: bool,
     tool_menu: Option<ToolMenu>,
-    plugin_lines: Vec<SharedString>,
+    /// 켜 두었는데 불러오지 못한 플러그인들.
+    plugin_troubles: Vec<SharedString>,
 }
 
 /// 저장된 위젯 상태를 지금 모양으로 옮긴 것.
@@ -115,7 +116,7 @@ impl WorkspaceView {
         registry: Rc<Registry>,
         store: Option<PathBuf>,
         notice: Option<String>,
-        plugin_lines: Vec<String>,
+        plugin_troubles: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -146,7 +147,7 @@ impl WorkspaceView {
             }),
             add_menu_open: false,
             tool_menu: None,
-            plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
+            plugin_troubles: plugin_troubles.into_iter().map(Into::into).collect(),
         };
         this.slots = this.cards_of_board(window, cx);
         this.tell_choices(cx);
@@ -201,7 +202,7 @@ impl WorkspaceView {
                     Err(error) => Card::Failed { key: placement.widget.clone().into(), error: error.into() },
                 }
             }
-            None => Card::Missing { key: placement.widget.clone().into() },
+            None => Card::Missing { key: placement.widget.clone().into(), why: crate::plugins::why_missing(&placement.widget, cx) },
         }
     }
 
@@ -480,20 +481,22 @@ impl Render for WorkspaceView {
                     .children(self.layers_open.then(|| self.layer_panel(&p, cx)))
                     .children(self.options_panel(&p, cx)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .px_5()
-                    .py_2()
-                    .bg(p.chrome)
-                    .border_t_1()
-                    .border_color(p.border)
-                    .text_xs()
-                    .text_color(p.muted)
-                    .children(self.notice.clone().map(|n| div().text_color(p.accent).child(n)))
-                    .children(self.plugin_lines.iter().cloned()),
-            )
+            .when(self.notice.is_some() || !self.plugin_troubles.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .px_5()
+                        .py_2()
+                        .bg(p.chrome)
+                        .border_t_1()
+                        .border_color(p.border)
+                        .text_xs()
+                        .text_color(p.muted)
+                        .children(self.notice.clone().map(|n| div().text_color(p.accent).child(n)))
+                        .children(self.plugin_troubles.iter().cloned()),
+                )
+            })
             .children(crate::confirm::overlay(window, &p, cx))
     }
 }

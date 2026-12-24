@@ -53,21 +53,21 @@ fn main() {
 
 /// `crash` 는 앞의 앱이 오류로 꺼지면서 넘긴 것.
 fn start(args: Vec<String>, crash: Option<restart::Crash>) {
-    let loaded = plugins::load_all();
-    let lines: Vec<String> = loaded.reports.iter().map(|r| r.summary()).collect();
+    let workspace_path = storage::workspace_path();
+    let plugins::LoadedPlugins { registry, mut plugins } = plugins::load_all(workspace_path.as_ref().map(|p| p.with_file_name("plugins.json")));
 
     if args.iter().any(|a| a == "--describe") {
-        println!("{:#}", loaded.registry.describe());
+        println!("{:#}", registry.describe());
         return;
     }
     if args.iter().any(|a| a == "--check-plugins") {
         println!("본체 ABI: {}", corathing_sdk::ABI_LINE);
-        for line in &lines {
-            println!("{line}");
+        for report in &plugins.reports {
+            println!("{}", report.summary());
         }
-        let widgets: Vec<_> = loaded.registry.widgets().iter().map(|w| w.key()).collect();
+        let widgets: Vec<_> = registry.widgets().iter().map(|w| w.key()).collect();
         println!("등록된 위젯: {}", widgets.join(", "));
-        let ok = loaded.reports.iter().any(|r| matches!(r.outcome, plugins::Outcome::Loaded { .. }));
+        let ok = plugins.reports.iter().any(|r| matches!(r.outcome, plugins::Outcome::Loaded { .. }));
         std::process::exit(if ok { 0 } else { 1 });
     }
     let smoke = args.iter().any(|a| a == "--smoke");
@@ -77,19 +77,18 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
 
     // 닫기를 눌러도 트레이에 남으므로, 다시 실행하면 새로 켜지 않고 켜져 있는 창을 보인다.
     // 둘이 같이 켜지면 같은 workspace.json 을 서로 덮어쓴다.
-    // 오류로 다시 켠 것이면 앞의 앱이 다 끝나기를 기다린다.
-    let patience = if crash.is_some() { Duration::from_secs(15) } else { Duration::ZERO };
-    if !smoke && !desktop::claim_single_instance(storage::workspace_path().as_deref(), patience) {
+    // 앞의 앱이 끝나면서 켠 것이면 그 앱이 다 끝나기를 기다린다.
+    let patience = if restart::is_restart(&args) { Duration::from_secs(15) } else { Duration::ZERO };
+    if !smoke && !desktop::claim_single_instance(workspace_path.as_deref(), patience) {
         println!("이미 켜져 있어서 그 창을 보였다");
         return;
     }
 
-    let registry = Rc::new(loaded.registry);
-    let storage::Opened { mut workspace, secrets, store, notice } = storage::open(storage::workspace_path(), &registry);
-    let notice = match (crash.as_ref().map(restart::Crash::notice), notice) {
-        (Some(crash), Some(notice)) => Some(format!("{crash} / {notice}")),
-        (crash, notice) => crash.or(notice),
-    };
+    let registry = Rc::new(registry);
+    let plugins_notice = plugins.remember();
+    let storage::Opened { mut workspace, secrets, store, notice } = storage::open(workspace_path, &registry);
+    let notices: Vec<String> = [crash.as_ref().map(restart::Crash::notice), notice, plugins_notice].into_iter().flatten().collect();
+    let notice = (!notices.is_empty()).then(|| notices.join(" / "));
     if workspace.quick_buttons.is_empty() {
         workspace.quick_buttons = corathing_sdk::corathing_core::quick::default_buttons(dirs::home_dir().as_deref());
     }
@@ -100,6 +99,8 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
         cx.set_global(quick_bar::QuickButtons(workspace.quick_buttons.clone()));
         cx.set_global(hotkeys::Hotkeys(workspace.hotkeys.clone()));
         cx.set_global(app_settings::AppSettings(workspace.settings.clone()));
+        let troubles = plugins.reports.iter().filter_map(plugins::PluginReport::trouble).collect();
+        cx.set_global(plugins);
         data_sources::start_all(&workspace, registry.clone(), secrets, cx);
         host::install(cx);
 
@@ -111,7 +112,7 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
                 false
             });
             chrome::soften_border(window, cx);
-            cx.new(|cx| WorkspaceView::new(workspace, registry, store, notice, lines, window, cx))
+            cx.new(|cx| WorkspaceView::new(workspace, registry, store, notice, troubles, window, cx))
         });
 
         cx.spawn(async move |cx| {
