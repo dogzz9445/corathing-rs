@@ -5,10 +5,8 @@ use std::time::Duration;
 
 use corathing_sdk::corathing_core::{extract, http_line};
 use corathing_sdk::Field;
-use corathing_sdk::live::{
-    ActionInfo, Args, DataSource, DataSourceFactory, Hub, Job, Outcome, PointInfo, STATUS, Value, ValueKind, actions,
-};
-use gpui_kit::{App, Entity, Task};
+use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, PointInfo, STATUS, Value, ValueKind, actions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -88,17 +86,19 @@ impl DataSourceFactory for MetricFactory {
             Field::number("history", "그래프에 남길 개수"),
         ]
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let mut source = MetricSource { config: first_config(config), task: None };
-        source.start(None, &hub, cx);
-        Box::new(source)
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        Some(Box::new(MetricSource { config: first_config(config), job: None }))
     }
 }
 
 struct MetricSource {
     config: MetricConfig,
-    task: Option<Task<()>>,
+    /// 다음 읽기의 결과를 기다리는 일.
+    job: Option<Job>,
 }
+
+/// 뒤에서 읽는 일과 다음에 읽을 때를 알리는 알람의 이름.
+const READ: &str = "read";
 
 /// 한 번 읽는다 (백그라운드에서).
 fn read_metric(config: &MetricConfig) -> Result<Value, String> {
@@ -121,62 +121,65 @@ fn read_metric(config: &MetricConfig) -> Result<Value, String> {
 }
 
 impl MetricSource {
-    /// `job` 은 첫 번째 읽기의 결과를 기다리는 일.
-    fn start(&mut self, mut job: Option<Job>, hub: &Entity<Hub>, cx: &mut App) {
-        let config = self.config.clone();
+    /// 읽던 것을 잊고 지금 설정으로 바로 읽는다.
+    fn restart(&mut self, cx: &mut Cx) {
+        let config = &self.config;
         let mut value = PointInfo::new(VALUE, "값", ValueKind::Number).range(config.min, config.max).fresh_for(fresh_for(config.interval_seconds.max(1), config.timeout_seconds));
         if !config.unit.is_empty() {
             value = value.unit(&config.unit);
         }
-        hub.update(cx, |hub, _| {
-            hub.state.set_points(vec![value, PointInfo::new(STATUS, "상태", ValueKind::Text)]);
-            hub.state.set_history_capacity(config.history.clamp(2, 1000));
-        });
-        let hub = hub.clone();
-        self.task = Some(cx.spawn(async move |cx| {
-            loop {
-                let c = config.clone();
-                let value = cx.background_executor().spawn(async move { read_metric(&c) }).await;
-                let read = value.as_ref().map(|_| "읽었어요".to_string()).map_err(Clone::clone);
-                let status = value.as_ref().err().cloned().unwrap_or_else(|| "읽음".into());
-                if hub
-                    .downgrade()
-                    .update(cx, |hub, cx| hub.publish_results([(VALUE.to_string(), value), (STATUS.to_string(), Ok(Value::Text(status)))], cx))
-                    .is_err()
-                {
-                    return;
-                }
-                if let Some(job) = job.take() {
-                    job.finish_with(read, cx);
-                }
-                cx.background_executor().timer(Duration::from_secs(config.interval_seconds.clamp(1, 86_400))).await;
-            }
-        }));
+        let state = cx.state_mut();
+        state.set_points(vec![value, PointInfo::new(STATUS, "상태", ValueKind::Text)]);
+        state.set_history_capacity(config.history.clamp(2, 1000));
+        cx.cancel_timer(READ);
+        cx.cancel_work(READ);
+        self.timer(READ, cx);
     }
 }
 
-impl DataSource for MetricSource {
+impl Source for MetricSource {
+    fn start(&mut self, cx: &mut Cx) {
+        self.restart(cx);
+    }
+
+    fn timer(&mut self, _name: &str, cx: &mut Cx) {
+        let config = self.config.clone();
+        cx.work(READ, move || read_metric(&config));
+    }
+
+    fn received(&mut self, message: Message, cx: &mut Cx) {
+        let Ok(value) = message.downcast::<Result<Value, String>>() else { return };
+        let read = value.as_ref().as_ref().map(|_| "읽었어요".to_string()).map_err(Clone::clone);
+        let status = value.as_ref().as_ref().err().cloned().unwrap_or_else(|| "읽음".into());
+        cx.publish_results([(VALUE.to_string(), *value), (STATUS.to_string(), Ok(Value::Text(status)))]);
+        if let Some(job) = self.job.take() {
+            job.finish_with(read, cx);
+        }
+        cx.after(Duration::from_secs(self.config.interval_seconds.clamp(1, 86_400)), READ);
+    }
+
     fn actions(&self) -> Vec<ActionInfo> {
         vec![ActionInfo::new(actions::REFRESH, "지금 읽기", vec![])]
     }
 
-    fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, _args: &Args, cx: &mut Cx) -> Reply {
         if action != actions::REFRESH {
-            return Outcome::fail(format!("'{action}' 는 지표가 할 수 없는 일이에요"));
+            return Reply::fail(format!("'{action}' 는 지표가 할 수 없는 일이에요"));
         }
-        let job = hub.update(cx, |hub, cx| hub.start_job("읽는 중", cx));
-        let outcome = job.outcome();
-        self.start(Some(job), hub, cx);
-        outcome
+        self.job = Some(cx.start_job("읽는 중"));
+        self.restart(cx);
+        Reply::Started
     }
 
     fn config(&self) -> Option<Json> {
         serde_json::to_value(&self.config).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         self.config = next_config(config, &self.config);
-        self.start(None, hub, cx);
+        // 앞의 설정으로 읽던 결과를 기다리던 일은 끝을 알 수 없다.
+        self.job = None;
+        self.restart(cx);
     }
 }
 

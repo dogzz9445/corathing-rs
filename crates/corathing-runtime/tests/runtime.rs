@@ -338,6 +338,43 @@ fn readings_come_back_in_the_order_they_were_asked() {
     assert_eq!(b.rt.snapshot("ds1").unwrap().history("n"), [1.0, 2.0, 3.0]);
 }
 
+#[test]
+fn cancelled_work_says_nothing_and_holds_nothing_up() {
+    /// 읽을 곳을 바꾸면 앞의 읽기를 잊는다. 읽는 일은 시험이 답을 줄 때까지 막혀 있다.
+    struct Moved(Vec<Option<Receiver<f64>>>);
+    impl Moved {
+        fn read(&mut self, place: usize, cx: &mut Cx) {
+            let answer = self.0[place].take().unwrap();
+            cx.cancel_work("read");
+            cx.work("read", move || answer.recv().unwrap_or(-1.0));
+        }
+    }
+    impl Source for Moved {
+        fn start(&mut self, cx: &mut Cx) {
+            self.read(0, cx);
+            // 기다리던 일도 같이 잊는다.
+            cx.work("read", || -2.0);
+        }
+        fn reconfigure(&mut self, _config: &Json, cx: &mut Cx) {
+            self.read(1, cx);
+        }
+        fn received(&mut self, message: Message, cx: &mut Cx) {
+            cx.publish("n", Value::Number(*message.downcast::<f64>().unwrap()));
+        }
+    }
+    let mut b = Bench::new();
+    let ((old, old_place), (new, new_place)) = (channel(), channel());
+    b.rt.add("ds1", Box::new(Moved(vec![Some(old_place), Some(new_place)])));
+    b.rt.reconfigure("ds1", &Json::Null).unwrap();
+    // 앞의 읽기가 아직 막혀 있어도 새 읽기는 끝난다.
+    new.send(2.0).unwrap();
+    b.wait(|b| b.value("ds1", "n") == number(2.0));
+    old.send(1.0).unwrap();
+    b.woken.recv_timeout(Duration::from_secs(10)).unwrap();
+    b.pump();
+    assert_eq!(b.rt.snapshot("ds1").unwrap().history("n"), [2.0]);
+}
+
 /// 알람이 울릴 때마다 센다.
 struct Ticker(Arc<AtomicUsize>);
 impl Source for Ticker {

@@ -135,7 +135,7 @@ CI 의 `windows` 작업이 묶음을 만든 뒤 돌리고, 캡처를 `corathing-
 ```
 crates/corathing-core            UI 없는 부분: 보드 상태, 값과 id 규칙, 일정·HTTP·OBS 해석, ABI 정보 (리눅스 테스트)
   src/samples.rs                 처음 실행할 때 들어 있는 예제 보드와 데이터소스
-crates/corathing-runtime         UI 없이 데이터소스를 돌리는 부분 (리눅스 테스트). 변수·할 일 목록·실행 앱이 여기서 돌고 나머지는 옮기는 중이다
+crates/corathing-runtime         UI 없이 데이터소스를 돌리는 부분 (리눅스 테스트). 소켓·시리얼·OBS·IP 프로필만 빼고 여기서 돌고, 그 넷은 옮기는 중이다
 crates/corathing-sdk             플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
   src/engine.rs                  런타임을 화면에 잇는 곳. 띄우고 설정을 읽는 권한은 본체만 갖는다
 crates/corathing-app             본체 (실행 파일 corathing)

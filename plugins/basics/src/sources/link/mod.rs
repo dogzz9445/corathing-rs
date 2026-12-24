@@ -389,7 +389,7 @@ impl LinkSource {
             self.disconnect(hub, cx);
             return Outcome::done_with("끊었어요");
         }
-        let (def, value_text) = match settable_value(&self.devices.borrow(), &[CONNECTED], &point, toggle, args, hub, cx) {
+        let (def, value_text) = match settable_value(&self.devices.borrow(), &[CONNECTED], &point, toggle, args, &hub.read(cx).state) {
             Ok(found) => found,
             Err(e) => return Outcome::fail(e),
         };

@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corathing_sdk::Field;
-use corathing_sdk::live::{ActionInfo, Args, DataSource, DataSourceFactory, Hub, Outcome, PointInfo, ValueKind, actions};
+use corathing_sdk::corathing_runtime::{Cx, Message, Reply, Source};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, PointInfo, ValueKind, actions};
 use corathing_sdk::system::{Sampler, Snapshot};
-use gpui_kit::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -51,10 +51,8 @@ impl DataSourceFactory for SystemFactory {
             Field::number("history", "그래프에 남길 개수").hint("10 ~ 600"),
         ]
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let mut source = SystemSource { config: limited(first_config(config)), sampler: Arc::new(Mutex::new(Sampler::new())), task: None };
-        source.start(&hub, cx);
-        Box::new(source)
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        Some(Box::new(SystemSource { config: limited(first_config(config)), sampler: Arc::new(Mutex::new(Sampler::new())) }))
     }
 }
 
@@ -67,8 +65,10 @@ fn limited(mut c: SystemConfig) -> SystemConfig {
 struct SystemSource {
     config: SystemConfig,
     sampler: Arc<Mutex<Sampler>>,
-    task: Option<Task<()>>,
 }
+
+/// 뒤에서 재는 일과 다음에 잴 때를 알리는 알람의 이름.
+const SAMPLE: &str = "sample";
 
 fn fixed_points() -> Vec<PointInfo> {
     let pct = Some(0.0);
@@ -82,61 +82,55 @@ fn fixed_points() -> Vec<PointInfo> {
     ]
 }
 
-fn apply_snapshot(hub: &mut Hub, snapshot: Snapshot, cx: &mut gpui_kit::Context<Hub>) {
+fn apply_snapshot(snapshot: Snapshot, cx: &mut Cx) {
     let mut points = fixed_points();
     points.extend(snapshot.disk_points);
-    if hub.state.points().len() != points.len() {
-        hub.state.set_points(points);
+    if cx.state().points().len() != points.len() {
+        cx.state_mut().set_points(points);
     }
-    hub.publish_all(snapshot.values, cx);
+    cx.publish_results(snapshot.values.into_iter().map(|(point, value)| (point, Ok(value))));
 }
 
-impl SystemSource {
-    fn start(&mut self, hub: &Entity<Hub>, cx: &mut App) {
-        let config = self.config;
+impl Source for SystemSource {
+    fn start(&mut self, cx: &mut Cx) {
+        let state = cx.state_mut();
+        state.set_points(fixed_points());
+        state.set_history_capacity(self.config.history);
+        state.clear_history();
+        cx.cancel_timer(SAMPLE);
+        cx.cancel_work(SAMPLE);
+        self.timer(SAMPLE, cx);
+    }
+
+    fn timer(&mut self, _name: &str, cx: &mut Cx) {
         let sampler = self.sampler.clone();
-        hub.update(cx, |hub, _| {
-            hub.state.set_points(fixed_points());
-            hub.state.set_history_capacity(config.history);
-            hub.state.clear_history();
-        });
-        let task = hub.update(cx, |_, cx| {
-            cx.spawn(async move |hub, cx| {
-                loop {
-                    let sampler = sampler.clone();
-                    let snapshot = cx
-                        .background_executor()
-                        .spawn(async move { sampler.lock().map(|mut s| s.sample()).ok() })
-                        .await;
-                    if let Some(snapshot) = snapshot
-                        && hub.update(cx, |hub, cx| apply_snapshot(hub, snapshot, cx)).is_err()
-                    {
-                        break;
-                    }
-                    cx.background_executor().timer(Duration::from_millis(config.interval_ms)).await;
-                }
-            })
-        });
-        self.task = Some(task);
+        cx.work(SAMPLE, move || sampler.lock().map(|mut s| s.sample()).ok());
     }
-}
 
-impl DataSource for SystemSource {
+    fn received(&mut self, message: Message, cx: &mut Cx) {
+        if let Ok(snapshot) = message.downcast::<Option<Snapshot>>()
+            && let Some(snapshot) = *snapshot
+        {
+            apply_snapshot(snapshot, cx);
+        }
+        cx.after(Duration::from_millis(self.config.interval_ms), SAMPLE);
+    }
+
     fn actions(&self) -> Vec<ActionInfo> {
         vec![ActionInfo::new(actions::REFRESH, "지금 재기", vec![])]
     }
 
-    fn invoke(&mut self, action: &str, _args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, _args: &Args, cx: &mut Cx) -> Reply {
         if action != actions::REFRESH {
-            return Outcome::fail(format!("'{action}' 는 시스템 지표가 할 수 없는 일이에요"));
+            return Reply::fail(format!("'{action}' 는 시스템 지표가 할 수 없는 일이에요"));
         }
         let snapshot = self.sampler.lock().map(|mut s| s.sample());
         match snapshot {
             Ok(snapshot) => {
-                hub.update(cx, |hub, cx| apply_snapshot(hub, snapshot, cx));
-                Outcome::done()
+                apply_snapshot(snapshot, cx);
+                Reply::done()
             }
-            Err(_) => Outcome::fail("지금은 잴 수 없어요"),
+            Err(_) => Reply::fail("지금은 잴 수 없어요"),
         }
     }
 
@@ -144,9 +138,8 @@ impl DataSource for SystemSource {
         serde_json::to_value(self.config).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         self.config = limited(next_config(config, &self.config));
-        self.task = None;
-        self.start(hub, cx);
+        self.start(cx);
     }
 }

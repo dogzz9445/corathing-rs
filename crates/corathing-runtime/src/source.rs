@@ -103,8 +103,8 @@ pub(crate) struct Mail {
 
 pub(crate) enum Body {
     Message(Message),
-    /// 이름 붙은 일이 끝났다. Err 는 panic.
-    Worked { name: String, result: Result<Message, String> },
+    /// 이름 붙은 일이 끝났다. Err 는 panic. `round` 는 [`Cx::cancel_work`] 전에 시작한 것을 가려낸다.
+    Worked { name: String, round: u64, result: Result<Message, String> },
     /// 끝을 알리지 않고 버려진 일.
     Lost(JobId),
 }
@@ -182,6 +182,7 @@ pub(crate) enum Effect {
     Timer(String, Duration),
     CancelTimer(String),
     Work(String, Work),
+    CancelWork(String),
     Command(Command),
 }
 
@@ -257,6 +258,12 @@ impl Cx<'_> {
     /// 일정한 간격으로 읽을 때는 앞의 것을 받은 다음에 [`Cx::after`] 를 맞춰야 느린 장치에서 밀리지 않는다.
     pub fn work<T: Any + Send>(&mut self, name: &str, work: impl FnOnce() -> T + Send + 'static) {
         self.effects.push(Effect::Work(name.into(), Box::new(move || Box::new(work()))));
+    }
+
+    /// 이 이름으로 시킨 일을 모두 잊는다. 이미 도는 것은 끝까지 돌지만 그 소식은 오지 않고, 새로 시킨 일은 기다리지 않고 시작한다.
+    /// 설정을 바꿔 다시 읽을 때 쓴다. 예전 주소에서 늦게 온 답이 새 값을 덮지 않는다.
+    pub fn cancel_work(&mut self, name: &str) {
+        self.effects.push(Effect::CancelWork(name.into()));
     }
 
     /// 직접 띄운 스레드가 소식을 보낼 곳.

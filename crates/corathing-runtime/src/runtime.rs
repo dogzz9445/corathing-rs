@@ -24,11 +24,17 @@ struct Slot {
     state: Arc<LiveState>,
     /// 알람 이름 → 울릴 때 ([`Now::elapsed`]).
     timers: BTreeMap<String, Duration>,
-    /// 도는 중인 일 이름 → 그 뒤에 기다리는 일.
-    working: BTreeMap<String, VecDeque<Work>>,
+    /// 일 이름 → 도는 중인 일.
+    working: BTreeMap<String, Working>,
     /// 지켜보는 값을 마지막으로 알려 준 모습.
     seen: BTreeMap<PointRef, Seen>,
     born: u64,
+}
+
+/// 뒤에서 도는 일 하나와 그 뒤에 기다리는 일.
+struct Working {
+    round: u64,
+    waiting: VecDeque<Work>,
 }
 
 /// 아직 끝나지 않은 일.
@@ -44,6 +50,7 @@ pub struct Runtime {
     slots: BTreeMap<String, Slot>,
     now: Now,
     last_born: u64,
+    last_round: u64,
     last_job: JobId,
     jobs: HashMap<JobId, Running>,
     /// 데이터소스가 다른 데이터소스에 시킨 일: (시킨 쪽, 일).
@@ -63,6 +70,7 @@ impl Runtime {
             slots: BTreeMap::new(),
             now,
             last_born: 0,
+            last_round: 0,
             last_job: 0,
             jobs: HashMap::new(),
             commands: Vec::new(),
@@ -216,9 +224,10 @@ impl Runtime {
         let message = match mail.body {
             Body::Message(message) => message,
             Body::Lost(job) => return self.finish(job, Status::Failed(LOST.into())),
-            Body::Worked { name, result } => {
-                match slot.working.get_mut(&name).and_then(VecDeque::pop_front) {
-                    Some(next) => work_behind(name, next, self.post_of(&mail.source, mail.born)),
+            Body::Worked { name, round, result } => {
+                let Some(working) = slot.working.get_mut(&name).filter(|w| w.round == round) else { return };
+                match working.waiting.pop_front() {
+                    Some(next) => work_behind(name, round, next, self.post_of(&mail.source, mail.born)),
                     None => drop(slot.working.remove(&name)),
                 }
                 match result {
@@ -340,19 +349,21 @@ impl Runtime {
                 return;
             }
             Effect::Command(command) => return self.commands.push((id.into(), command)),
-            Effect::Timer(..) | Effect::CancelTimer(_) | Effect::Work(..) => {}
+            Effect::Timer(..) | Effect::CancelTimer(_) | Effect::Work(..) | Effect::CancelWork(_) => {}
         }
         let Some(slot) = self.slots.get_mut(id) else { return };
         match effect {
             Effect::Timer(name, delay) => drop(slot.timers.insert(name, self.now.elapsed + delay)),
             Effect::CancelTimer(name) => drop(slot.timers.remove(&name)),
             Effect::Work(name, work) => match slot.working.get_mut(&name) {
-                Some(waiting) => waiting.push_back(work),
+                Some(working) => working.waiting.push_back(work),
                 None => {
-                    slot.working.insert(name.clone(), VecDeque::new());
-                    work_behind(name, work, post.clone());
+                    self.last_round += 1;
+                    slot.working.insert(name.clone(), Working { round: self.last_round, waiting: VecDeque::new() });
+                    work_behind(name, self.last_round, work, post.clone());
                 }
             },
+            Effect::CancelWork(name) => drop(slot.working.remove(&name)),
             _ => {}
         }
     }
@@ -424,9 +435,9 @@ fn missing(id: &str) -> String {
     format!("데이터소스 '{id}' 가 없어요")
 }
 
-fn work_behind(name: String, work: Work, post: Post) {
+fn work_behind(name: String, round: u64, work: Work, post: Post) {
     std::thread::spawn(move || {
         let result = catch(work);
-        post.put(Body::Worked { name, result });
+        post.put(Body::Worked { name, round, result });
     });
 }
