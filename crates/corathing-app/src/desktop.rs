@@ -1,14 +1,14 @@
 //! 윈도우 전용: 트레이 아이콘과 전역 핫키, 한 번만 켜기. 본 창을 닫으면 트레이로 들어간다.
-//! - 트레이 왼쪽 클릭·Ctrl+Alt+C: Corathing 창 앞으로 (감춰져 있으면 다시 보인다)
+//! - 트레이 왼쪽 클릭: Corathing 창 앞으로 (감춰져 있으면 다시 보인다)
 //! - 트레이 오른쪽 클릭: 메뉴 (보이기, 빠른 실행 바, 설정, 끝내기)
-//! - Ctrl+Alt+Space: 빠른 실행 바 열기·닫기
+//! - 단축키: [`crate::hotkeys`] 의 목록대로 걸고, 누르면 그 일을 시킨다. 목록이 바뀌면 다시 건다.
 //!
 //! tray-icon·global-hotkey 는 숨은 Win32 창으로 메시지를 받는다. GPUI 가 메인 스레드에서
 //! 메시지 루프를 돌리므로 이벤트가 채널로 온다. 0단계는 그 채널을 100ms 마다 확인한다.
 
 use std::path::Path;
 
-use gpui_kit::{AnyWindowHandle, App, Global, Window};
+use gpui_kit::{App, Global, Window};
 
 /// 트레이 아이콘이 떠 있다. 없으면 창을 감췄을 때 다시 열 길이 없으므로 닫기는 끝내기가 된다.
 struct TrayReady;
@@ -28,9 +28,8 @@ pub fn close_main(window: &mut Window, cx: &mut App) -> bool {
 }
 
 #[cfg(windows)]
-pub fn install(window: AnyWindowHandle, cx: &mut App) {
-    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+pub fn install(cx: &mut App) {
+    use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
     use std::time::Duration;
     use tray_icon::menu::MenuEvent;
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -41,19 +40,10 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) {
         Err(reason) => eprintln!("트레이: {reason}"),
     }
 
-    // 다른 앱이 핫키를 먼저 잡고 있어도 트레이는 그대로 쓴다.
-    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyC);
-    let bar_hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-    let manager = GlobalHotKeyManager::new().inspect_err(|e| eprintln!("핫키: {e}")).ok();
-    for key in [hotkey, bar_hotkey] {
-        if let Some(Err(e)) = manager.as_ref().map(|m| m.register(key)) {
-            eprintln!("핫키: {e}");
-        }
-    }
+    let held = keys::install(cx);
 
     cx.spawn(async move |cx| {
-        // 트레이와 핫키는 이 작업이 살아 있는 동안 유지된다.
-        let _keep = manager;
+        // 트레이와 단축키는 이 작업이 살아 있는 동안 유지된다.
         loop {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let mut bring_front = single::take_show_request();
@@ -77,13 +67,10 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) {
                     bring_front = true;
                 }
             }
+            let mut pressed = Vec::new();
             while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
                 if event.state == HotKeyState::Pressed {
-                    if event.id == hotkey.id() {
-                        bring_front = true;
-                    } else if event.id == bar_hotkey.id() {
-                        toggle_bar = true;
-                    }
+                    pressed.extend(held.find(event.id));
                 }
             }
             if quit_now {
@@ -97,17 +84,114 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) {
                 let _ = cx.update(crate::quick_bar::toggle);
             }
             if bring_front {
-                let _ = cx.update(|cx| window.update(cx, |_, window, cx| crate::app_settings::show(window, cx)));
-                // 창이 보인 다음에 앞으로 가져온다.
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-                let _ = cx.update(|cx| {
-                    cx.activate(true);
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
-                });
+                let _ = cx.update(crate::host::show_main);
+            }
+            for (keys, command) in pressed {
+                let _ = cx.update(|cx| crate::commands::run_unseen(&keys, &command, cx));
             }
         }
     })
     .detach();
+}
+
+/// 운영체제에 건 단축키.
+#[cfg(windows)]
+mod keys {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use corathing_sdk::corathing_core::quick::{Keys, SavedCommand, wanted};
+    use global_hotkey::GlobalHotKeyManager;
+    use global_hotkey::hotkey::HotKey;
+    use gpui_kit::App;
+
+    use crate::hotkeys::{Hotkeys, Paused, Refused, list};
+
+    pub struct Held {
+        manager: GlobalHotKeyManager,
+        /// 걸려고 한 것 모두. 운영체제가 받지 않은 것은 `HotKey` 가 없다.
+        keys: Vec<(Keys, Option<HotKey>, SavedCommand)>,
+    }
+
+    /// 놓으면 걸어 둔 단축키도 풀린다.
+    #[derive(Clone, Default)]
+    pub struct Shared(Rc<RefCell<Option<Held>>>);
+
+    impl Shared {
+        /// 눌린 단축키의 이름과 시킬 일.
+        pub fn find(&self, id: u32) -> Option<(String, SavedCommand)> {
+            let held = self.0.borrow();
+            let (keys, _, command) = held.as_ref()?.keys.iter().find(|(_, held, _)| held.is_some_and(|h| h.id() == id))?;
+            Some((keys.to_string(), command.clone()))
+        }
+    }
+
+    /// 지금 목록대로 걸고, 목록이 바뀌면 다시 건다.
+    pub fn install(cx: &mut App) -> Shared {
+        let held = Shared::default();
+        match GlobalHotKeyManager::new() {
+            Ok(manager) => *held.0.borrow_mut() = Some(Held { manager, keys: Vec::new() }),
+            Err(e) => eprintln!("핫키: {e}"),
+        }
+        sync(&held, cx);
+        let (listed, paused) = (held.clone(), held.clone());
+        cx.observe_global::<Hotkeys>(move |cx| sync(&listed, cx)).detach();
+        cx.observe_global::<Paused>(move |cx| sync(&paused, cx)).detach();
+        held
+    }
+
+    fn sync(held: &Shared, cx: &mut App) {
+        let mut held = held.0.borrow_mut();
+        let Some(held) = held.as_mut() else { return };
+        let hotkeys = if cx.try_global::<Paused>().is_some_and(|p| p.0) { Vec::new() } else { list(cx) };
+        let now: Vec<(Keys, SavedCommand)> =
+            hotkeys.iter().zip(wanted(&hotkeys)).filter_map(|(hotkey, keys)| Some((keys?.ok()?, hotkey.known()?.command.clone()))).collect();
+        if now.iter().map(|(keys, _)| keys).eq(held.keys.iter().map(|(keys, _, _)| keys)) {
+            // 시킬 일만 바뀌었다.
+            for ((_, new), (_, _, command)) in now.into_iter().zip(&mut held.keys) {
+                *command = new;
+            }
+            return;
+        }
+        for (_, old, _) in held.keys.drain(..) {
+            if let Some(Err(e)) = old.map(|key| held.manager.unregister(key)) {
+                eprintln!("핫키 놓기: {e}");
+            }
+        }
+        held.keys = now
+            .into_iter()
+            .map(|(keys, command)| {
+                let registered = hot_key(&keys).and_then(|key| held.manager.register(key).map(|()| key).map_err(|e| e.to_string()));
+                let key = registered.inspect_err(|e| eprintln!("핫키 {keys}: {e}")).ok();
+                (keys, key, command)
+            })
+            .collect();
+        // 새 단축키를 누르는 동안에는 모두 놓았을 뿐이라 지난 결과를 둔다.
+        if !cx.try_global::<Paused>().is_some_and(|p| p.0) {
+            let refused = held.keys.iter().filter(|(_, key, _)| key.is_none()).map(|(keys, _, _)| keys.clone()).collect();
+            cx.set_global(Refused(refused));
+        }
+    }
+
+    fn hot_key(keys: &Keys) -> Result<HotKey, String> {
+        keys.to_string().replace("Win+", "Super+").parse().map_err(|e: global_hotkey::hotkey::HotKeyParseError| e.to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_key_we_accept_has_a_windows_key() {
+            let letters = ('A'..='Z').chain('0'..='9').map(String::from);
+            let functions = (1..=12).map(|n| format!("F{n}"));
+            let named = ["Space", "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "Insert", "Delete"].map(String::from);
+            for key in letters.chain(functions).chain(named) {
+                let keys = Keys::new(true, true, true, true, &key).unwrap();
+                assert!(hot_key(&keys).is_ok(), "{keys}");
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -152,7 +236,7 @@ mod tray {
 }
 
 #[cfg(not(windows))]
-pub fn install(_window: AnyWindowHandle, _cx: &mut App) {
+pub fn install(_cx: &mut App) {
     eprintln!("트레이·핫키는 0단계에서 윈도우만 시험한다");
 }
 

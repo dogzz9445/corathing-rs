@@ -19,6 +19,7 @@ pub mod obs;
 pub mod quick;
 pub mod secrets;
 pub mod settings;
+pub mod text;
 pub mod todos;
 pub mod variables;
 pub mod workspace;

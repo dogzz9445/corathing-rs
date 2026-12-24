@@ -54,10 +54,11 @@ pub fn open(path: Option<PathBuf>, registry: &Registry) -> Opened {
         },
     };
     let mut opened = Opened { workspace, secrets, store: Some(path.clone()), notice: None };
-    if opened.workspace.format != WORKSPACE_FORMAT {
+    let from = opened.workspace.format;
+    if from != WORKSPACE_FORMAT {
         let before = opened.workspace.clone();
         match migrate(&mut opened.workspace, &mut opened.secrets, text.as_deref().unwrap_or("{}"), &path, registry) {
-            Ok(backup) => notice = Some(format!("파일을 새 형식으로 옮겼어요. 예전 파일은 {backup} 에 남겼어요 (비밀번호는 빼고).")),
+            Ok(backup) => notice = Some(format!("파일을 새 형식으로 옮겼어요. 예전 파일은 {backup} 에 남겼어요{}.", if from == 1 { " (비밀번호는 빼고)" } else { "" })),
             Err(err) => return Opened::read_only(before, format!("파일을 새 형식으로 옮기지 못해 저장하지 않는다 (원본은 그대로 둠): {err}")),
         }
     }
@@ -69,9 +70,26 @@ fn unreadable(path: &Path, err: &str) -> String {
     format!("{} 를 읽지 못해 예제로 시작함 (원본은 그대로 둠): {err}", path.display())
 }
 
-/// 형식 1 → 2. 순서가 중요하다: 비밀 값을 봉해 쓰고 다시 읽어 확인한 다음에만 원본을 바꾼다.
+/// 예전 형식의 파일을 백업으로 남기고 새 형식으로 저장한다. 버튼과 보드 번호는 읽을 때 이미 새 모양이 됐다.
+/// 순서가 중요하다: 백업을 다 쓴 다음에만 원본을 바꾼다. 중간에 실패하면 원본이 그대로 있다.
 /// 남긴 백업의 파일 이름을 돌려준다.
 fn migrate(workspace: &mut Workspace, secrets: &mut Secrets, text: &str, path: &Path, registry: &Registry) -> Result<String, String> {
+    let from = workspace.format;
+    // 형식 1 에는 비밀 값이 그대로 적혀 있어서 백업에서 비운다. 그 뒤로는 자리만 있어서 똑같이 복사한다.
+    let kept = if from == 1 { move_secrets_out(workspace, secrets, text, registry)? } else { text.to_string() };
+    let backup = free_name(&path.with_file_name(format!("workspace.v{from}.json")));
+    write_whole(&backup, &kept).map_err(|e| e.to_string())?;
+    workspace.format = WORKSPACE_FORMAT;
+    if let Err(err) = workspace.save(path) {
+        // 원본이 그대로 있으니, 켤 때마다 같은 백업이 쌓이지 않게 치운다.
+        let _ = std::fs::remove_file(&backup);
+        return Err(err.to_string());
+    }
+    Ok(backup.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+/// 형식 1 의 비밀 값을 봉해 쓰고 다시 읽어 확인한다. 비밀 값을 비운 원본의 글을 돌려준다.
+fn move_secrets_out(workspace: &mut Workspace, secrets: &mut Secrets, text: &str, registry: &Registry) -> Result<String, String> {
     let mut original: Json = serde_json::from_str(text).map_err(|e| e.to_string())?;
     for def in &mut workspace.data_sources {
         let Some(factory) = registry.find_source(&def.kind) else { continue };
@@ -81,12 +99,7 @@ fn migrate(workspace: &mut Workspace, secrets: &mut Secrets, text: &str, path: &
     }
     secrets.save()?;
     secrets.verify()?;
-    let backup = free_name(&path.with_file_name("workspace.v1.json"));
-    let blanked = serde_json::to_string_pretty(&original).map_err(|e| e.to_string())?;
-    write_whole(&backup, &blanked).map_err(|e| e.to_string())?;
-    workspace.format = WORKSPACE_FORMAT;
-    workspace.save(path).map_err(|e| e.to_string())?;
-    Ok(backup.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    serde_json::to_string_pretty(&original).map_err(|e| e.to_string())
 }
 
 /// 백업에서는 비밀 값으로 빠진 칸을 비운다.
@@ -275,6 +288,64 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), old_file());
         assert!(!dir.join("workspace.v1.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn format_2_file() -> String {
+        // 백업은 글자까지 같아야 해서, 앱이 쓰지 않는 줄바꿈과 모르는 칸을 넣는다.
+        json!({
+            "format": 2,
+            "projects": [{ "name": "a", "workflows": [{ "name": "b", "widgets": [] }] }],
+            "quick_bar": [{ "label": "문서", "kind": "folder", "target": "/docs" }],
+            "data_sources": [{ "id": "ds1", "kind": "test.vault", "name": "금고", "config": { "host": "h", "password": { "$secret": "ds1.password" } } }],
+            "from_the_future": "그대로",
+        })
+        .to_string()
+            + "\n\n"
+    }
+
+    #[test]
+    fn a_format_2_file_is_copied_as_it_was_and_then_changed() {
+        let dir = home("v2");
+        let path = dir.join("workspace.json");
+        std::fs::write(&path, format_2_file()).unwrap();
+        std::fs::write(dir.join("workspace.v2.json"), "먼저 있던 파일").unwrap();
+        let opened = open(Some(path.clone()), &registry());
+        assert_eq!((opened.store.as_ref(), opened.workspace.format), (Some(&path), WORKSPACE_FORMAT));
+        assert!(opened.notice.unwrap().contains("workspace.v2-2.json"));
+        assert_eq!(std::fs::read_to_string(dir.join("workspace.v2-2.json")).unwrap(), format_2_file());
+        assert_eq!(std::fs::read_to_string(dir.join("workspace.v2.json")).unwrap(), "먼저 있던 파일");
+        let saved: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((&saved["format"], &saved["quick_bar"]), (&json!(3), &Json::Null));
+        assert_eq!(saved["quick_buttons"][0]["command"], json!({ "source": "host", "action": "open", "args": { "target": "/docs" } }));
+        assert_eq!(saved["data_sources"][0]["config"]["password"], json!({ "$secret": "ds1.password" }));
+        assert_eq!((&saved["hotkeys"][0]["keys"], &saved["projects"][0]["workflows"][0]["id"]), (&json!("Ctrl+Alt+C"), &json!("b1")));
+
+        let again = open(Some(path), &registry());
+        assert_eq!((again.notice, again.workspace), (None, opened.workspace));
+        assert!(!dir.join("workspace.v2-3.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn when_a_format_2_file_cannot_be_changed_it_stays_and_nothing_is_saved() {
+        // 임시 파일 자리에 폴더가 있으면 그 파일을 쓸 수 없다. 백업을 쓰다가, 그리고 새 파일을 쓰다가 실패하는 경우.
+        for (name, blocked) in [("v2-backup", "workspace.v2.json.tmp"), ("v2-save", "workspace.json.tmp")] {
+            let dir = home(name);
+            let path = dir.join("workspace.json");
+            std::fs::write(&path, format_2_file()).unwrap();
+            std::fs::create_dir_all(dir.join(blocked).join("x")).unwrap();
+            let opened = open(Some(path.clone()), &registry());
+            assert_eq!(opened.store, None, "{name}");
+            assert!(opened.notice.unwrap().contains("원본은 그대로"));
+            assert_eq!(opened.workspace.quick_buttons.len(), 1, "이번에는 저장하지 않고 쓴다");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), format_2_file());
+            assert!(!dir.join("workspace.v2.json").exists());
+            // 까닭이 없어지면 다음에 켤 때 옮겨진다.
+            std::fs::remove_dir_all(dir.join(blocked)).unwrap();
+            assert!(open(Some(path.clone()), &registry()).store.is_some());
+            assert_eq!(std::fs::read_to_string(dir.join("workspace.v2.json")).unwrap(), format_2_file());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

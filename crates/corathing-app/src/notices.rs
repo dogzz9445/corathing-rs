@@ -1,56 +1,19 @@
 //! 알림: 화면 오른쪽 아래에 잠깐 뜨는 작은 창. 앱이 트레이에 있어도 보인다.
 //!
-//! 알림을 띄우는 일은 본체 자리([`host`])의 할 일 `notify` 라서 규칙과 실행 버튼이 다른 일과 똑같이 시킨다.
+//! 알림을 띄우는 일은 본체 자리([`crate::host`])의 할 일 `notify` 라서 규칙과 실행 버튼이 다른 일과 똑같이 시킨다.
 //! 규칙이 먼저 묻는 일을 시켰거나 시킨 일이 실패했을 때도 여기서 알린다.
 
 use std::time::Duration;
 
-use corathing_sdk::Field;
-use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
-use corathing_sdk::live::{self, ActionInfo, Args, Item, host};
+use corathing_sdk::live;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, Global, MouseButton, MouseDownEvent, SharedString, Window, WindowBounds, WindowKind, WindowOptions, div, point,
     px, size,
 };
 
-use crate::settings_view::MainWindow;
+use crate::host::show_main;
 use crate::ui::Palette;
-
-const NOTICES: &str = "notices";
-/// 데이터소스가 들고 있는 최근 알림의 수.
-const KEPT: usize = 20;
-
-/// 본체가 하는 일을 받는 데이터소스. 알림을 목록에 넣으면 화면 쪽([`install`])이 보고 띄운다.
-#[derive(Default)]
-pub struct HostSource {
-    last: u64,
-    notices: Vec<Item>,
-}
-
-impl Source for HostSource {
-    fn actions(&self) -> Vec<ActionInfo> {
-        vec![ActionInfo::new(host::NOTIFY, "알림 띄우기", vec![Field::text(host::TEXT, "알릴 글").hint("예: 회의 시작 5분 전이에요")])]
-    }
-
-    fn start(&mut self, _cx: &mut Cx) {}
-
-    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
-        if action != host::NOTIFY {
-            return Reply::fail(format!("'{action}' 는 앱이 할 수 없는 일이에요"));
-        }
-        let text = args.get(host::TEXT).map(|t| t.to_arg()).unwrap_or_default().trim().to_string();
-        if text.is_empty() {
-            return Reply::fail("알릴 글을 적어 주세요");
-        }
-        self.last += 1;
-        self.notices.push(Item { id: self.last.to_string(), title: text, subtitle: None, fields: Default::default(), active: false });
-        let extra = self.notices.len().saturating_sub(KEPT);
-        self.notices.drain(..extra);
-        cx.state_mut().set_items(NOTICES, self.notices.clone());
-        Reply::done()
-    }
-}
 
 /// 떠 있는 알림. 자리는 아래에서부터 센다.
 struct Shown {
@@ -77,24 +40,9 @@ const GAP: f32 = 8.0;
 const MARGIN: f32 = 16.0;
 const STAYS: Duration = Duration::from_secs(8);
 
-fn notify(text: String, cx: &mut App) {
-    live::invoke(cx, host::ID, host::NOTIFY, &live::args(&[(host::TEXT, &text)]));
-}
-
-/// 데이터소스를 띄운 뒤 한 번 부른다.
+/// 규칙이 묻는 것과 실패한 것을 지켜본다. [`crate::host::install`] 이 부른다.
 pub fn install(cx: &mut App) {
     cx.set_global(Board::default());
-    let Some(hub) = live::hub(cx, host::ID) else { return };
-    cx.observe(&hub, |hub, cx| {
-        let last = cx.global::<Board>().last;
-        let number = |item: &Item| item.id.parse::<u64>().unwrap_or(0);
-        let new: Vec<(u64, String)> = hub.read(cx).state.items(NOTICES).iter().map(|i| (number(i), i.title.clone())).filter(|(n, _)| *n > last).collect();
-        for (number, text) in new {
-            cx.global_mut::<Board>().last = number;
-            show(number, text, cx);
-        }
-    })
-    .detach();
     // 규칙이 시킨 일은 보고 있는 창이 없을 수 있어서, 물음과 실패를 알림으로도 알린다.
     cx.observe_global::<live::Questions>(|cx| {
         let asked = live::pending_question(cx).filter(|q| q.from_source).map(|q| q.text.clone());
@@ -103,7 +51,7 @@ pub fn install(cx: &mut App) {
         }
         cx.global_mut::<Board>().asked = asked.clone();
         if let Some(text) = asked {
-            notify(format!("규칙이 시킨 일을 할지 물어요. {text}"), cx);
+            show(format!("규칙이 시킨 일을 할지 물어요. {text}"), cx);
         }
     })
     .detach();
@@ -113,7 +61,7 @@ pub fn install(cx: &mut App) {
         }
         for (source, problem) in std::mem::take(&mut cx.global_mut::<live::Failures>().0) {
             let name = live::name(cx, &source).unwrap_or(source);
-            notify(format!("규칙이 시킨 일을 하지 못했어요. {name}: {problem}"), cx);
+            show(format!("규칙이 시킨 일을 하지 못했어요. {name}: {problem}"), cx);
         }
     })
     .detach();
@@ -124,11 +72,13 @@ fn free_slot(shown: &[Shown]) -> Option<usize> {
     (0..SLOTS).find(|slot| shown.iter().all(|s| s.slot != *slot))
 }
 
-fn show(number: u64, text: String, cx: &mut App) {
+pub fn show(text: String, cx: &mut App) {
     // 같은 글이 이미 떠 있으면 겹쳐 띄우지 않는다.
     if cx.global::<Board>().shown.iter().any(|s| s.text == text) {
         return;
     }
+    cx.global_mut::<Board>().last += 1;
+    let number = cx.global::<Board>().last;
     let slot = match free_slot(&cx.global::<Board>().shown) {
         Some(slot) => slot,
         None => {
@@ -181,16 +131,6 @@ fn close(number: u64, cx: &mut App) {
     }
 }
 
-/// 본 창을 앞으로. 트레이에 있으면 다시 보인다.
-fn open_main(cx: &mut App) {
-    let Some(main) = cx.try_global::<MainWindow>().map(|m| m.0) else { return };
-    let _ = main.update(cx, |_, window, cx| {
-        let _ = crate::app_settings::show(window, cx);
-    });
-    cx.activate(true);
-    let _ = main.update(cx, |_, window, _| window.activate_window());
-}
-
 struct Notice {
     number: u64,
     text: SharedString,
@@ -223,7 +163,7 @@ impl Render for Notice {
                 MouseButton::Left,
                 cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
                     close(number, cx);
-                    cx.defer(open_main);
+                    cx.defer(show_main);
                 }),
             )
             .child(div().flex().justify_between().child(div().text_xs().text_color(p.accent).child("Corathing")).child(dismiss))
@@ -233,25 +173,7 @@ impl Render for Notice {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use corathing_sdk::corathing_runtime::{Command, Now, Runtime, Status};
-
     use super::*;
-
-    #[test]
-    fn notices_are_numbered_and_only_the_latest_are_kept() {
-        let mut runtime = Runtime::new(Now { utc: 0, elapsed: Duration::ZERO }, || {});
-        runtime.add(host::ID, Box::new(HostSource::default()));
-        let mut say = |text: &str| runtime.command(Command::new(host::ID, host::NOTIFY, live::args(&[(host::TEXT, text)]))).1;
-        assert_eq!(say(" "), Status::Failed("알릴 글을 적어 주세요".into()));
-        for n in 1..=25 {
-            assert_eq!(say(&format!("{n}번")), Status::Done(None));
-        }
-        let state: Arc<live::LiveState> = runtime.snapshot(host::ID).unwrap();
-        let items = state.items(NOTICES);
-        assert_eq!((items.len(), items[0].title.as_str(), items[19].id.as_str()), (KEPT, "6번", "25"));
-    }
 
     #[test]
     fn a_notice_takes_the_lowest_free_place() {

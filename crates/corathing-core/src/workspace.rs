@@ -5,16 +5,22 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 use crate::board::Board;
 use crate::datasource::{DataSourceDef, SOURCE_PREFIX};
 use crate::ids;
-use crate::quick::QuickAction;
+use crate::quick::{self, Hotkey, Kept, QuickButton};
 use crate::settings::Settings;
+
+/// 보드 번호의 앞부분: `b1`, `b2` …
+const BOARD_PREFIX: &str = "b";
 
 /// 파일 형식 버전. 모양이 바뀌면 올리고 변환 코드를 넣는다.
 /// - 2: 비밀 값을 [`crate::secrets`] 로 빼고, 설정마다 버전이 있다. 1 을 그대로 읽을 수 있고, 비밀 값은 본체가 옮긴다.
-pub const WORKSPACE_FORMAT: u32 = 2;
+/// - 3: 빠른 실행 바의 버튼(`quick_buttons`)과 단축키(`hotkeys`)가 데이터소스에 시킬 일을 담고, 보드마다 번호가 있다.
+///   버튼 목록의 이름도 `quick_bar` 에서 바꿨다. 그대로 두면 예전 판이 형식 번호를 보기 전에 버튼을 읽다 그만둔다.
+pub const WORKSPACE_FORMAT: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -24,7 +30,10 @@ pub struct Workspace {
     pub selected_project: usize,
     /// 빠른 실행 바 버튼. 비어 있으면 앱이 기본 버튼을 넣는다.
     #[serde(default)]
-    pub quick_bar: Vec<QuickAction>,
+    pub quick_buttons: Vec<Kept<QuickButton>>,
+    /// 다른 앱을 쓰고 있을 때도 듣는 단축키. 파일에 없으면 기본 단축키, 비어 있으면 없는 것이다.
+    #[serde(default = "quick::default_hotkeys")]
+    pub hotkeys: Vec<Kept<Hotkey>>,
     /// 창 자리 같은 앱 설정.
     #[serde(default)]
     pub settings: Settings,
@@ -68,8 +77,18 @@ pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// 형식 1·2 의 버튼을 새 이름과 모양으로 바꾼다. 다른 것은 건드리지 않는다.
+fn reshape(mut file: Json) -> Json {
+    if let Some(fields) = file.as_object_mut()
+        && let Some(Json::Array(buttons)) = fields.remove("quick_bar")
+    {
+        fields.insert("quick_buttons".into(), buttons.into_iter().map(quick::from_format_2).collect());
+    }
+    file
+}
+
 impl Workspace {
-    /// 지금까지 쓴 데이터소스 번호 중 가장 큰 것. 지워진 데이터소스를 아직 가리키는 카드의 번호도 센다.
+    /// 지금까지 쓴 데이터소스 번호 중 가장 큰 것. 지워진 데이터소스를 아직 가리키는 카드·버튼·단축키의 번호도 센다.
     /// 새 데이터소스는 이보다 큰 번호를 받아야 옛 카드가 엉뚱한 데이터소스에 붙지 않는다.
     pub fn last_source_number(&self) -> u64 {
         fn in_state(state: &serde_json::Value) -> u64 {
@@ -82,7 +101,8 @@ impl Workspace {
         }
         let sources = self.data_sources.iter().filter_map(|d| ids::number(SOURCE_PREFIX, &d.id));
         let cards = self.projects.iter().flat_map(|p| &p.workflows).flat_map(|b| &b.widgets).map(|w| in_state(&w.state));
-        sources.chain(cards).max().unwrap_or(0)
+        let pressed = [serde_json::json!(self.quick_buttons), serde_json::json!(self.hotkeys)];
+        sources.chain(cards).chain(pressed.iter().map(in_state)).max().unwrap_or(0)
     }
 
     pub fn source(&self, id: &str) -> Option<&DataSourceDef> {
@@ -91,10 +111,15 @@ impl Workspace {
 
     /// 예전 형식도 읽는다. 그때 `format` 은 파일에 적힌 버전이라, 본체가 옮긴 뒤에 [`WORKSPACE_FORMAT`] 으로 바꾼다.
     pub fn from_json(text: &str) -> Result<Self, LoadError> {
-        let mut ws: Workspace = serde_json::from_str(text).map_err(LoadError::Parse)?;
-        if ws.format != WORKSPACE_FORMAT && ws.format != 1 {
-            return Err(LoadError::UnknownFormat(ws.format));
-        }
+        let file: Json = serde_json::from_str(text).map_err(LoadError::Parse)?;
+        // 번호부터 본다. 더 새 판의 파일은 모양이 달라 읽다가 그만두게 되고, 그러면 까닭이 엉뚱하게 보인다.
+        let format = file.get("format").and_then(Json::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+        let file = match format {
+            Some(1..WORKSPACE_FORMAT) => reshape(file),
+            Some(format) if format != WORKSPACE_FORMAT => return Err(LoadError::UnknownFormat(format)),
+            _ => file,
+        };
+        let mut ws: Workspace = serde_json::from_value(file).map_err(LoadError::Parse)?;
         ws.fix_selection();
         Ok(ws)
     }
@@ -112,7 +137,7 @@ impl Workspace {
         write_whole(path, &self.to_json())
     }
 
-    /// 빈 프로젝트·보드가 없게 하고, 선택 번호를 범위 안으로 맞춘다.
+    /// 빈 프로젝트·보드가 없게 하고, 선택 번호를 범위 안으로 맞추고, 보드마다 겹치지 않는 번호가 있게 한다.
     pub fn fix_selection(&mut self) {
         if self.projects.is_empty() {
             self.projects.push(Project { name: "기본".into(), workflows: Vec::new(), selected_workflow: 0 });
@@ -124,6 +149,30 @@ impl Workspace {
             project.selected_workflow = project.selected_workflow.min(project.workflows.len() - 1);
         }
         self.selected_project = self.selected_project.min(self.projects.len() - 1);
+        self.number_boards();
+    }
+
+    /// 번호가 없거나 앞의 보드와 겹치는 보드에 새 번호를 붙인다. 있던 번호는 바꾸지 않는다.
+    fn number_boards(&mut self) {
+        let mut used: Vec<String> = self.boards().map(|(_, _, b)| b.id.clone()).filter(|id| !id.is_empty()).collect();
+        let mut seen: Vec<String> = Vec::new();
+        for board in self.projects.iter_mut().flat_map(|p| &mut p.workflows) {
+            if board.id.is_empty() || seen.contains(&board.id) {
+                board.id = ids::next(BOARD_PREFIX, used.iter().map(String::as_str));
+                used.push(board.id.clone());
+            }
+            seen.push(board.id.clone());
+        }
+    }
+
+    /// 모든 보드: (프로젝트 자리, 보드 자리, 보드).
+    pub fn boards(&self) -> impl Iterator<Item = (usize, usize, &Board)> {
+        self.projects.iter().enumerate().flat_map(|(p, project)| project.workflows.iter().enumerate().map(move |(b, board)| (p, b, board)))
+    }
+
+    /// 번호로 보드의 자리를 찾는다: (프로젝트, 보드).
+    pub fn find_board(&self, id: &str) -> Option<(usize, usize)> {
+        self.boards().find(|(_, _, b)| b.id == id).map(|(p, b, _)| (p, b))
     }
 
     pub fn current_board(&self) -> &Board {
@@ -144,6 +193,7 @@ impl Workspace {
             selected_workflow: 0,
         });
         self.selected_project = self.projects.len() - 1;
+        self.number_boards();
     }
 
     pub fn add_workflow(&mut self) {
@@ -151,6 +201,7 @@ impl Workspace {
         let name = ids::next("보드 ", project.workflows.iter().map(|b| b.name.as_str()));
         project.workflows.push(Board::empty(name));
         project.selected_workflow = project.workflows.len() - 1;
+        self.number_boards();
     }
 }
 
@@ -169,6 +220,33 @@ mod tests {
         let mut ws = Workspace::sample();
         ws.format = 99;
         assert!(matches!(Workspace::from_json(&ws.to_json()), Err(LoadError::UnknownFormat(99))));
+        // 모양이 전혀 달라도 번호부터 알린다.
+        assert!(matches!(Workspace::from_json(r#"{ "format": 4, "projects": {} }"#), Err(LoadError::UnknownFormat(4))));
+        assert!(matches!(Workspace::from_json(r#"{ "projects": [] }"#), Err(LoadError::Parse(_))));
+    }
+
+    #[test]
+    fn an_old_file_gets_new_buttons_hotkeys_and_board_numbers() {
+        let old = serde_json::json!({
+            "format": 2,
+            "projects": [{ "name": "a", "workflows": [
+                { "name": "일", "widgets": [{ "widget": "x.y", "rect": { "x": 0, "y": 0, "width": 100, "height": 100 }, "state": { "source": "ds1" } }] },
+                { "name": "집", "widgets": [] },
+            ] }],
+            "quick_bar": [{ "label": "문서", "kind": "folder", "target": "/docs" }, { "label": "?", "kind": "teleport", "target": "x" }],
+            "data_sources": [{ "id": "ds1", "kind": "k", "name": "n", "config": { "a": 1 } }],
+        });
+        let ws = Workspace::from_json(&old.to_string()).unwrap();
+        assert_eq!(ws.format, 2, "본체가 백업을 남긴 다음에 올린다");
+        let buttons = serde_json::json!(ws.quick_buttons);
+        assert_eq!(buttons[0], serde_json::json!({ "label": "문서", "command": { "source": "host", "action": "open", "args": { "target": "/docs" } } }));
+        assert_eq!(buttons[1], old["quick_bar"][1], "모르는 버튼은 그대로 둔다");
+        assert_eq!(ws.hotkeys, quick::default_hotkeys());
+        assert_eq!(ws.boards().map(|(_, _, b)| b.id.as_str()).collect::<Vec<_>>(), ["b1", "b2"]);
+        assert_eq!((&ws.data_sources[0].config, &ws.projects[0].workflows[0].widgets[0].state), (&old["data_sources"][0]["config"], &serde_json::json!({ "source": "ds1" })));
+        // 지운 단축키는 다시 생기지 않는다.
+        let none = Workspace::from_json(r#"{ "format": 3, "projects": [], "hotkeys": [] }"#).unwrap();
+        assert!(none.hotkeys.is_empty());
     }
 
     #[test]
@@ -191,6 +269,22 @@ mod tests {
     }
 
     #[test]
+    fn boards_keep_their_numbers() {
+        let mut ws = Workspace::sample();
+        let ids = |ws: &Workspace| ws.boards().map(|(_, _, b)| b.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&ws), ["b1", "b2", "b3", "b4"]);
+        ws.add_workflow();
+        ws.projects[0].workflows[0].name = "새 이름".into();
+        assert_eq!((ids(&ws), ws.find_board("b1"), ws.find_board("b5")), (["b1", "b2", "b3", "b5", "b4"].map(String::from).to_vec(), Some((0, 0)), Some((0, 3))));
+        // 손으로 고친 파일: 없는 번호와 겹친 번호만 새로 붙인다.
+        ws.projects[0].workflows[1].id = "b4".into();
+        ws.projects[0].workflows[2].id.clear();
+        ws.fix_selection();
+        assert_eq!(ids(&ws), ["b1", "b4", "b2", "b5", "b3"]);
+        assert_eq!(ws.find_board("b9"), None);
+    }
+
+    #[test]
     fn last_source_number_counts_deleted_sources_still_used_by_cards() {
         let mut ws = Workspace::sample();
         assert_eq!(ws.last_source_number(), 4);
@@ -198,6 +292,8 @@ mod tests {
         assert_eq!(ws.last_source_number(), 4, "ds4 를 쓰는 카드가 아직 있다");
         ws.projects[1].workflows[0].add_widget("x.y", crate::board::Rect::new(0, 0, 100, 100), serde_json::json!({ "links": [{ "from": "ds12" }] }));
         assert_eq!(ws.last_source_number(), 12);
+        ws.hotkeys.push(Kept::Unknown(serde_json::json!({ "command": { "source": "ds20" } })));
+        assert_eq!(ws.last_source_number(), 20, "단축키가 가리키는 것도 센다");
     }
 
     #[test]

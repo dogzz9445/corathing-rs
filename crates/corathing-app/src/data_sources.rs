@@ -82,10 +82,11 @@ pub fn start_all(ws: &Workspace, registry: Rc<Registry>, secrets: Secrets, cx: &
     let installed = engine::install(cx);
     cx.set_global(Runtime(Rc::new(installed)));
     let mut running: Vec<Running> = ws.data_sources.iter().map(|d| start(d, &registry, cx)).collect();
-    // 본체가 하는 일(알림)도 데이터소스처럼 시킨다. 저장하지 않고 데이터소스 창에도 보이지 않는다.
+    // 본체가 하는 일(열기, 알림 …)도 데이터소스처럼 시킨다. 저장하지 않고 데이터소스 창에도 보이지 않는다.
     if running.iter().all(|r| r.id != host::ID) {
         let hub = Hub::new(cx);
-        keeper(cx).add(host::ID, Box::new(crate::notices::HostSource::default()), hub.clone(), cx);
+        let source = crate::host::source(cx);
+        keeper(cx).add(host::ID, source, hub.clone(), cx);
         running.push(Running { id: host::ID.into(), kind: HOST_KIND.into(), name: "Corathing".into(), hub });
     }
     cx.set_global(Sources(running));

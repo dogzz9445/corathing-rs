@@ -11,7 +11,7 @@ use crate::workspace::{Project, WORKSPACE_FORMAT, Workspace};
 
 impl Workspace {
     pub fn sample() -> Self {
-        Workspace {
+        let mut ws = Workspace {
             format: WORKSPACE_FORMAT,
             projects: vec![
                 Project { name: "기본".into(), workflows: vec![Board::sample(), Board::tools(), Board::linked()], selected_workflow: 0 },
@@ -22,10 +22,13 @@ impl Workspace {
                 },
             ],
             selected_project: 0,
-            quick_bar: Vec::new(),
+            quick_buttons: Vec::new(),
+            hotkeys: crate::quick::default_hotkeys(),
             settings: Settings::default(),
             data_sources: Self::sample_sources(),
-        }
+        };
+        ws.fix_selection();
+        ws
     }
 
     /// 처음 실행할 때 들어 있는 데이터소스. `Board::linked` 가 이 id 를 쓴다.
@@ -67,6 +70,7 @@ impl Board {
     /// 처음 실행할 때 보이는 예제 보드.
     pub fn sample() -> Self {
         Board {
+            id: String::new(),
             name: "일상".into(),
             snap: 1,
             widgets: vec![
@@ -87,6 +91,7 @@ impl Board {
     /// 처음 실행할 때 들어 있는 두 번째 보드: 도구 위젯 모음.
     fn tools() -> Self {
         Board {
+            id: String::new(),
             name: "도구".into(),
             snap: 1,
             widgets: vec![
@@ -114,6 +119,7 @@ impl Board {
     /// 처음 실행할 때 들어 있는 세 번째 보드: 데이터소스에 붙은 위젯 모음 (`Workspace::sample_sources` 의 id 를 쓴다).
     fn linked() -> Self {
         Board {
+            id: String::new(),
             name: "연결".into(),
             snap: 1,
             widgets: vec![

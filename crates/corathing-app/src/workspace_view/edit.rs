@@ -1,7 +1,7 @@
 //! 보드 고치기: 위젯 추가·삭제·복제, 순서, 그룹, 맞춤, 잠금·숨기기와 고르기.
 //! 바꾸기 바로 전에 `record` 로 되돌리기 기록을 남긴다.
 
-use corathing_sdk::corathing_core::board::{Align, Arrange, Board, Distribute, permute, remove_indices};
+use corathing_sdk::corathing_core::board::{Align, Arrange, Board, Distribute, WidgetPlacement, permute, remove_indices};
 use gpui_kit::{Context, Modifiers, Window};
 
 use super::WorkspaceView;
@@ -10,20 +10,24 @@ use super::WorkspaceView;
 const GAP: u32 = 16;
 
 impl WorkspaceView {
-    pub(super) fn add_widget(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(factory) = self.registry.find(key) else { return };
+    /// `board` 의 빈 자리에 놓을 새 카드.
+    pub(super) fn new_placement(&self, key: &'static str, board: &Board, window: &Window) -> WidgetPlacement {
+        let factory = self.registry.find(key).expect("등록된 위젯이다");
         let (w, h) = factory.default_size();
-        let (state, version) = (factory.default_state(), factory.config_version());
-        self.record(cx);
         let area = (f32::from(window.viewport_size().width) as u32).saturating_sub(48).max(w);
-        let board = self.ws.current_board_mut();
         let rect = board.free_rect(w, h, area, GAP);
-        let index = board.add_widget(key, rect, state);
-        board.widgets[index].version = version;
-        let placement = board.widgets[index].clone();
+        let mut placement = WidgetPlacement::new(key, rect.normalized(board.snap), factory.default_state());
+        placement.version = factory.config_version();
+        placement
+    }
+
+    pub(super) fn add_widget(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.record(cx);
+        let placement = self.new_placement(key, self.ws.current_board(), window);
         let slot = self.new_slot(&placement, window, cx);
         self.slots.push(slot);
-        self.selected = vec![index];
+        self.ws.current_board_mut().widgets.push(placement);
+        self.selected = vec![self.slots.len() - 1];
         cx.notify();
     }
 

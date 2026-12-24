@@ -11,10 +11,14 @@
 
 mod app_settings;
 mod chrome;
+mod command_editor;
+mod commands;
 mod confirm;
 mod data_sources;
 mod desktop;
 mod field_form;
+mod host;
+mod hotkeys;
 mod notices;
 mod picks;
 mod plugins;
@@ -65,17 +69,18 @@ fn main() {
 
     let registry = Rc::new(loaded.registry);
     let storage::Opened { mut workspace, secrets, store, notice } = storage::open(storage::workspace_path(), &registry);
-    if workspace.quick_bar.is_empty() {
-        workspace.quick_bar = corathing_sdk::corathing_core::quick::default_actions(dirs::home_dir().as_deref());
+    if workspace.quick_buttons.is_empty() {
+        workspace.quick_buttons = corathing_sdk::corathing_core::quick::default_buttons(dirs::home_dir().as_deref());
     }
 
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::apply_neon(cx);
-        cx.set_global(quick_bar::QuickActions(workspace.quick_bar.clone()));
+        cx.set_global(quick_bar::QuickButtons(workspace.quick_buttons.clone()));
+        cx.set_global(hotkeys::Hotkeys(workspace.hotkeys.clone()));
         cx.set_global(app_settings::AppSettings(workspace.settings.clone()));
         data_sources::start_all(&workspace, registry.clone(), secrets, cx);
-        notices::install(cx);
+        host::install(cx);
 
         let bounds = app_settings::startup_bounds(&workspace.settings, cx);
         let options = chrome::window_options(bounds, "Corathing");
@@ -97,7 +102,7 @@ fn main() {
                     app_settings::settle(w, cx);
                     app_settings::apply_topmost(w, cx);
                 });
-                desktop::install(window, cx);
+                desktop::install(cx);
             });
             if show_settings {
                 let _ = cx.update(settings_view::open);
