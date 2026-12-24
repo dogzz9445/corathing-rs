@@ -105,8 +105,8 @@
 | ![크기 바꾸기](docs/screenshots/resize.png) | ![도구 보드](docs/screenshots/tools.png) |
 | **＋ 위젯 메뉴** | **빠른 실행 바 (Ctrl+Alt+Space)** |
 | ![위젯 메뉴](docs/screenshots/add-menu.png) | ![빠른 실행 바](docs/screenshots/quick-bar.png) |
-| **그룹 (점선)과 맞춤 메뉴** | |
-| ![그룹과 맞춤](docs/screenshots/group-align.png) | |
+| **그룹 (점선)과 맞춤 메뉴** | **플러그인 끄고 켜기** (`scripts/plugins-check.sh` 가 찍는다) |
+| ![그룹과 맞춤](docs/screenshots/group-align.png) | ![플러그인](docs/screenshots/plugins.png) |
 | **설정창** | **맞춤선 (다른 카드 가장자리에 붙기)** |
 | ![설정창](docs/screenshots/settings.png) | ![맞춤선](docs/screenshots/guides.png) |
 | **여러 개 골라 함께 옮기기** | **레이어 창 (잠김·숨김)** |
