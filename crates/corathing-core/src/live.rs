@@ -249,6 +249,14 @@ pub mod actions {
     pub const COLLECTION: &str = "collection";
 }
 
+/// 본체가 직접 하는 일. 데이터소스처럼 이 id 로 시킨다. 작업 공간에는 저장하지 않고 늘 하나 있다.
+pub mod host {
+    pub const ID: &str = "host";
+    /// 알림을 띄운다. 인자: text.
+    pub const NOTIFY: &str = "notify";
+    pub const TEXT: &str = "text";
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionInfo {
     pub id: String,
