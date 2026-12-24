@@ -4,7 +4,7 @@
 mod render;
 
 use corathing_sdk::{Field, FieldKind, SecretShape};
-use corathing_sdk::live::{self, ActionInfo, Args, Hub, Outcome, Value, actions};
+use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Hub, Outcome, actions};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, Global, SharedString, Subscription, Window, px, size};
@@ -12,6 +12,7 @@ use serde_json::Value as Json;
 
 use crate::data_sources;
 use crate::field_form::FieldForm;
+use crate::picks;
 
 #[derive(Default)]
 struct OpenSources(Option<AnyWindowHandle>);
@@ -63,6 +64,8 @@ pub struct SourcesView {
     pending: Option<gpui_kit::Task<()>>,
     scroll: gpui_kit::ScrollHandle,
     rows: Vec<ItemRow>,
+    /// 고를 것을 펼친 항목의 칸: (목록, 항목, 칸).
+    picking: Option<(String, String, String)>,
     add_open: bool,
     message: Option<SharedString>,
     /// 마지막으로 시킨 일의 결과.
@@ -95,6 +98,7 @@ impl SourcesView {
             pending: None,
             scroll: gpui_kit::ScrollHandle::new(),
             rows: Vec::new(),
+            picking: None,
             add_open: false,
             message: None,
             outcome: None,
@@ -116,6 +120,7 @@ impl SourcesView {
         self.message = None;
         self.outcome = None;
         self.action_form = None;
+        self.picking = None;
         let name = live::name(cx, &id).unwrap_or_default();
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("이름").default_value(name));
         let watched = id.clone();
@@ -239,9 +244,9 @@ impl SourcesView {
             let items = hub.read(cx).state.items(&collection.id).to_vec();
             for item in items {
                 let mut inputs = Vec::new();
-                for field in collection.fields.iter().filter(|f| f.kind != FieldKind::Boolean) {
+                for field in collection.fields.iter().filter(|f| f.kind != FieldKind::Boolean && !picks::is_picked(f)) {
                     let value = item.fields.get(&field.id).cloned().unwrap_or_default();
-                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.name.clone()).default_value(value));
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.hint.clone().unwrap_or_else(|| field.name.clone())).default_value(value));
                     let (sid, field_id) = (id.clone(), field.id.clone());
                     let row_index = self.rows.len();
                     cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
@@ -259,10 +264,8 @@ impl SourcesView {
     }
 
     fn update_field(&mut self, row: usize, source: &str, field: &str, value: String, cx: &mut Context<Self>) {
-        let Some(item) = self.rows.get(row).map(|r| r.item.clone()) else { return };
-        let mut args = Args::new();
-        args.insert(actions::ITEM.into(), Value::Text(item));
-        args.insert(field.into(), Value::Text(value.clone()));
+        let Some((collection, item)) = self.rows.get(row).map(|r| (r.collection.clone(), r.item.clone())) else { return };
+        let args = live::args(&[(actions::COLLECTION, &collection), (actions::ITEM, &item), (field, &value)]);
         let outcome = live::invoke(cx, source, actions::UPDATE, &args);
         let problem = outcome.problem();
         if problem.is_none() {
@@ -276,6 +279,22 @@ impl SourcesView {
         self.outcome = None;
         self.message = problem.map(Into::into);
         cx.notify();
+    }
+
+    /// 항목의 칸에서 고를 것을 펼치거나 접는다.
+    fn toggle_picking(&mut self, collection: &str, item: &str, field: &str, cx: &mut Context<Self>) {
+        let place = (collection.to_string(), item.to_string(), field.to_string());
+        self.picking = (self.picking.as_ref() != Some(&place)).then_some(place);
+        cx.notify();
+    }
+
+    /// 항목의 칸에 고른 것을 넣는다. 그 칸을 따르는 칸은 비우고 이어서 고르게 펼친다.
+    fn pick(&mut self, source: &str, collection: &CollectionInfo, item: &str, field: &str, value: &str, cx: &mut Context<Self>) {
+        let followers: Vec<&str> = collection.fields.iter().filter(|f| f.follows() == Some(field)).map(|f| f.id.as_str()).collect();
+        let mut pairs = vec![(actions::COLLECTION, collection.id.as_str()), (actions::ITEM, item), (field, value)];
+        pairs.extend(followers.iter().map(|f| (*f, "")));
+        self.run(source, actions::UPDATE, live::args(&pairs), cx);
+        self.picking = followers.first().map(|next| (collection.id.clone(), item.to_string(), next.to_string()));
     }
 
     fn run(&mut self, source: &str, action: &str, args: Args, cx: &mut Context<Self>) {
@@ -313,11 +332,12 @@ impl SourcesView {
         self.config.clear();
         self.secrets.clear();
         self.rows.clear();
+        self.picking = None;
         self.watch = None;
         if let Some((next, _, _)) = live::list(cx).first().cloned() {
             self.select(next, window, cx);
         }
-        self.message = Some("지웠어요. 이 데이터소스를 쓰던 카드는 다시 골라 주세요.".into());
+        self.message = Some("지웠어요. 이 데이터소스를 쓰던 카드와 계산은 다시 골라 주세요.".into());
         cx.notify();
     }
 }
