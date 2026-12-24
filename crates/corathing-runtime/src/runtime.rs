@@ -388,9 +388,10 @@ impl Runtime {
 
     /// 바뀐 값을 지켜보는 데이터소스에 알리고, 그들이 시킨 일을 한다. 잠잠해질 때까지 되풀이한다.
     fn settle(&mut self) {
-        // 이번에 일을 시킨 적이 있는 데이터소스. 끝나지 않으면 이들부터 의심한다.
+        // 이번에 일을 시킨 적이 있는 데이터소스.
         let mut callers: BTreeSet<String> = BTreeSet::new();
-        for step in 0.. {
+        let mut step = 0;
+        'settling: loop {
             let mut busy = false;
             for id in self.ids() {
                 let Some(source) = self.slots.get(&id).and_then(|s| s.source.as_ref()) else { continue };
@@ -402,18 +403,23 @@ impl Runtime {
                     }
                 };
                 let now: BTreeMap<PointRef, Seen> = points.into_iter().map(|p| (p.clone(), self.look(&p))).collect();
-                let Some(slot) = self.slots.get_mut(&id) else { continue };
+                let Some(slot) = self.slots.get(&id) else { continue };
                 let same = now.len() == slot.seen.len() && now.iter().zip(&slot.seen).all(|((a, x), (b, y))| a == b && x.same_as(y));
                 if same {
                     continue;
                 }
                 busy = true;
-                // 시킨 적이 없는 쪽은 지켜보기만 했을 수 있어 한 번 더 기다린다.
-                if step >= MAX_CHAIN * 2 || step >= MAX_CHAIN && (callers.is_empty() || callers.contains(&id)) {
+                // 돌고 도는 계산을 먼저, 그다음 일을 시키는 쪽을 멈춘다. 나머지는 지켜보기만 했을 수 있어 더 기다린다.
+                let patience = if step < MAX_CHAIN { usize::MAX } else if self.feeds_itself(&id) { MAX_CHAIN } else if callers.contains(&id) { MAX_CHAIN + 1 } else { MAX_CHAIN * 2 };
+                if step >= patience {
                     self.broke(&id, "서로 부르는 일이 끝나지 않아요".into());
-                    continue;
+                    // 하나만 멈추면 나머지는 잠잠해질 수 있다. 처음부터 다시 본다.
+                    step = 0;
+                    continue 'settling;
                 }
-                slot.seen = now.clone();
+                if let Some(slot) = self.slots.get_mut(&id) {
+                    slot.seen = now.clone();
+                }
                 self.enter(&id, None, |source, cx| source.inputs_changed(&Inputs(now), cx));
             }
             for (caller, command) in std::mem::take(&mut self.commands) {
@@ -424,7 +430,27 @@ impl Runtime {
             if !busy {
                 return;
             }
+            step += 1;
         }
+    }
+
+    /// 지켜보는 것을 따라가면 자기가 나오는가.
+    fn feeds_itself(&self, id: &str) -> bool {
+        let watched = |id: &str| self.slots.get(id).into_iter().flat_map(|s| s.seen.keys().map(|p| p.source.as_str()));
+        let mut found: Vec<&str> = watched(id).collect();
+        let mut next = 0;
+        while let Some(source) = found.get(next).copied() {
+            if source == id {
+                return true;
+            }
+            for more in watched(source) {
+                if !found.contains(&more) {
+                    found.push(more);
+                }
+            }
+            next += 1;
+        }
+        false
     }
 }
 
