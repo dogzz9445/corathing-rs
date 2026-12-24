@@ -78,6 +78,24 @@ echo '{ "format": 1, "off": ["corathing_plugin_crash_test"] }' > "$LIST"
 open_app
 check "켤 때마다 오류를 내던 플러그인을 끄면 앱이 켜져 있다" '[ -n "$(running)" ]'
 close_app
+
+# 끄지 않았어도 --no-plugins 로는 켜지고, 거기서 끄고 다시 켤 수 있다.
+rm "$LIST"
+sed "s/WHEN/click/" scripts/sim/crash.json > "$WS"
+open_app # 이름과 카드의 주인을 적어 두게 한다
+close_app
+sed "s/WHEN/start/" scripts/sim/crash.json > "$WS"
+open_app --no-plugins --show-settings
+to_plugins
+import -window root "$OUT/no-plugins.png"
+check "기본 플러그인만으로 켜면 앱이 켜져 있다" '[ -n "$(running)" ] && ! is_off'
+flip
+check "빼고 켠 앱에서도 끌 수 있다" is_off
+first="$(running)"
+restart
+check "끄고 다시 켜면 계속 켜져 있다" 'wait_for "[ -n \"\$(running)\" ] && [ \"\$(running)\" != \"$first\" ]" 10 && sleep 4 && [ -n "$(running)" ]'
+import -window root "$OUT/no-plugins-after.png"
+close_app
 sed "s/WHEN/click/" scripts/sim/crash.json > "$WS"
 echo '{ 망가진 목록' > "$LIST"
 open_app

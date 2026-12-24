@@ -8,7 +8,8 @@
 //! - SDK 가 화면을 더 고칠 수 없다고 보고 앱을 끝낸다 ([`corathing_sdk::guard::gave_up`]).
 //!
 //! 이때는 화면의 상태를 믿을 수 없어서 새로 저장하지 않는다. 2초마다 하는 저장까지가 남는다.
-//! 켜지자마자 또 꺼지거나 한 시간에 세 번 넘게 꺼지면 다시 켜지 않고 까닭만 보인다 ([`may_restart`]).
+//! 켜지자마자 또 꺼지거나 한 시간에 세 번 넘게 꺼지면 다시 켜지 않고 까닭을 보인다 ([`may_restart`]).
+//! 기본 플러그인 말고도 켜 둔 것이 있으면, 그것들을 빼고 켤지 함께 묻는다 ([`tell`]).
 //! 설정창에서 다시 켜는 것([`again`])도 여기서 한다. 이때는 평소처럼 저장하고 끝낸 뒤에 켠다.
 //! 러스트의 panic 이 아닌 것(메모리 오류, 스택 넘침, 강제 종료)은 다루지 않는다.
 
@@ -24,6 +25,8 @@ use serde_json::{Value as Json, json};
 const AFTER_CRASH: &str = "--after-crash";
 const TELL_CRASH: &str = "--tell-crash";
 const RESTARTED: &str = "--restarted";
+/// 이번 한 번만 기본 플러그인만으로 켠다. 직접 켤 때도 쓴다.
+const NO_PLUGINS: &str = "--no-plugins";
 /// 한 시간에 이만큼까지만 다시 켠다.
 const MOST: usize = 3;
 const HOUR: u64 = 3600;
@@ -79,13 +82,23 @@ pub fn again(cx: &mut gpui_kit::App) {
     cx.quit();
 }
 
+pub fn without_plugins(args: &[String]) -> bool {
+    args.iter().any(|a| a == NO_PLUGINS)
+}
+
 /// 다시 켜지 않는다고 알리려고 켠 것이면 알리고 `true` 를 돌려준다. 플러그인은 부르지 않는다.
-pub fn tell(args: &[String]) -> bool {
+/// 빼고 켜 볼 플러그인이 있으면 그렇게 켤지 묻는다. 어느 것 탓인지는 확실히 알 수 없어서 저절로 끄지는 않는다.
+pub fn tell(args: &[String], plugin_list: Option<&std::path::Path>) -> bool {
     let Some(crash) = Crash::from_args(args, TELL_CRASH) else { return false };
-    crate::desktop::tell_error(&format!(
-        "오류로 자꾸 꺼져서 다시 켜지 않았어요. 저장한 내용은 그대로 있어요.\n\n까닭: {}\n\n앱을 직접 켜면 다시 해 볼 수 있어요. 최근에 넣은 플러그인이 있으면 빼고 켜 보세요.",
-        crash.reason
-    ));
+    let what = format!("오류로 자꾸 꺼져서 다시 켜지 않았어요. 저장한 내용은 그대로 있어요.\n\n까닭: {}", crash.reason);
+    if without_plugins(args) || !crate::plugins::has_others(plugin_list) {
+        crate::desktop::tell_error(&format!("{what}\n\n앱을 직접 켜면 다시 해 볼 수 있어요."));
+    } else if crate::desktop::ask_error(&format!(
+        "{what}\n\n이번 한 번만 기본 플러그인만으로 켤까요? 켜진 뒤에 설정창에서 말썽인 플러그인을 끌 수 있어요. 직접 켤 때는 corathing {NO_PLUGINS} 로도 돼요."
+    )) && let Err(e) = start_new(&[NO_PLUGINS])
+    {
+        crate::desktop::tell_error(&format!("앱을 켜지 못했어요: {e}"));
+    }
     true
 }
 
@@ -181,7 +194,13 @@ fn start_again() {
     }
     crate::desktop::drop_tray_icon();
     eprintln!("{}", if again { "오류로 앱이 꺼져서 다시 켠다" } else { "오류로 앱이 자꾸 꺼져서 다시 켜지 않는다" });
-    if let Err(e) = start_new(&[if again { AFTER_CRASH } else { TELL_CRASH }, &crash.to_arg()]) {
+    let crash = crash.to_arg();
+    let mut args = vec![if again { AFTER_CRASH } else { TELL_CRASH }, &crash];
+    // 빼고 켠 앱이 꺼졌으면 다시 켤 때도 뺀다.
+    if std::env::args().any(|a| a == NO_PLUGINS) {
+        args.push(NO_PLUGINS);
+    }
+    if let Err(e) = start_new(&args) {
         eprintln!("다시 켜지 못했다: {e}");
     }
 }

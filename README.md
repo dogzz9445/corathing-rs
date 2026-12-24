@@ -193,7 +193,8 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   버전이 달라 거절한 플러그인의 것도 읽는다. 이 진입점이 없는 예전 플러그인은 "버전 정보 없음" 으로 보인다.
 - 불러온 플러그인은 내리지 않는다. 설정창에서 끄고 켠 것은 앱을 다시 켤 때 적용된다.
   꺼 둔 것은 `workspace.json` 옆의 `plugins.json` 에 파일 이름으로 적고(`"off": ["corathing_plugin_weather"]`), 다음부터 그 파일을 열지 않는다.
-  앱이 켜지지 않으면 이 파일을 직접 고쳐도 된다. 기본 플러그인은 끌 수 없다.
+  기본 플러그인은 끌 수 없다.
+- 플러그인 오류로 앱이 자꾸 꺼지면 기본 플러그인만으로 켤지 묻는다. 직접 켤 때는 `corathing --no-plugins`. 이번 한 번만 그렇고, 설정창에서 말썽인 것을 끄면 된다.
 - 위젯은 바뀌지 않는 key(`basics.memo`)로 보드 파일에 저장된다. 모르는 key 는 건너뛰고 상태는 지우지 않는다.
 - 규약 버전 5: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
 - 위젯이 본체에 부탁할 때도 데이터소스에 일을 시키듯이 한다: `live::invoke(cx, host::ID, host::NOTIFY, &live::args(&[(host::TEXT, "다 됐어요")]))`.

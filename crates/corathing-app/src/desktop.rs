@@ -88,15 +88,32 @@ pub fn drop_tray_icon() {
 /// 앱의 창 없이 오류를 알린다.
 pub fn tell_error(text: &str) {
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
-        let wide = |s: &str| s.replace('\0', " ").encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (text, title) = (wide(text), wide("Corathing 오류"));
-        // SAFETY: 0 으로 끝나는 글 둘을 넘긴다.
-        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) };
-    }
+    error_box(text, windows_sys::Win32::UI::WindowsAndMessaging::MB_OK);
     #[cfg(not(windows))]
     eprintln!("{text}");
+}
+
+/// 앱의 창 없이 오류를 알리고 예·아니요를 묻는다. 물을 수 없는 OS 에서는 알리기만 한다.
+pub fn ask_error(text: &str) -> bool {
+    #[cfg(windows)]
+    return {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_YESNO};
+        error_box(text, MB_YESNO) == IDYES
+    };
+    #[cfg(not(windows))]
+    {
+        eprintln!("{text}");
+        false
+    }
+}
+
+#[cfg(windows)]
+fn error_box(text: &str, buttons: u32) -> i32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
+    let wide = |s: &str| s.replace('\0', " ").encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("Corathing 오류"));
+    // SAFETY: 0 으로 끝나는 글 둘을 넘긴다.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), buttons | MB_ICONERROR | MB_SETFOREGROUND) }
 }
 
 #[cfg(windows)]
