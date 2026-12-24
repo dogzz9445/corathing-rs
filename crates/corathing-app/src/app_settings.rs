@@ -86,6 +86,7 @@ impl Global for InTray {}
 /// 본 창을 화면과 작업 표시줄에서 감춘다. 앱은 계속 돈다.
 pub fn hide(window: &Window, cx: &mut App) -> Result<(), String> {
     native::set_visible(window, false)?;
+    crate::restart::remember_tray(true);
     cx.set_global(InTray(true));
     Ok(())
 }
@@ -94,6 +95,7 @@ pub fn hide(window: &Window, cx: &mut App) -> Result<(), String> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn show(window: &Window, cx: &mut App) -> Result<(), String> {
     native::set_visible(window, true)?;
+    crate::restart::remember_tray(false);
     // 이미 보이는 창을 앞으로 가져올 때도 부른다.
     if cx.try_global::<InTray>().is_some_and(|t| t.0) {
         cx.set_global(InTray(false));

@@ -1,0 +1,11 @@
+{
+  "format": 3,
+  "projects": [
+    { "name": "시험", "workflows": [
+      { "id": "b1", "name": "시험", "widgets": [
+        { "widget": "basics.memo", "rect": { "x": 24, "y": 24, "width": 300, "height": 200 }, "state": { "text": "" } },
+        { "widget": "crash.card", "rect": { "x": 400, "y": 24, "width": 200, "height": 200 }, "state": { "when": "WHEN" } }
+      ] }
+    ] }
+  ]
+}

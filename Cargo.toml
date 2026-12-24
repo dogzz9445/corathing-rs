@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/corathing-core", "crates/corathing-runtime", "crates/corathing-sdk", "crates/corathing-app", "plugins/basics"]
+members = ["crates/corathing-core", "crates/corathing-runtime", "crates/corathing-sdk", "crates/corathing-app", "plugins/basics", "plugins/crash-test"]
 
 [workspace.package]
 version = "0.0.1"

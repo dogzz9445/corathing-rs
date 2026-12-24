@@ -1,0 +1,15 @@
+[package]
+name = "corathing-crash-test"
+description = "일부러 오류를 내는 시험용 플러그인"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# 본체가 찾는 이름(corathing_plugin_*)이 아니라서 저절로 불러오지 않는다. 시험할 때만 이름을 바꿔 넣는다.
+crate-type = ["dylib"]
+
+[dependencies]
+corathing-sdk.workspace = true
+gpui-kit.workspace = true
+serde_json.workspace = true

@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use corathing_runtime::guard::catch;
@@ -13,6 +14,14 @@ use gpui_kit::App;
 
 /// 화면이 멈춘 채로 두는 시간. 그사이 본체가 2초마다 하는 저장이 한 번은 돈다.
 const SAVE_TIME: Duration = Duration::from_secs(3);
+
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
+
+/// 플러그인 오류로 화면을 더 고칠 수 없어서 앱을 끝냈는지. 본체가 보고 다시 켠다.
+#[inline(never)]
+pub fn gave_up() -> bool {
+    GAVE_UP.load(Ordering::Relaxed)
+}
 
 /// [`catch`] 와 같고, panic 뒤에도 GPUI 가 화면을 고치는지 확인한다. 못 고치면 앱을 끝낸다.
 pub fn run<R>(cx: &mut App, f: impl FnOnce(&mut App) -> R) -> Result<R, String> {
@@ -32,6 +41,7 @@ pub(crate) fn quit_if_stuck(cx: &mut App) {
         cx.background_executor().timer(SAVE_TIME).await;
         if !ran.get() {
             eprintln!("플러그인 오류로 화면을 더 고칠 수 없어 앱을 끝낸다");
+            GAVE_UP.store(true, Ordering::Relaxed);
             cx.update(|cx| cx.quit());
         }
     })

@@ -8,6 +8,7 @@
 //! `corathing --show-settings` 는 켜자마자 설정창을 연다 (화면 캡처용).
 //! `corathing --show-sources` 는 켜자마자 데이터소스 창을 연다 (화면 캡처용).
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
+//! `--after-crash`, `--tell-crash` 는 오류로 꺼진 앱이 스스로 붙인다 ([`restart`]).
 
 mod app_settings;
 mod chrome;
@@ -23,6 +24,7 @@ mod notices;
 mod picks;
 mod plugins;
 mod quick_bar;
+mod restart;
 mod settings_view;
 mod sources_view;
 mod storage;
@@ -38,6 +40,19 @@ use workspace_view::WorkspaceView;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if restart::tell(&args) {
+        return;
+    }
+    // 확인만 하고 끝내는 것은 다시 켜지 않는다. 실패했다고 알려야 한다.
+    if args.iter().any(|a| ["--describe", "--check-plugins", "--smoke"].contains(&a.as_str())) {
+        return start(args, None);
+    }
+    let crash = restart::after_crash(&args);
+    restart::run(crash.clone().as_ref(), || start(args, crash));
+}
+
+/// `crash` 는 앞의 앱이 오류로 꺼지면서 넘긴 것.
+fn start(args: Vec<String>, crash: Option<restart::Crash>) {
     let loaded = plugins::load_all();
     let lines: Vec<String> = loaded.reports.iter().map(|r| r.summary()).collect();
 
@@ -62,13 +77,19 @@ fn main() {
 
     // 닫기를 눌러도 트레이에 남으므로, 다시 실행하면 새로 켜지 않고 켜져 있는 창을 보인다.
     // 둘이 같이 켜지면 같은 workspace.json 을 서로 덮어쓴다.
-    if !smoke && !desktop::claim_single_instance(storage::workspace_path().as_deref()) {
+    // 오류로 다시 켠 것이면 앞의 앱이 다 끝나기를 기다린다.
+    let patience = if crash.is_some() { Duration::from_secs(15) } else { Duration::ZERO };
+    if !smoke && !desktop::claim_single_instance(storage::workspace_path().as_deref(), patience) {
         println!("이미 켜져 있어서 그 창을 보였다");
         return;
     }
 
     let registry = Rc::new(loaded.registry);
     let storage::Opened { mut workspace, secrets, store, notice } = storage::open(storage::workspace_path(), &registry);
+    let notice = match (crash.as_ref().map(restart::Crash::notice), notice) {
+        (Some(crash), Some(notice)) => Some(format!("{crash} / {notice}")),
+        (crash, notice) => crash.or(notice),
+    };
     if workspace.quick_buttons.is_empty() {
         workspace.quick_buttons = corathing_sdk::corathing_core::quick::default_buttons(dirs::home_dir().as_deref());
     }
@@ -106,6 +127,12 @@ fn main() {
                     app_settings::apply_topmost(w, cx);
                 });
                 desktop::install(cx);
+                if let Some(crash) = crash {
+                    if crash.in_tray {
+                        let _ = window.update(cx, |_, w, cx| desktop::send_to_tray(w, cx));
+                    }
+                    notices::show("오류가 나서 앱을 다시 켰어요. 까닭은 창 아래에 적어 뒀어요.".into(), cx);
+                }
             });
             if show_settings {
                 let _ = cx.update(settings_view::open);

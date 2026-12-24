@@ -7,6 +7,7 @@
 //! 메시지 루프를 돌리므로 이벤트가 채널로 온다. 0단계는 그 채널을 100ms 마다 확인한다.
 
 use std::path::Path;
+use std::time::Duration;
 
 use gpui_kit::{App, Global, Window};
 
@@ -18,19 +19,89 @@ impl Global for TrayReady {}
 /// 트레이가 있으면 창만 감추고, 없으면 앱을 끝낸다.
 /// 끝낼 때도 창을 따로 닫지 않는다. 먼저 닫으면 화면이 사라져서 마지막에 바뀐 것을 저장하지 못한다.
 pub fn close_main(window: &mut Window, cx: &mut App) {
-    if cx.has_global::<TrayReady>() {
-        match crate::app_settings::hide(window, cx) {
-            Ok(()) => return,
-            Err(reason) => eprintln!("트레이로 보내기: {reason}"),
-        }
+    if !send_to_tray(window, cx) {
+        cx.quit();
     }
-    cx.quit();
+}
+
+/// 창을 감춘다. 트레이가 없으면 다시 열 길이 없으므로 그대로 두고 `false`.
+pub fn send_to_tray(window: &mut Window, cx: &mut App) -> bool {
+    cx.has_global::<TrayReady>()
+        && crate::app_settings::hide(window, cx).inspect_err(|reason| eprintln!("트레이로 보내기: {reason}")).is_ok()
+}
+
+/// 오류로 앱을 더 돌릴 수 없을 때 바로 끝낸다. 러스트가 끝내게 두면 윈도우가 오류 보고를 만드는 동안 앱이 남아 있다.
+pub fn end_now() -> ! {
+    // SAFETY: 이 프로세스를 끝낸다. 돌아오지 않는다.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 101);
+    }
+    std::process::abort()
+}
+
+/// 윈도우가 부른 함수(다시 그리기 등) 안에서 난 panic 은 커널을 거슬러 올라가지 못해, 러스트가 더 손쓰기 전에 윈도우가 앱을 끝낸다.
+/// 그 직전에 `last_words` 를 부르게 한다.
+pub fn before_windows_ends_us(last_words: fn()) {
+    #[cfg(windows)]
+    last::install(last_words);
+    #[cfg(not(windows))]
+    let _ = last_words;
+}
+
+#[cfg(windows)]
+mod last {
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::STATUS_FATAL_USER_CALLBACK_EXCEPTION;
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+
+    static LAST_WORDS: OnceLock<fn()> = OnceLock::new();
+    /// 러스트의 panic 이 쓰는 예외 번호 (C++ 예외와 같다).
+    const PANIC: i32 = 0xE06D_7363_u32 as i32;
+    const CONTINUE_SEARCH: i32 = 0;
+
+    pub fn install(last_words: fn()) {
+        let _ = LAST_WORDS.set(last_words);
+        // SAFETY: 아래 함수는 프로그램이 끝날 때까지 있다.
+        unsafe { SetUnhandledExceptionFilter(Some(filter)) };
+    }
+
+    unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: 윈도우가 이 호출 동안 살아 있는 값을 준다.
+        let code = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()).map(|r| r.ExceptionCode) };
+        if let (Some(PANIC | STATUS_FATAL_USER_CALLBACK_EXCEPTION), Some(last_words)) = (code, LAST_WORDS.get()) {
+            last_words();
+        }
+        // 나머지는 윈도우가 하던 대로 한다.
+        CONTINUE_SEARCH
+    }
+}
+
+/// 오류로 꺼질 때 트레이 아이콘을 지운다. 그냥 끝나면 마우스를 올릴 때까지 남는다.
+pub fn drop_tray_icon() {
+    #[cfg(windows)]
+    tray::drop_icon();
+}
+
+/// 앱의 창 없이 오류를 알린다.
+pub fn tell_error(text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
+        let wide = |s: &str| s.replace('\0', " ").encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (text, title) = (wide(text), wide("Corathing 오류"));
+        // SAFETY: 0 으로 끝나는 글 둘을 넘긴다.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) };
+    }
+    #[cfg(not(windows))]
+    eprintln!("{text}");
 }
 
 #[cfg(windows)]
 pub fn install(cx: &mut App) {
     use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
-    use std::time::Duration;
     use tray_icon::menu::MenuEvent;
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
@@ -207,6 +278,32 @@ mod tray {
         pub quit: MenuId,
     }
 
+    /// 이 프로세스의 트레이 아이콘을 지운다. tray-icon 의 창은 하나이고, 아이콘 번호는 1 부터 센다.
+    pub fn drop_icon() {
+        use windows_sys::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+        let class: Vec<u16> = "tray_icon_app\0".encode_utf16().collect();
+        // SAFETY: 0 으로 끝나는 이름과, 크기를 적은 구조체를 넘긴다. 없는 아이콘을 지우라고 하면 실패만 한다.
+        unsafe {
+            let mut window = std::ptr::null_mut();
+            loop {
+                window = FindWindowExW(std::ptr::null_mut(), window, class.as_ptr(), std::ptr::null());
+                if window.is_null() {
+                    return;
+                }
+                let mut process = 0;
+                GetWindowThreadProcessId(window, &mut process);
+                if process == std::process::id() {
+                    break;
+                }
+            }
+            for number in 0..8 {
+                let icon = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: number, ..std::mem::zeroed() };
+                Shell_NotifyIconW(NIM_DELETE, &icon);
+            }
+        }
+    }
+
     pub fn build() -> Result<Tray, String> {
         let show = MenuItem::new("보이기", true, None);
         let bar = MenuItem::new("빠른 실행 바", true, None);
@@ -241,13 +338,14 @@ pub fn install(_cx: &mut App) {
 }
 
 /// 같은 작업 공간을 여는 앱이 이미 켜져 있으면, 그 앱에 창을 보이라고 알리고 `false` 를 돌려준다.
+/// 끝나는 중인 앱이면 `patience` 만큼 기다린다.
 #[cfg(windows)]
-pub fn claim_single_instance(workspace: Option<&Path>) -> bool {
-    single::claim(workspace)
+pub fn claim_single_instance(workspace: Option<&Path>, patience: Duration) -> bool {
+    single::claim(workspace, patience)
 }
 
 #[cfg(not(windows))]
-pub fn claim_single_instance(_workspace: Option<&Path>) -> bool {
+pub fn claim_single_instance(_workspace: Option<&Path>, _patience: Duration) -> bool {
     true
 }
 
@@ -257,6 +355,7 @@ mod single {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::path::Path;
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
@@ -265,14 +364,22 @@ mod single {
     /// 이벤트 핸들. 앱이 끝날 때까지 열어 둔다.
     static SHOW_EVENT: OnceLock<isize> = OnceLock::new();
 
-    pub fn claim(workspace: Option<&Path>) -> bool {
+    pub fn claim(workspace: Option<&Path>, patience: Duration) -> bool {
         let mut hasher = DefaultHasher::new();
         workspace.hash(&mut hasher);
         let name: Vec<u16> = format!("Local\\corathing-rs-{:016x}\0", hasher.finish()).encode_utf16().collect();
+        let until = Instant::now() + patience;
         // SAFETY: 0 으로 끝나는 이름을 넘기고, 받은 핸들은 아래에서 닫거나 보관한다.
         unsafe {
-            let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
-            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            let (event, exists) = loop {
+                let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+                let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+                if event.is_null() || !exists || Instant::now() >= until {
+                    break (event, exists);
+                }
+                CloseHandle(event);
+                std::thread::sleep(Duration::from_millis(50));
+            };
             if event.is_null() {
                 // 이벤트를 못 만들면 확인하지 못한 채 그냥 켠다.
                 return true;

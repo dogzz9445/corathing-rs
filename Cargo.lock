@@ -1307,6 +1307,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "corathing-crash-test"
+version = "0.0.1"
+dependencies = [
+ "corathing-sdk",
+ "gpui-kit",
+ "serde_json",
+]
+
+[[package]]
 name = "corathing-plugin-basics"
 version = "0.0.1"
 dependencies = [
