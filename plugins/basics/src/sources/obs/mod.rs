@@ -4,27 +4,25 @@
 //!   `streaming`·`recording` (바꿀 수 있음: 시작/정지), `streamTime`·`recordTime` (초),
 //!   그리고 설정의 오디오 입력 id (참 = 음소거됨, 바꿀 수 있음).
 //! - 액션: `set` (point, value), `toggle` (point), `refresh`, `request` (value: 요청 이름, data: JSON 객체).
-//! - 웹소켓은 SDK 의 [`corathing_sdk::net::WebSocket`] 으로, 스레드 하나([`worker`])가 맡는다.
+//! - 웹소켓은 SDK 의 [`corathing_sdk::net::WebSocket`] 으로, 스레드 하나([`worker`])가 맡는다. 끊은 연결이 늦게 보낸 소식은 번호로 가려낸다.
 
 mod worker;
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::{ids, link, obs};
 use corathing_sdk::{Choice, Field};
+use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
 use corathing_sdk::live::{
-    ActionInfo, Args, CollectionInfo, CONNECTED, DataSource, DataSourceFactory, DURATION, Hub, Item, Job, Link, Outcome, PointInfo, STATUS, Value, ValueKind, actions,
+    ActionInfo, Args, CollectionInfo, CONNECTED, DataSourceFactory, DURATION, Item, Link, PointInfo, STATUS, Value, ValueKind, actions,
 };
-use gpui_kit::{App, AppContext, Context, Entity, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use self::worker::{Cmd, Event, worker};
-use super::common::{arg, fifty, first_config, five, link_down, link_up, next_config, set_link, yes};
+use super::common::{arg, fifty, first_config, five, link_down, link_up, next_config, yes};
 
 const SCENE: &str = "scene";
 const SCENES: &str = "scenes";
@@ -99,27 +97,25 @@ impl DataSourceFactory for ObsFactory {
             Field::number("poll_seconds", "방송 시간 읽는 간격 (초)"),
         ]
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let mut source = ObsSource {
-            config: first_config(config),
-            inputs: Rc::default(),
-            commands: Rc::new(RefCell::new(None)),
-            waiting: Rc::default(),
-            wanted: Rc::new(Cell::new(true)),
-            next_id: Rc::new(Cell::new(1)),
-            task: None,
-            poll: None,
-        };
-        source.apply(&hub, cx);
-        set_link(&hub, link_down("연결 안 됨"), cx);
-        if source.config.auto_connect {
-            source.connect(None, &hub, cx);
-        }
-        Box::new(source)
+    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
+        Some(Box::new(ObsSource::new(config, Arc::new(worker))))
     }
 }
 
-type Commands = Rc<RefCell<Option<mpsc::Sender<Cmd>>>>;
+/// 연결 하나를 맡아 끝날 때까지 돌아오지 않는 함수. 테스트는 가짜 OBS 를 넣는다.
+type Talk = Arc<dyn Fn(&ObsConfig, &mpsc::Receiver<Cmd>, &dyn Fn(Event)) -> Result<(), String> + Send + Sync>;
+
+/// 연결을 맡은 일과 알람의 이름.
+const CONNECTION: &str = "connection";
+const RECONNECT: &str = "reconnect";
+const POLL: &str = "poll";
+
+/// 연결에서 오는 소식.
+enum News {
+    From(Event),
+    /// 끊겼으면 그 까닭.
+    Ended(Result<(), String>),
+}
 
 /// 응답을 기다리는 일.
 struct Waiting {
@@ -128,42 +124,21 @@ struct Waiting {
     done: String,
     values: Vec<(String, Value)>,
 }
-type Waitings = Rc<RefCell<HashMap<String, Waiting>>>;
-
-/// 연결이 끊겨 응답을 받을 수 없게 된 일들을 끝낸다.
-fn give_up<C: AppContext>(waiting: &Waitings, reason: &str, cx: &mut C) {
-    let lost: Vec<Waiting> = waiting.borrow_mut().drain().map(|(_, w)| w).collect();
-    for w in lost {
-        w.job.fail(reason, cx);
-    }
-}
 
 struct ObsSource {
     config: ObsConfig,
-    /// 연결 작업이 보는 지금의 오디오 입력. 연결 중에 더하거나 고친 것도 바로 알아본다 ([`ObsSource::apply`] 가 맞춘다).
-    inputs: Rc<RefCell<Vec<AudioInput>>>,
-    commands: Commands,
-    waiting: Waitings,
-    wanted: Rc<Cell<bool>>,
-    next_id: Rc<Cell<u64>>,
-    task: Option<Task<()>>,
-    poll: Option<Task<()>>,
-}
-
-fn request(commands: &Commands, next_id: &Cell<u64>, kind: &str, data: Option<Json>, tag: &str) -> Option<String> {
-    let tx = commands.borrow().clone()?;
-    let id = next_id.get();
-    next_id.set(id + 1);
-    tx.send(Cmd::Request { id: id.to_string(), kind: kind.into(), data, tag: tag.into() }).ok().map(|()| id.to_string())
-}
-
-fn refresh_all(commands: &Commands, next_id: &Cell<u64>, inputs: &[AudioInput]) {
-    for kind in ["GetSceneList", "GetStreamStatus", "GetRecordStatus"] {
-        request(commands, next_id, kind, None, "");
-    }
-    for i in inputs {
-        request(commands, next_id, "GetInputMute", Some(json!({ "inputName": i.input })), &i.id);
-    }
+    talk: Talk,
+    /// 연결을 맡은 스레드로 가는 길. 버리면 그 스레드가 연결을 닫고 끝난다.
+    commands: Option<mpsc::Sender<Cmd>>,
+    /// 몇 번째 연결인가. 앞의 연결이 늦게 보낸 소식을 가려낸다.
+    number: u64,
+    /// 요청 번호 → 응답을 기다리는 일.
+    waiting: HashMap<String, Waiting>,
+    last_request: u64,
+    /// 사용자가 끊었으면 다시 연결하지 않는다.
+    wanted: bool,
+    /// 첫 번째 연결의 결과를 기다리는 일.
+    job: Option<Job>,
 }
 
 fn scene_names(data: &Json) -> Option<Value> {
@@ -179,11 +154,11 @@ fn scene_choices(scenes: Option<&Value>) -> Vec<Choice> {
 }
 
 /// 읽은 값을 내고, 장면 목록이 바뀌었으면 고를 수 있는 장면도 맞춘다.
-fn publish(hub: &mut Hub, updates: Vec<(String, Value)>, cx: &mut Context<Hub>) {
+fn publish(updates: Vec<(String, Value)>, cx: &mut Cx) {
     if let Some((_, scenes)) = updates.iter().find(|(point, _)| point == SCENES) {
-        hub.state.set_choices(SCENE, scene_choices(Some(scenes)));
+        cx.state_mut().set_choices(SCENE, scene_choices(Some(scenes)));
     }
-    hub.publish_all(updates, cx);
+    cx.publish_results(updates.into_iter().map(|(point, value)| (point, Ok(value))));
 }
 
 /// 응답과 이벤트를 포인트 값으로.
@@ -248,8 +223,11 @@ fn on_event(event: &Json, inputs: &[AudioInput]) -> Vec<(String, Value)> {
 }
 
 impl ObsSource {
-    fn apply(&mut self, hub: &Entity<Hub>, cx: &mut App) {
-        self.inputs.replace(self.config.audio_inputs.clone());
+    fn new(config: &Json, talk: Talk) -> Self {
+        ObsSource { config: first_config(config), talk, commands: None, number: 0, waiting: HashMap::new(), last_request: 0, wanted: true, job: None }
+    }
+
+    fn apply(&mut self, cx: &mut Cx) {
         let mut points = vec![
             PointInfo::new(CONNECTED, "연결됨", ValueKind::Boolean).writable(),
             PointInfo::new(STATUS, "상태", ValueKind::Text),
@@ -282,201 +260,203 @@ impl ObsSource {
                 active: false,
             })
             .collect();
-        let history = self.config.history.clamp(2, 1000);
-        hub.update(cx, |hub, cx| {
-            hub.state.set_points(points);
-            let choices = scene_choices(hub.state.latest(SCENES));
-            hub.state.set_choices(SCENE, choices);
-            hub.state.set_history_capacity(history);
-            hub.state.set_collections(vec![CollectionInfo {
-                id: INPUTS.into(),
-                name: "오디오 입력".into(),
-                fields: vec![Field::text("id", "포인트 id"), Field::text("input", "OBS 입력 이름")],
-                item_actions: vec![],
-                editable: true,
-            }]);
-            hub.state.set_items(INPUTS, items);
-            hub.state.status = (!problems.is_empty()).then(|| problems.join(" / "));
-            cx.notify();
-        });
+        let state = cx.state_mut();
+        state.set_points(points);
+        let choices = scene_choices(state.latest(SCENES));
+        state.set_choices(SCENE, choices);
+        state.set_history_capacity(self.config.history.clamp(2, 1000));
+        state.set_collections(vec![CollectionInfo {
+            id: INPUTS.into(),
+            name: "오디오 입력".into(),
+            fields: vec![Field::text("id", "포인트 id"), Field::text("input", "OBS 입력 이름")],
+            item_actions: vec![],
+            editable: true,
+        }]);
+        state.set_items(INPUTS, items);
+        state.status = (!problems.is_empty()).then(|| problems.join(" / "));
+    }
+
+    fn target(&self) -> String {
+        format!("{}:{}", self.config.host, self.config.port)
+    }
+
+    /// 지금 연결을 그만두고, 응답을 받을 수 없게 된 일들을 끝낸다.
+    fn close(&mut self, reason: &str, cx: &mut Cx) {
+        self.commands = None;
+        self.number += 1;
+        cx.cancel_work(CONNECTION);
+        cx.cancel_timer(RECONNECT);
+        for (_, w) in self.waiting.drain() {
+            w.job.fail(reason, cx);
+        }
     }
 
     /// `job` 은 첫 번째 연결의 결과를 기다리는 일.
-    fn connect(&mut self, mut job: Option<Job>, hub: &Entity<Hub>, cx: &mut App) {
-        give_up(&self.waiting, "다시 연결해서 응답을 받지 못했어요", cx);
-        let waiting = self.waiting.clone();
-        *self.commands.borrow_mut() = None;
-        self.wanted.set(true);
-        let (config, inputs, commands, wanted, next_id, hub_entity) =
-            (self.config.clone(), self.inputs.clone(), self.commands.clone(), self.wanted.clone(), self.next_id.clone(), hub.clone());
-        self.task = Some(cx.spawn(async move |cx| {
-            loop {
-                let target = format!("{}:{}", config.host, config.port);
-                cx.update(|cx| set_link(&hub_entity, Link::Connecting { note: format!("OBS ({target}) 에 연결하는 중") }, cx));
-                let (tx, rx) = mpsc::channel();
-                let (events_tx, events) = async_channel::unbounded();
-                let c = config.clone();
-                std::thread::spawn(move || worker(c, rx, events_tx));
-                *commands.borrow_mut() = Some(tx);
-                let reason = loop {
-                    match events.recv().await {
-                        Ok(Event::Connected) => {
-                            cx.update(|cx| set_link(&hub_entity, link_up(format!("OBS ({target}) 에 연결됨")), cx));
-                            if let Some(job) = job.take() {
-                                job.done("연결했어요", cx);
-                            }
-                            refresh_all(&commands, &next_id, &inputs.borrow());
-                        }
-                        Ok(Event::Event(e)) => {
-                            let updates = on_event(&e, &inputs.borrow());
-                            if e.get("eventType").and_then(Json::as_str) == Some("ExitStarted") {
-                                *commands.borrow_mut() = None;
-                            }
-                            if !updates.is_empty() {
-                                hub_entity.update(cx, |hub, cx| publish(hub, updates, cx));
-                            }
-                        }
-                        Ok(Event::Response { id, kind, tag, result }) => {
-                            let asked = waiting.borrow_mut().remove(&id);
-                            let mut updates = match &result {
-                                Ok(data) => on_response(&kind, &tag, data, &inputs.borrow()),
-                                Err(e) if asked.is_none() => vec![(STATUS.to_string(), Value::Text(e.clone()))],
-                                Err(_) => Vec::new(),
-                            };
-                            if let Some(asked) = asked {
-                                if result.is_ok() {
-                                    updates.extend(asked.values);
-                                }
-                                asked.job.finish_with(result.map(|_| asked.done), cx);
-                            }
-                            if !updates.is_empty() {
-                                hub_entity.update(cx, |hub, cx| publish(hub, updates, cx));
-                            }
-                        }
-                        Ok(Event::Failed(e)) => break e,
-                        Err(_) => break "연결이 끊겼어요".to_string(),
-                    }
-                };
-                *commands.borrow_mut() = None;
-                give_up(&waiting, &reason, cx);
-                if let Some(job) = job.take() {
-                    job.fail(reason.clone(), cx);
-                }
-                cx.update(|cx| set_link(&hub_entity, link_down(reason), cx));
-                if !wanted.get() || config.reconnect_seconds == 0 {
-                    return;
-                }
-                cx.background_executor().timer(Duration::from_secs(config.reconnect_seconds.clamp(1, 3600))).await;
-                if !wanted.get() {
-                    return;
-                }
-            }
-        }));
-        let (commands, next_id) = (self.commands.clone(), self.next_id.clone());
-        let seconds = self.config.poll_seconds;
-        self.poll = (seconds > 0).then(|| {
-            cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(seconds.clamp(1, 3600))).await;
-                    request(&commands, &next_id, "GetStreamStatus", None, "");
-                    request(&commands, &next_id, "GetRecordStatus", None, "");
-                }
-            })
+    fn connect(&mut self, job: Option<Job>, cx: &mut Cx) {
+        self.close("다시 연결해서 응답을 받지 못했어요", cx);
+        self.wanted = true;
+        self.job = job;
+        self.open(cx);
+        self.restart_poll(cx);
+    }
+
+    fn open(&mut self, cx: &mut Cx) {
+        cx.set_link(Link::Connecting { note: format!("OBS ({}) 에 연결하는 중", self.target()) });
+        let (tx, rx) = mpsc::channel();
+        self.commands = Some(tx);
+        let (config, talk, number, outbox) = (self.config.clone(), self.talk.clone(), self.number, cx.outbox());
+        cx.work(CONNECTION, move || {
+            let send = |event| {
+                outbox.send((number, News::From(event)));
+            };
+            (number, News::Ended(talk(&config, &rx, &send)))
         });
     }
 
-    fn disconnect(&mut self, hub: &Entity<Hub>, cx: &mut App) {
-        self.wanted.set(false);
-        *self.commands.borrow_mut() = None;
-        self.task = None;
-        self.poll = None;
-        give_up(&self.waiting, "연결을 끊어서 응답을 받지 못했어요", cx);
-        set_link(hub, link_down("끊음"), cx);
+    fn restart_poll(&self, cx: &mut Cx) {
+        cx.cancel_timer(POLL);
+        if self.config.poll_seconds > 0 {
+            cx.after(Duration::from_secs(self.config.poll_seconds.clamp(1, 3600)), POLL);
+        }
+    }
+
+    fn disconnect(&mut self, cx: &mut Cx) {
+        self.close("연결을 끊어서 응답을 받지 못했어요", cx);
+        self.wanted = false;
+        self.job = None;
+        cx.cancel_timer(POLL);
+        cx.set_link(link_down("끊음"));
+    }
+
+    fn heard(&mut self, event: Event, cx: &mut Cx) {
+        match event {
+            Event::Connected => {
+                cx.set_link(link_up(format!("OBS ({}) 에 연결됨", self.target())));
+                if let Some(job) = self.job.take() {
+                    job.done("연결했어요", cx);
+                }
+                self.refresh_all();
+            }
+            Event::Event(e) => {
+                if e.get("eventType").and_then(Json::as_str) == Some("ExitStarted") {
+                    self.commands = None;
+                }
+                publish(on_event(&e, &self.config.audio_inputs), cx);
+            }
+            Event::Response { id, kind, tag, result } => {
+                let asked = self.waiting.remove(&id);
+                let mut updates = match &result {
+                    Ok(data) => on_response(&kind, &tag, data, &self.config.audio_inputs),
+                    Err(e) if asked.is_none() => vec![(STATUS.to_string(), Value::Text(e.clone()))],
+                    Err(_) => Vec::new(),
+                };
+                if let Some(asked) = asked {
+                    if result.is_ok() {
+                        updates.extend(asked.values);
+                    }
+                    asked.job.finish_with(result.map(|_| asked.done), cx);
+                }
+                publish(updates, cx);
+            }
+        }
+    }
+
+    /// 연결하지 못했거나 끊겼다. 다시 연결하기로 했으면 쉬었다가 한다.
+    fn lost(&mut self, reason: String, cx: &mut Cx) {
+        self.close(&reason, cx);
+        if let Some(job) = self.job.take() {
+            job.fail(reason.clone(), cx);
+        }
+        cx.set_link(link_down(reason));
+        if self.wanted && self.config.reconnect_seconds > 0 {
+            cx.after(Duration::from_secs(self.config.reconnect_seconds.clamp(1, 3600)), RECONNECT);
+        }
+    }
+
+    /// 요청을 보내고 그 번호를 돌려준다. 연결을 맡은 스레드가 없으면 None. 연결하는 중이면 연결된 뒤에 간다.
+    fn request(&mut self, kind: &str, data: Option<Json>, tag: &str) -> Option<String> {
+        let commands = self.commands.as_ref()?;
+        self.last_request += 1;
+        let id = self.last_request.to_string();
+        commands.send(Cmd::Request { id: id.clone(), kind: kind.into(), data, tag: tag.into() }).ok().map(|()| id)
+    }
+
+    fn refresh_all(&mut self) {
+        for kind in ["GetSceneList", "GetStreamStatus", "GetRecordStatus"] {
+            self.request(kind, None, "");
+        }
+        for i in self.config.audio_inputs.clone() {
+            self.request("GetInputMute", Some(json!({ "inputName": i.input })), &i.id);
+        }
     }
 
     /// 요청을 보내고 응답을 받으면 알린다. `values` 는 성공했을 때 낼 값.
-    #[allow(clippy::too_many_arguments)]
-    fn send(&self, kind: &str, data: Option<Json>, tag: &str, done: String, values: Vec<(String, Value)>, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
-        let Some(id) = request(&self.commands, &self.next_id, kind, data, tag) else {
-            return Outcome::fail("OBS 에 연결되어 있지 않아요");
+    fn send(&mut self, kind: &str, data: Option<Json>, tag: &str, done: String, values: Vec<(String, Value)>, cx: &mut Cx) -> Reply {
+        let Some(id) = self.request(kind, data, tag) else {
+            return Reply::fail("OBS 에 연결되어 있지 않아요");
         };
-        let job = hub.update(cx, |hub, cx| hub.start_job("OBS 의 답을 기다리는 중", cx));
-        let outcome = job.outcome();
-        self.waiting.borrow_mut().insert(id, Waiting { job, done, values });
-        outcome
+        let job = cx.start_job("OBS 의 답을 기다리는 중");
+        self.waiting.insert(id, Waiting { job, done, values });
+        Reply::Started
     }
 
-    fn set_point(&mut self, toggle: bool, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn set_point(&mut self, toggle: bool, args: &Args, cx: &mut Cx) -> Result<Reply, String> {
         let point = arg(args, actions::POINT).trim().to_string();
         let value = &arg(args, actions::VALUE);
-        let wanted = || link::parse_bool(value).ok_or_else(|| Outcome::fail(format!("'{value}' 는 참거짓이 아니에요")));
-        let current = |cx: &App| hub.read(cx).state.latest(&point).and_then(Value::as_bool);
-        match point.as_str() {
+        let wanted = || link::parse_bool(value).ok_or_else(|| format!("'{value}' 는 참거짓이 아니에요"));
+        let current = cx.state().latest(&point).and_then(Value::as_bool);
+        Ok(match point.as_str() {
             CONNECTED => {
-                let on = if toggle {
-                    !hub.read(cx).state.latest(CONNECTED).and_then(Value::as_bool).unwrap_or(false)
-                } else {
-                    match wanted() {
-                        Ok(b) => b,
-                        Err(e) => return e,
-                    }
-                };
+                let on = if toggle { !current.unwrap_or(false) } else { wanted()? };
                 if on {
-                    let job = hub.update(cx, |hub, cx| hub.start_job("연결하는 중", cx));
-                    let outcome = job.outcome();
-                    self.connect(Some(job), hub, cx);
-                    outcome
+                    let job = cx.start_job("연결하는 중");
+                    self.connect(Some(job), cx);
+                    Reply::Started
                 } else {
-                    self.disconnect(hub, cx);
-                    Outcome::done_with("끊었어요")
+                    self.disconnect(cx);
+                    Reply::done_with("끊었어요")
                 }
             }
             SCENE => {
                 if toggle {
-                    return Outcome::fail("장면은 뒤집을 수 없어요. set 으로 장면 이름을 주세요");
+                    return Err("장면은 뒤집을 수 없어요. set 으로 장면 이름을 주세요".into());
                 }
                 let scene = value.trim().to_string();
                 if scene.is_empty() {
-                    return Outcome::fail("장면 이름을 주세요");
+                    return Err("장면 이름을 주세요".into());
                 }
                 let values = vec![(SCENE.to_string(), Value::Text(scene.clone()))];
-                self.send("SetCurrentProgramScene", Some(json!({ "sceneName": scene })), "", format!("장면: {scene}"), values, hub, cx)
+                self.send("SetCurrentProgramScene", Some(json!({ "sceneName": scene })), "", format!("장면: {scene}"), values, cx)
             }
             STREAMING | RECORDING => {
                 let noun = if point == STREAMING { "Stream" } else { "Record" };
                 if toggle {
-                    return self.send(&format!("Toggle{noun}"), None, "", format!("{point}: 뒤집음"), vec![], hub, cx);
+                    return Ok(self.send(&format!("Toggle{noun}"), None, "", format!("{point}: 뒤집음"), vec![], cx));
                 }
-                let on = match wanted() {
-                    Ok(b) => b,
-                    Err(e) => return e,
-                };
+                let on = wanted()?;
                 // 이미 그 상태면 OBS 가 오류로 답하므로 보내지 않는다.
-                if current(cx) == Some(on) {
-                    return Outcome::done_with(format!("이미 {}", if on { "켜져 있어요" } else { "꺼져 있어요" }));
+                if current == Some(on) {
+                    return Ok(Reply::done_with(format!("이미 {}", if on { "켜져 있어요" } else { "꺼져 있어요" })));
                 }
                 let (verb, done) = if on { ("Start", "시작") } else { ("Stop", "정지") };
-                self.send(&format!("{verb}{noun}"), None, "", format!("{point}: {done}"), vec![(point, Value::Boolean(on))], hub, cx)
+                self.send(&format!("{verb}{noun}"), None, "", format!("{point}: {done}"), vec![(point, Value::Boolean(on))], cx)
             }
             _ => {
                 let Some(input) = self.config.audio_inputs.iter().find(|i| i.id == point).cloned() else {
                     let settable: Vec<String> =
                         [SCENE, STREAMING, RECORDING, CONNECTED].iter().map(|s| s.to_string()).chain(self.config.audio_inputs.iter().map(|i| i.id.clone())).collect();
-                    return Outcome::fail(format!("'{point}' 는 바꿀 수 없어요. 바꿀 수 있는 것: {}", settable.join(", ")));
+                    return Err(format!("'{point}' 는 바꿀 수 없어요. 바꿀 수 있는 것: {}", settable.join(", ")));
                 };
                 if toggle {
                     let done = format!("{}: 뒤집음", input.id);
-                    return self.send("ToggleInputMute", Some(json!({ "inputName": input.input })), &input.id, done, vec![], hub, cx);
+                    return Ok(self.send("ToggleInputMute", Some(json!({ "inputName": input.input })), &input.id, done, vec![], cx));
                 }
-                let on = match wanted() {
-                    Ok(b) => b,
-                    Err(e) => return e,
-                };
+                let on = wanted()?;
                 let done = format!("{}: {}", input.id, if on { "음소거" } else { "음소거 풀기" });
                 let data = json!({ "inputName": input.input, "inputMuted": on });
-                self.send("SetInputMute", Some(data), &input.id, done, vec![(input.id.clone(), Value::Boolean(on))], hub, cx)
+                self.send("SetInputMute", Some(data), &input.id, done, vec![(input.id.clone(), Value::Boolean(on))], cx)
             }
-        }
+        })
     }
 
     fn edit_inputs(&mut self, action: &str, args: &Args) -> Option<Result<(), String>> {
@@ -511,7 +491,38 @@ impl ObsSource {
     }
 }
 
-impl DataSource for ObsSource {
+impl Source for ObsSource {
+    fn start(&mut self, cx: &mut Cx) {
+        self.apply(cx);
+        cx.set_link(link_down("연결 안 됨"));
+        if self.config.auto_connect {
+            self.connect(None, cx);
+        }
+    }
+
+    fn timer(&mut self, name: &str, cx: &mut Cx) {
+        match name {
+            RECONNECT => self.open(cx),
+            _ => {
+                self.request("GetStreamStatus", None, "");
+                self.request("GetRecordStatus", None, "");
+                self.restart_poll(cx);
+            }
+        }
+    }
+
+    fn received(&mut self, message: Message, cx: &mut Cx) {
+        let Ok(message) = message.downcast::<(u64, News)>() else { return };
+        let (number, news) = *message;
+        if number != self.number {
+            return;
+        }
+        match news {
+            News::From(event) => self.heard(event, cx),
+            News::Ended(result) => self.lost(result.err().unwrap_or_else(|| "연결이 끊겼어요".into()), cx),
+        }
+    }
+
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
             ActionInfo::set("값 바꾸기"),
@@ -521,40 +532,37 @@ impl DataSource for ObsSource {
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
         if let Some(result) = self.edit_inputs(action, args) {
-            return match result {
-                Ok(()) => {
-                    self.apply(hub, cx);
-                    refresh_all(&self.commands, &self.next_id, &self.config.audio_inputs);
-                    Outcome::done()
-                }
-                Err(e) => Outcome::fail(e),
-            };
+            if result.is_ok() {
+                self.apply(cx);
+                self.refresh_all();
+            }
+            return result.map(|()| None).into();
         }
         match action {
-            actions::SET => self.set_point(false, args, hub, cx),
-            actions::TOGGLE => self.set_point(true, args, hub, cx),
+            actions::SET => self.set_point(false, args, cx).unwrap_or_else(Reply::Failed),
+            actions::TOGGLE => self.set_point(true, args, cx).unwrap_or_else(Reply::Failed),
             actions::REFRESH => {
-                refresh_all(&self.commands, &self.next_id, &self.config.audio_inputs);
-                self.send("GetSceneList", None, "", "읽었어요".into(), vec![], hub, cx)
+                self.refresh_all();
+                self.send("GetSceneList", None, "", "읽었어요".into(), vec![], cx)
             }
             REQUEST => {
                 let kind = arg(args, actions::VALUE);
                 let kind = kind.trim();
                 if kind.is_empty() {
-                    return Outcome::fail("요청 이름을 주세요 (예: SaveReplayBuffer)");
+                    return Reply::fail("요청 이름을 주세요 (예: SaveReplayBuffer)");
                 }
                 let data = match arg(args, "data").trim() {
                     "" => None,
                     text => match serde_json::from_str::<Json>(text) {
                         Ok(d @ Json::Object(_)) => Some(d),
-                        _ => return Outcome::fail("data 는 JSON 객체여야 해요 (예: {\"sceneName\":\"장면 1\"})"),
+                        _ => return Reply::fail("data 는 JSON 객체여야 해요 (예: {\"sceneName\":\"장면 1\"})"),
                     },
                 };
-                self.send(kind, data, "", format!("{kind} 했어요"), vec![], hub, cx)
+                self.send(kind, data, "", format!("{kind} 했어요"), vec![], cx)
             }
-            _ => Outcome::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+            _ => Reply::fail(format!("'{action}' 는 할 수 없는 일이에요")),
         }
     }
 
@@ -562,21 +570,27 @@ impl DataSource for ObsSource {
         serde_json::to_value(&self.config).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         let next: ObsConfig = next_config(config, &self.config);
         let reconnect = (next.host.clone(), next.port, next.password.clone(), next.poll_seconds, next.reconnect_seconds)
             != (self.config.host.clone(), self.config.port, self.config.password.clone(), self.config.poll_seconds, self.config.reconnect_seconds);
-        let was = self.commands.borrow().is_some() || self.config.auto_connect;
+        let was = self.commands.is_some() || self.config.auto_connect;
         self.config = next;
-        self.apply(hub, cx);
+        self.apply(cx);
         if reconnect && (was || self.config.auto_connect) {
-            self.connect(None, hub, cx);
+            self.connect(None, cx);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use corathing_sdk::corathing_runtime::Status;
+
+    use super::super::bench::{Bench, failed};
     use super::*;
 
     #[test]
@@ -594,5 +608,118 @@ mod tests {
         assert_eq!(on_response("GetInputMute", "mic", &json!({ "inputMuted": true }), &inputs), vec![("mic".into(), Value::Boolean(true))]);
         let event = json!({ "eventType": "InputMuteStateChanged", "eventData": { "inputName": "마이크", "inputMuted": false } });
         assert_eq!(on_event(&event, &inputs), vec![("mic".into(), Value::Boolean(false))]);
+    }
+
+    /// 끄고 켤 수 있는 가짜 OBS. 받은 요청을 적어 둔다.
+    #[derive(Default)]
+    struct Studio {
+        on: AtomicBool,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Studio {
+        fn talk(&self, cmds: &mpsc::Receiver<Cmd>, send: &dyn Fn(Event)) -> Result<(), String> {
+            if !self.on.load(Ordering::Relaxed) {
+                return Err("꺼져 있음".into());
+            }
+            send(Event::Connected);
+            loop {
+                match cmds.recv_timeout(Duration::from_millis(5)) {
+                    Ok(Cmd::Request { id, kind, data, tag }) => {
+                        self.asked.lock().unwrap().push(kind.clone());
+                        let result = match kind.as_str() {
+                            "GetSceneList" => Ok(json!({ "currentProgramSceneName": "B", "scenes": [{ "sceneName": "B" }, { "sceneName": "A" }] })),
+                            "GetInputMute" => Ok(json!({ "inputMuted": true })),
+                            "GetStreamStatus" | "GetRecordStatus" => Ok(json!({ "outputActive": false })),
+                            "SetCurrentProgramScene" if data.as_ref().is_some_and(|d| d["sceneName"] == "없음") => Err("그런 장면이 없음".into()),
+                            // 답하지 않는 요청.
+                            "Slow" => continue,
+                            _ => Ok(json!({})),
+                        };
+                        send(Event::Response { id, kind, tag, result });
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    Err(mpsc::RecvTimeoutError::Timeout) if self.on.load(Ordering::Relaxed) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => return Err("꺼짐".into()),
+                }
+            }
+        }
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut self.asked.lock().unwrap())
+        }
+    }
+
+    fn studio(config: Json) -> (Arc<Studio>, Bench) {
+        let studio = Arc::new(Studio { on: true.into(), ..Default::default() });
+        let own = studio.clone();
+        let talk: Talk = Arc::new(move |_, cmds, send| own.talk(cmds, send));
+        (studio, Bench::with(Box::new(ObsSource::new(&config, talk))))
+    }
+
+    fn on(value: bool) -> Option<Value> {
+        Some(Value::Boolean(value))
+    }
+
+    #[test]
+    fn it_reconnects_when_obs_comes_back() {
+        let (studio, mut b) = studio(json!({ "poll_seconds": 0, "audio_inputs": [{ "id": "mic", "input": "마이크" }] }));
+        b.wait(|b| b.value("mic").is_some());
+        assert_eq!((b.value(CONNECTED), b.text(SCENE), b.text(STATUS)), (on(true), "B".into(), "OBS (127.0.0.1:4455) 에 연결됨".into()));
+        assert_eq!(studio.asked(), ["GetSceneList", "GetStreamStatus", "GetRecordStatus", "GetInputMute"]);
+        assert_eq!(b.finish(actions::SET, &[("point", SCENE), ("value", "A")]), Status::Done(Some("장면: A".into())));
+        assert_eq!(b.text(SCENE), "A");
+        assert!(failed(b.finish(actions::SET, &[("point", SCENE), ("value", "없음")])).contains("없음"));
+        assert_eq!(b.text(SCENE), "A");
+
+        // 답을 기다리는 동안 꺼지면 그 일은 실패로 끝나고 값은 옛 값이 된다.
+        let (slow, status) = b.start(REQUEST, &[("value", "Slow")]);
+        assert!(status.is_running());
+        studio.on.store(false, Ordering::Relaxed);
+        b.wait(|b| b.value(CONNECTED) == on(false));
+        assert_eq!((b.ended(slow), b.stale(SCENE), b.text(STATUS)), (Some(Status::Failed("꺼짐".into())), true, "꺼짐".into()));
+        assert_eq!(failed(b.run(REQUEST, &[("value", "Slow")])), "OBS 에 연결되어 있지 않아요");
+
+        studio.on.store(true, Ordering::Relaxed);
+        b.pass(4);
+        assert_eq!(b.value(CONNECTED), on(false));
+        b.pass(1);
+        b.wait(|b| b.text(SCENE) == "B");
+        assert_eq!((b.value(CONNECTED), b.stale(SCENE)), (on(true), false));
+
+        // 끊기 전에 온 답을 끊은 뒤에 열어 보면 버린다.
+        b.finish(actions::SET, &[("point", SCENE), ("value", "A")]);
+        while b.1.woken.try_recv().is_ok() {}
+        assert!(b.start(REQUEST, &[("value", "GetSceneList")]).1.is_running());
+        b.1.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+        b.run(actions::SET, &[("point", CONNECTED), ("value", "false")]);
+        b.pass(60);
+        assert_eq!((b.text(SCENE), b.text(STATUS)), ("A".into(), "끊음".into()));
+    }
+
+    #[test]
+    fn it_stays_apart_after_it_was_told_to() {
+        let (studio, mut b) = studio(json!({ "poll_seconds": 2 }));
+        b.wait(|b| b.value(RECORDING).is_some());
+        studio.asked();
+        b.pass(2);
+        b.wait(|_| studio.asked.lock().unwrap().len() == 2);
+        assert_eq!(studio.asked(), ["GetStreamStatus", "GetRecordStatus"]);
+
+        assert_eq!(b.run(actions::TOGGLE, &[("point", CONNECTED)]), Status::Done(Some("끊었어요".into())));
+        b.pass(60);
+        assert_eq!((b.value(CONNECTED), b.text(STATUS), studio.asked()), (on(false), "끊음".into(), Vec::<String>::new()));
+        assert_eq!(b.0.next_timer(), None);
+        assert_eq!(b.finish(actions::SET, &[("point", CONNECTED), ("value", "true")]), Status::Done(Some("연결했어요".into())));
+        assert_eq!(b.value(CONNECTED), on(true));
+
+        // 오디오 입력을 더하면 연결은 그대로 두고 그 값만 묻는다.
+        studio.asked();
+        assert_eq!(b.run(actions::ADD, &[("input", "마이크")]), Status::Done(None));
+        b.wait(|b| b.value("mic1").is_some());
+        assert_eq!((b.text(STATUS), b.value("mic1")), ("OBS (127.0.0.1:4455) 에 연결됨".into(), on(true)));
+
+        // 비밀번호를 고치면 다시 연결한다. 켜져 있지 않으면 시킨 쪽에 까닭을 알린다.
+        studio.on.store(false, Ordering::Relaxed);
+        assert_eq!(b.finish(actions::SET, &[("point", CONNECTED), ("value", "true")]), Status::Failed("꺼져 있음".into()));
     }
 }

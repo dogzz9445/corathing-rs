@@ -15,7 +15,6 @@ gpui-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 open = "5"
-async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 qrcode = { version = "0.15", default-features = false }
 
