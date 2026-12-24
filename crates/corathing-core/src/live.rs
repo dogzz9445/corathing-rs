@@ -250,11 +250,32 @@ pub mod actions {
 }
 
 /// 본체가 직접 하는 일. 데이터소스처럼 이 id 로 시킨다. 작업 공간에는 저장하지 않고 늘 하나 있다.
+/// 위젯이 본체에 부탁하는 길도 이것이다: `live::invoke(cx, host::ID, host::COPY, &args(&[(host::TEXT, "글")]))`.
 pub mod host {
     pub const ID: &str = "host";
     /// 알림을 띄운다. 인자: text.
     pub const NOTIFY: &str = "notify";
+    /// 링크·파일·폴더를 연다. 인자: target.
+    pub const OPEN: &str = "open";
+    /// 프로그램을 켠다. 인자: app, args (큰따옴표로 묶으면 띄어쓰기가 있어도 하나).
+    pub const RUN: &str = "run";
+    /// 글을 클립보드에 복사한다. 인자: text.
+    pub const COPY: &str = "copy";
+    /// 본 창을 앞으로 가져온다. 트레이에 있으면 다시 보인다.
+    pub const SHOW: &str = "show";
+    /// 빠른 실행 바를 열거나 닫는다.
+    pub const QUICK_BAR: &str = "quick_bar";
+    /// 보드를 열고 본 창을 앞으로 가져온다. 인자: board (보드의 id).
+    pub const BOARD: &str = "board";
+    /// 카드를 하나 만든다. 인자: widget (위젯 key), board (비우면 지금 보드), title (비워도 된다).
+    pub const ADD_CARD: &str = "add_card";
+
     pub const TEXT: &str = "text";
+    pub const TARGET: &str = "target";
+    pub const APP: &str = "app";
+    pub const ARGS: &str = "args";
+    pub const WIDGET: &str = "widget";
+    pub const TITLE: &str = "title";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -149,6 +149,7 @@ impl WorkspaceView {
             plugin_lines: plugin_lines.into_iter().map(Into::into).collect(),
         };
         this.slots = this.cards_of_board(window, cx);
+        this.tell_choices(cx);
         crate::confirm::watch(cx);
         // 데이터소스를 더하거나 지우면, 데이터소스에 붙은 카드를 다시 맞춘다.
         cx.observe_global_in::<live::SourcesGeneration>(window, |this, window, cx| this.refresh_bound_cards(window, cx)).detach();
@@ -387,10 +388,53 @@ impl WorkspaceView {
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.switch_board(Workspace::add_project, window, cx);
+        self.tell_choices(cx);
     }
 
     fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.switch_board(Workspace::add_workflow, window, cx);
+        self.tell_choices(cx);
+    }
+
+    /// 버튼과 단축키에서 고를 수 있는 보드와 위젯을 알린다. 프로젝트가 여럿이면 보드 이름 앞에 프로젝트 이름을 붙인다.
+    fn tell_choices(&self, cx: &mut Context<Self>) {
+        let several = self.ws.projects.len() > 1;
+        let name = |project: usize, board: &Board| if several { format!("{} · {}", self.ws.projects[project].name, board.name) } else { board.name.clone() };
+        let boards = self.ws.boards().map(|(p, _, board)| (board.id.clone(), name(p, board))).collect();
+        let widgets = self.registry.widgets().iter().map(|w| (w.key().to_string(), w.display_name().to_string())).collect();
+        crate::host::set_choices(boards, widgets, cx.weak_entity(), cx);
+    }
+
+    /// 번호로 보드를 연다.
+    pub fn open_board(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((project, board)) = self.ws.find_board(id).filter(|at| *at != self.board_key()) {
+            let open = |ws: &mut Workspace| {
+                ws.selected_project = project;
+                ws.projects[project].selected_workflow = board;
+            };
+            self.switch_board(open, window, cx);
+        }
+    }
+
+    /// 카드를 하나 만든다. `board` 가 없으면 지금 보드에. 다른 보드면 그 보드를 열지 않고 넣어 둔다.
+    pub fn put_card(&mut self, widget: &str, board: Option<&str>, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let at = board.and_then(|id| self.ws.find_board(id)).unwrap_or(self.board_key());
+        let Some(key) = self.registry.find(widget).map(|f| f.key()) else { return };
+        let title = Some(title).filter(|t| !t.is_empty());
+        if at == self.board_key() {
+            self.add_widget(key, window, cx);
+            if let Some(added) = self.ws.current_board_mut().widgets.last_mut() {
+                added.title = title;
+            }
+            return cx.notify();
+        }
+        let mut placement = self.new_placement(key, &self.ws.projects[at.0].workflows[at.1], window);
+        placement.title = title;
+        if self.parked.contains_key(&at) {
+            let slot = self.new_slot(&placement, window, cx);
+            self.parked.entry(at).or_default().push(slot);
+        }
+        self.ws.projects[at.0].workflows[at.1].widgets.push(placement);
     }
 }
 

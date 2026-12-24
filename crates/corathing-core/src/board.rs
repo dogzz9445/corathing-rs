@@ -16,6 +16,9 @@ fn default_snap() -> u32 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Board {
+    /// 바뀌지 않는 번호 (`b1`, `b2` …). 버튼과 단축키가 이것으로 보드를 가리킨다. 비어 있으면 작업 공간이 붙인다.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     /// 놓을 때 맞출 간격 (px). 1 이면 맞추지 않는다.
     #[serde(default = "default_snap")]
@@ -173,7 +176,7 @@ pub fn remove_indices<T>(items: &mut Vec<T>, indices: &[usize]) {
 
 impl Board {
     pub fn empty(name: impl Into<String>) -> Self {
-        Board { name: name.into(), snap: 1, widgets: Vec::new() }
+        Board { id: String::new(), name: name.into(), snap: 1, widgets: Vec::new() }
     }
 
     /// 새 위젯을 둘 자리: 위에서 아래, 왼쪽에서 오른쪽으로 `area_width` 안에서 처음 비는 곳.

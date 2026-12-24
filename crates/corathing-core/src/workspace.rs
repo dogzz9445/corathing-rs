@@ -12,6 +12,9 @@ use crate::ids;
 use crate::quick::QuickAction;
 use crate::settings::Settings;
 
+/// 보드 번호의 앞부분: `b1`, `b2` …
+const BOARD_PREFIX: &str = "b";
+
 /// 파일 형식 버전. 모양이 바뀌면 올리고 변환 코드를 넣는다.
 /// - 2: 비밀 값을 [`crate::secrets`] 로 빼고, 설정마다 버전이 있다. 1 을 그대로 읽을 수 있고, 비밀 값은 본체가 옮긴다.
 pub const WORKSPACE_FORMAT: u32 = 2;
@@ -112,7 +115,7 @@ impl Workspace {
         write_whole(path, &self.to_json())
     }
 
-    /// 빈 프로젝트·보드가 없게 하고, 선택 번호를 범위 안으로 맞춘다.
+    /// 빈 프로젝트·보드가 없게 하고, 선택 번호를 범위 안으로 맞추고, 보드마다 겹치지 않는 번호가 있게 한다.
     pub fn fix_selection(&mut self) {
         if self.projects.is_empty() {
             self.projects.push(Project { name: "기본".into(), workflows: Vec::new(), selected_workflow: 0 });
@@ -124,6 +127,30 @@ impl Workspace {
             project.selected_workflow = project.selected_workflow.min(project.workflows.len() - 1);
         }
         self.selected_project = self.selected_project.min(self.projects.len() - 1);
+        self.number_boards();
+    }
+
+    /// 번호가 없거나 앞의 보드와 겹치는 보드에 새 번호를 붙인다. 있던 번호는 바꾸지 않는다.
+    fn number_boards(&mut self) {
+        let mut used: Vec<String> = self.boards().map(|(_, _, b)| b.id.clone()).filter(|id| !id.is_empty()).collect();
+        let mut seen: Vec<String> = Vec::new();
+        for board in self.projects.iter_mut().flat_map(|p| &mut p.workflows) {
+            if board.id.is_empty() || seen.contains(&board.id) {
+                board.id = ids::next(BOARD_PREFIX, used.iter().map(String::as_str));
+                used.push(board.id.clone());
+            }
+            seen.push(board.id.clone());
+        }
+    }
+
+    /// 모든 보드: (프로젝트 자리, 보드 자리, 보드).
+    pub fn boards(&self) -> impl Iterator<Item = (usize, usize, &Board)> {
+        self.projects.iter().enumerate().flat_map(|(p, project)| project.workflows.iter().enumerate().map(move |(b, board)| (p, b, board)))
+    }
+
+    /// 번호로 보드의 자리를 찾는다: (프로젝트, 보드).
+    pub fn find_board(&self, id: &str) -> Option<(usize, usize)> {
+        self.boards().find(|(_, _, b)| b.id == id).map(|(p, b, _)| (p, b))
     }
 
     pub fn current_board(&self) -> &Board {
@@ -144,6 +171,7 @@ impl Workspace {
             selected_workflow: 0,
         });
         self.selected_project = self.projects.len() - 1;
+        self.number_boards();
     }
 
     pub fn add_workflow(&mut self) {
@@ -151,6 +179,7 @@ impl Workspace {
         let name = ids::next("보드 ", project.workflows.iter().map(|b| b.name.as_str()));
         project.workflows.push(Board::empty(name));
         project.selected_workflow = project.workflows.len() - 1;
+        self.number_boards();
     }
 }
 
@@ -188,6 +217,22 @@ mod tests {
         let names: Vec<_> = ws.projects[0].workflows.iter().map(|b| b.name.clone()).collect();
         assert_eq!(names, vec!["일상", "도구", "연결", "보드 1", "보드 2"]);
         assert_eq!(ws.projects[0].selected_workflow, 4);
+    }
+
+    #[test]
+    fn boards_keep_their_numbers() {
+        let mut ws = Workspace::sample();
+        let ids = |ws: &Workspace| ws.boards().map(|(_, _, b)| b.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&ws), ["b1", "b2", "b3", "b4"]);
+        ws.add_workflow();
+        ws.projects[0].workflows[0].name = "새 이름".into();
+        assert_eq!((ids(&ws), ws.find_board("b1"), ws.find_board("b5")), (["b1", "b2", "b3", "b5", "b4"].map(String::from).to_vec(), Some((0, 0)), Some((0, 3))));
+        // 손으로 고친 파일: 없는 번호와 겹친 번호만 새로 붙인다.
+        ws.projects[0].workflows[1].id = "b4".into();
+        ws.projects[0].workflows[2].id.clear();
+        ws.fix_selection();
+        assert_eq!(ids(&ws), ["b1", "b4", "b2", "b5", "b3"]);
+        assert_eq!(ws.find_board("b9"), None);
     }
 
     #[test]
