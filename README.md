@@ -183,6 +183,9 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   범위를 벗어난 숫자는 본체가 막는다. `corathing --describe` 가 모든 위젯·데이터소스와 그 칸을 JSON 으로 낸다.
 - 설정 모양을 바꾸면 `config_version()` 을 하나 올리고 `migrate(옛 버전, 옛 설정)` 으로 한 버전씩 옮긴다 (위젯과 데이터소스 모두).
   옮기지 못했거나 저장된 것이 더 새 버전이면 띄우지 않고, 저장된 내용은 그대로 둔다.
+- 카드 설정이나 붙은 데이터소스가 바뀌면 본체가 `WidgetInstance::with_update` 로 새 상태를 준다. 위젯은 새로 만들어지지 않아서 적던 글이 남는다.
+  받지 않는 위젯은 예전처럼 새로 만든다. 기본 플러그인은 `widgets/common.rs` 의 `Configured` 로 만들 때와 바뀔 때 같은 함수를 쓴다.
+  카드가 보이는지와 크기를 알고 싶으면 `WidgetInstance::with_showing` 을 단다. 다른 보드로 가거나, 카드를 숨기거나, 창이 트레이로 들어가면 안 보이는 것이다.
 - 데이터소스의 비밀 값은 `Field::secret`, `Field::secret_headers`, `Field::secret_addresses` 로 적는다. 플러그인은 `source` 에서 채워진 값을 받고, 저장할 때는 본체가 다시 뺀다.
   다른 데이터소스의 설정은 SDK 로 읽을 수 없다. 위젯 상태에는 비밀 값을 둘 수 없다.
 - 데이터소스는 `DataSourceFactory::source` 로 `corathing_runtime::Source` 를 돌려준다. 화면을 모르고, 할 수 있는 일은 모두 `Cx` 에 있다: 값 내기(`publish`), 알람(`after`), 뒤에서 할 일(`work`).
