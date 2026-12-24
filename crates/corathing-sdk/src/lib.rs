@@ -59,18 +59,32 @@ pub fn host_abi() -> corathing_core::abi::AbiInfo {
     corathing_core::abi::AbiInfo::parse(ABI_LINE).expect("SDK ABI line is well formed")
 }
 
-/// 보드에 놓인 위젯 하나. 화면과, 지금 상태를 보드 파일용 JSON 으로 돌려주는 함수.
+/// 카드가 지금 어떻게 보이는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Showing {
+    /// 지금 보드에 있고, 숨기지 않았고, 창이 트레이로 들어가지 않았다. 창을 최소화하거나 다른 창에 가린 것은 보지 않는다.
+    pub visible: bool,
+    /// 카드의 크기 (px, 머리까지). 끄는 동안이 아니라 놓은 뒤의 크기다.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 보드에 놓인 위젯 하나. 화면과, 본체가 위젯에 말을 거는 함수들.
 pub struct WidgetInstance {
     draw: Box<dyn Fn() -> AnyElement>,
     failed: Failure,
     save: Option<Box<dyn Fn(&App) -> serde_json::Value>>,
+    update: Option<Box<UpdateFn>>,
+    showing: Option<Box<dyn Fn(Showing, &mut App)>>,
 }
+
+type UpdateFn = dyn Fn(&serde_json::Value, &mut Window, &mut App);
 
 impl WidgetInstance {
     pub fn new<V: Render>(view: Entity<V>) -> Self {
         let failed = Failure::default();
         let guarded = Guarded { view, failed: failed.clone() };
-        Self { draw: Box::new(move || ViewElement::new(guarded.clone()).into_any_element()), failed, save: None }
+        Self { draw: Box::new(move || ViewElement::new(guarded.clone()).into_any_element()), failed, save: None, update: None, showing: None }
     }
 
     /// 보드에 그릴 요소.
@@ -87,6 +101,31 @@ impl WidgetInstance {
     pub fn with_save(mut self, save: impl Fn(&App) -> serde_json::Value + 'static) -> Self {
         self.save = Some(Box::new(save));
         self
+    }
+
+    /// 카드 설정이나 붙은 데이터소스가 바뀌었을 때 위젯을 새로 만들지 않고 고치려면 단다. 적던 글이나 스크롤 자리가 남는다.
+    /// 받는 상태는 [`WidgetFactory::create`] 가 받는 것과 같다. 데이터소스에도 다시 붙어야 한다.
+    pub fn with_update(mut self, update: impl Fn(&serde_json::Value, &mut Window, &mut App) + 'static) -> Self {
+        self.update = Some(Box::new(update));
+        self
+    }
+
+    /// 카드가 보이는지와 크기를 받으려면 단다. 만든 뒤 한 번, 그 뒤로는 바뀔 때마다 부른다.
+    pub fn with_showing(mut self, showing: impl Fn(Showing, &mut App) + 'static) -> Self {
+        self.showing = Some(Box::new(showing));
+        self
+    }
+
+    /// 위젯에 새 상태를 준다. 받지 않는 위젯이면 `false` 이고, 본체가 새로 만들어야 한다.
+    pub fn update(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> bool {
+        self.update.as_ref().map(|f| f(state, window, cx)).is_some()
+    }
+
+    /// 어떻게 보이는지 알린다.
+    pub fn show(&self, showing: Showing, cx: &mut App) {
+        if let Some(f) = &self.showing {
+            f(showing, cx);
+        }
     }
 
     /// 저장할 상태. 저장 함수가 없으면 None (보드 파일의 원래 값을 그대로 둔다).
@@ -149,7 +188,8 @@ pub trait WidgetFactory: 'static {
     fn default_state(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
-    /// 카드 설정 창에 보여 줄 입력칸. 값은 위젯 상태 JSON 의 같은 id 에 들어간다. 바꾸면 본체가 상태를 고치고 위젯을 새로 만든다.
+    /// 카드 설정 창에 보여 줄 입력칸. 값은 위젯 상태 JSON 의 같은 id 에 들어간다. 바꾸면 본체가 상태를 고쳐
+    /// 위젯에 준다([`WidgetInstance::with_update`]). 받지 않는 위젯은 새로 만든다.
     fn options(&self) -> Vec<Field> {
         Vec::new()
     }
