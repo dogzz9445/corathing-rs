@@ -5,10 +5,10 @@ use corathing_sdk::{Field, FieldKind, WidgetFactory, WidgetInstance};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Window, div, px};
+use gpui_kit::{App, Context, Entity, MouseButton, MouseDownEvent, Subscription, Window, div, px};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, flag, note_el, outcome_el, text, watch};
+use super::common::{Configured, binding_note, configured, flag, note_el, outcome_el, same, text, watch};
 
 pub struct ItemListFactory;
 
@@ -31,10 +31,7 @@ impl WidgetFactory for ItemListFactory {
         ]
     }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let binding = Binding::from_state(state, cx);
-        let state = state.clone();
-        let view = cx.new(|cx| ItemListWidget::new(binding, state, window, cx));
-        WidgetInstance::new(view)
+        configured(state, window, cx, ItemListWidget::new).1
     }
 }
 
@@ -43,10 +40,22 @@ struct ItemListWidget {
     state: Json,
     input: Entity<InputState>,
     outcome: Option<Outcome>,
+    watching: Option<Subscription>,
+}
+
+impl Configured for ItemListWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        if !same(&self.state, state, &["source", "collection"]) {
+            self.outcome = None;
+        }
+        self.binding = Binding::from_state(state, cx);
+        self.watching = watch(&self.binding, cx);
+        self.state = state.clone();
+    }
 }
 
 impl ItemListWidget {
-    fn new(binding: Option<Binding>, state: Json, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("새 항목 이름을 입력하고 Enter"));
         cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -58,8 +67,7 @@ impl ItemListWidget {
             }
         })
         .detach();
-        watch(&binding, cx);
-        Self { binding, state, input, outcome: None }
+        Self { binding: None, state: Json::Null, input, outcome: None, watching: None }
     }
 
     fn collection(&self, cx: &App) -> Option<live::CollectionInfo> {

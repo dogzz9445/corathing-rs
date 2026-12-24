@@ -4,10 +4,10 @@ use corathing_sdk::live::{self, ActionInfo, Args, Binding, Outcome, actions};
 use corathing_sdk::{Field, FieldKind, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, MouseButton, MouseDownEvent, Window, div};
+use gpui_kit::{App, Context, MouseButton, MouseDownEvent, Subscription, Window, div};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, note_el, outcome_el, text, watch};
+use super::common::{Configured, binding_note, configured, note_el, outcome_el, same, text, watch};
 
 pub struct ActionFactory;
 
@@ -35,14 +35,8 @@ impl WidgetFactory for ActionFactory {
     fn migrate(&self, _from: u32, state: Json) -> Result<Json, String> {
         Ok(split_args_text(state))
     }
-    fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {
-        let binding = Binding::from_state(state, cx);
-        let state = state.clone();
-        let view = cx.new(|cx| {
-            watch(&binding, cx);
-            ActionWidget { binding, state, outcome: None }
-        });
-        WidgetInstance::new(view)
+    fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
+        configured(state, window, cx, |_, _| ActionWidget::default()).1
     }
 }
 
@@ -75,10 +69,23 @@ fn missing_param(info: &ActionInfo, args: &Args) -> Option<String> {
     (!given(&need.id) && !given(actions::ITEM) && !given(actions::POINT)).then(|| need.name.clone())
 }
 
+#[derive(Default)]
 struct ActionWidget {
     binding: Option<Binding>,
     state: Json,
     outcome: Option<Outcome>,
+    watching: Option<Subscription>,
+}
+
+impl Configured for ActionWidget {
+    fn configure(&mut self, state: &Json, _window: &mut Window, cx: &mut Context<Self>) {
+        if !same(&self.state, state, &["source", "action", "args"]) {
+            self.outcome = None;
+        }
+        self.binding = Binding::from_state(state, cx);
+        self.watching = watch(&self.binding, cx);
+        self.state = state.clone();
+    }
 }
 
 impl Render for ActionWidget {

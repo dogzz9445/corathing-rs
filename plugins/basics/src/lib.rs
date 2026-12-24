@@ -58,6 +58,8 @@ corathing_sdk::declare_plugin!(BasicsPlugin);
 mod tests {
     use corathing_sdk::{Field, FieldKind};
     use corathing_sdk::corathing_core::field::problems;
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
 
     use super::*;
 
@@ -104,5 +106,27 @@ mod tests {
             .find(|f| f.id == "port");
         assert_eq!(port, Some(Field::number("port", "포트").range(0.0, 65535.0)));
         assert_eq!(description["widgets"].as_array().unwrap().len(), registry().widgets().len());
+    }
+
+    /// 카드 설정이 바뀌면 새로 만들지 않고 고쳐 쓰되, 저장되는 것은 새로 만든 것과 같아야 한다.
+    #[test]
+    fn widgets_with_options_take_a_new_state_in_place() {
+        let mut cx = TestAppContext::single();
+        cx.update(gpui_kit::init);
+        let registry = registry();
+        let cx = cx.add_empty_window();
+        for widget in registry.widgets().iter().filter(|w| !w.options().is_empty()) {
+            let before = widget.default_state();
+            let mut after = if before.is_object() { before.clone() } else { json!({}) };
+            for (key, value) in [("label", json!("새 이름")), ("week_start", json!("mon")), ("urls", json!("a.test | b.test")), ("source", json!("ds1")), ("on", json!(true))] {
+                after[key] = value;
+            }
+            let saved = cx.update(|window, cx| {
+                let instance = widget.create(&before, window, cx);
+                assert!(instance.update(&after, window, cx), "{} 는 새로 만들어야 한다", widget.key());
+                [instance.save(cx), widget.create(&after, window, cx).save(cx)]
+            });
+            assert_eq!(saved[0], saved[1], "{}", widget.key());
+        }
     }
 }
