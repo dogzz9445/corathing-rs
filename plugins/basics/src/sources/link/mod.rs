@@ -26,7 +26,7 @@ use super::device_points::{POINTS, edit_points, point_items, points_collection, 
 
 const RECEIVED: &str = "received";
 const SENT: &str = "sent";
-pub const RESERVED: [&str; 4] = [CONNECTED, RECEIVED, SENT, STATUS];
+const RESERVED: [&str; 4] = [CONNECTED, RECEIVED, SENT, STATUS];
 
 /// 여는 일, 읽는 일, 쓰는 일과 알람의 이름.
 const OPEN: &str = "open";
@@ -262,8 +262,9 @@ impl LinkSource {
         let mut updates = Vec::new();
         for message in open.framer.push(bytes) {
             let text = link::decode(&message, self.common.format);
-            updates.extend(self.devices.read(&text));
-            updates.insert(0, (RECEIVED.to_string(), Ok(Value::Text(text))));
+            let read = self.devices.read(&text);
+            updates.push((RECEIVED.to_string(), Ok(Value::Text(text))));
+            updates.extend(read);
         }
         cx.publish_results(updates);
     }
@@ -382,7 +383,7 @@ impl Source for LinkSource {
     }
 
     fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
-        if let Some(result) = edit_points(&mut self.common.points, action, args) {
+        if let Some(result) = edit_points(&mut self.common.points, &RESERVED, action, args) {
             if result.is_ok() {
                 self.config["points"] = serde_json::to_value(&self.common.points).unwrap_or(Json::Null);
                 self.apply_points(cx);
@@ -538,6 +539,16 @@ mod tests {
         assert_eq!(b.config()["points"][0]["query"], "STATE?");
         b.pass(3);
         assert_eq!((line.hear(), b.value(CONNECTED)), ("STATE?".into(), on(true)));
+    }
+
+    #[test]
+    fn many_lines_at_once_leave_the_last_one() {
+        let (listener, mut b) = device(json!({}));
+        let mut line = Line::accept(&listener);
+        b.wait(|b| b.value(CONNECTED) == on(true));
+        line.say("PWR=ON\nTEMP=21\nPWR=OFF\nREADY\n");
+        b.wait(|b| b.value("power") == on(false));
+        assert_eq!(b.text(RECEIVED), "READY");
     }
 
     #[test]

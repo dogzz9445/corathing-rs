@@ -13,7 +13,7 @@
 //! - 되돌리기는 지금 보드의 배치(옮기기·크기·추가·삭제·순서·잠금·숨기기)만 기억한다. 위젯 안의 글은 그대로 둔다.
 //! - 목록 순서가 레이어 순서다 (뒤가 위). "레이어" 창에서 순서·잠금·숨기기를 바꾼다.
 //! - 보드의 `snap` 이 1보다 크면 놓을 때 그 간격에 맞춘다.
-//! - 2초마다 바뀐 게 있으면 workspace.json 에 저장한다.
+//! - 2초마다, 그리고 앱을 끝낼 때 바뀐 게 있으면 workspace.json 에 저장한다.
 
 mod canvas;
 mod drag;
@@ -175,6 +175,13 @@ impl WorkspaceView {
                     break;
                 }
             }
+        })
+        .detach();
+        // 마지막 저장 뒤에 바뀐 것과, 데이터소스 창에서 치던 설정까지 저장하고 끝낸다.
+        cx.on_app_quit(|this, cx| {
+            crate::data_sources::apply_waiting(cx);
+            this.autosave(cx);
+            async {}
         })
         .detach();
         this
@@ -628,5 +635,24 @@ mod tests {
         cx.update(|_, cx| cx.set_global(InTray(false)));
         assert_eq!(heard(cx), [(true, 320)]);
         assert_eq!(seen.created.get(), 1);
+    }
+
+    #[test]
+    fn quitting_saves_what_changed_since_the_last_save() {
+        let path = std::env::temp_dir().join(format!("corathing-quit-{}", std::process::id())).join("workspace.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut cx = TestAppContext::single();
+        let (view, visual, _) = open(&mut cx);
+        view.update(visual, |view, _| view.store = Some(path.clone()));
+        view.update(visual, |view, cx| {
+            let id = view.slots[0].id;
+            view.set_title(id, "방금 바꾼 이름".into(), cx);
+        });
+        visual.run_until_parked();
+        assert!(!path.exists(), "아직 2초가 지나지 않았다");
+        cx.quit();
+        let saved = std::fs::read_to_string(&path).unwrap_or_default();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert!(saved.contains("방금 바꾼 이름"));
     }
 }

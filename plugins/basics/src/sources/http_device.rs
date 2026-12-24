@@ -296,7 +296,7 @@ impl Source for HttpDeviceSource {
     }
 
     fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
-        if let Some(result) = edit_points(&mut self.config.points, action, args) {
+        if let Some(result) = edit_points(&mut self.config.points, &RESERVED, action, args) {
             if result.is_ok() {
                 self.apply(cx);
             }

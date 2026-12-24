@@ -1,7 +1,8 @@
 //! iCalendar (RFC 5545, `.ics`) 읽기와 쓰기. 일정 데이터소스가 쓴다.
 //!
 //! - 읽기: VEVENT 의 제목·장소·설명·시작·끝(또는 길이)·하루 종일, 시간대(TZID), 반복 규칙(RRULE 의 일·주·월·년,
-//!   INTERVAL·COUNT·UNTIL·BYDAY·BYMONTHDAY), 빼는 날(EXDATE), 한 번만 바꾼 날(RECURRENCE-ID), 취소된 일정.
+//!   INTERVAL·COUNT·UNTIL·BYMONTH·BYMONTHDAY·BYDAY·BYSETPOS), 빼는 날(EXDATE), 한 번만 바꾼 날(RECURRENCE-ID), 취소된 일정.
+//!   따를 수 없는 반복(BYWEEKNO, 하루에 여러 번 등)은 엉뚱한 날에 보이지 않게 "못 읽은 것" 으로 센다. 한 주는 월요일부터로 본다.
 //! - 시간대 이름은 IANA(`Asia/Seoul`) 를 쓰고, 윈도우 이름(`Korea Standard Time`)은 흔한 것만 바꾼다.
 //!   모르는 이름은 파일의 VTIMEZONE 표준시 차이를 쓴다 (서머타임은 보지 않는다).
 //! - 쓰기: Corathing 에서 만든 일정을 지역 시각(시간대 없음) 또는 하루 종일로 낸다.
@@ -11,7 +12,7 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Weekday};
 use chrono_tz::Tz;
 
 /// 시각 하나가 적힌 방식.
@@ -85,6 +86,9 @@ pub struct RRule {
     /// (몇 번째, 요일). 0 이면 그 달의 모든 그 요일. -1 은 마지막.
     pub by_day: Vec<(i32, Weekday)>,
     pub by_month_day: Vec<i32>,
+    pub by_month: Vec<u32>,
+    /// 한 주기에서 고른 날들 가운데 몇 번째만 쓸지. -1 은 마지막. 비면 모두.
+    pub by_set_pos: Vec<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,8 +305,14 @@ fn weekday(code: &str) -> Option<Weekday> {
     })
 }
 
-fn parse_rrule(value: &str, fixed: &HashMap<String, i32>) -> Result<RRule, String> {
-    let mut rule = RRule { freq: Freq::Daily, interval: 1, count: None, until: None, by_day: vec![], by_month_day: vec![] };
+/// "1,-1" 같은 숫자 목록.
+fn numbers<T: FromStr>(name: &str, text: &str) -> Result<Vec<T>, String> {
+    text.split(',').map(|n| n.trim().parse().map_err(|_| format!("반복 {name} 의 '{n}' 을 못 읽어요"))).collect()
+}
+
+/// `start` 는 일정이 시작하는 시각.
+fn parse_rrule(value: &str, start: NaiveTime, fixed: &HashMap<String, i32>) -> Result<RRule, String> {
+    let mut rule = RRule { freq: Freq::Daily, interval: 1, count: None, until: None, by_day: vec![], by_month_day: vec![], by_month: vec![], by_set_pos: vec![] };
     let mut freq = None;
     for part in value.split(';') {
         let Some((k, v)) = part.split_once('=') else { continue };
@@ -327,7 +337,14 @@ fn parse_rrule(value: &str, fixed: &HashMap<String, i32>) -> Result<RRule, Strin
                     rule.by_day.push((n.parse().unwrap_or(0), wd));
                 }
             }
-            "BYMONTHDAY" => rule.by_month_day = v.split(',').filter_map(|d| d.trim().parse().ok()).collect(),
+            "BYMONTHDAY" => rule.by_month_day = numbers(k, v)?,
+            "BYMONTH" => rule.by_month = numbers(k, v)?,
+            "BYSETPOS" => rule.by_set_pos = numbers(k, v)?,
+            // 시작 시각을 다시 적은 것이면 그대로 따를 수 있다.
+            "BYHOUR" if v.trim().parse() == Ok(start.hour()) => {}
+            "BYMINUTE" if v.trim().parse() == Ok(start.minute()) => {}
+            "BYSECOND" if v.trim().parse() == Ok(start.second()) => {}
+            other if other.starts_with("BY") => return Err(format!("반복 '{other}' 은 아직 못 읽어요")),
             _ => {}
         }
     }
@@ -408,7 +425,7 @@ fn build_event(props: &[(String, HashMap<String, String>, String)], fixed: &Hash
         }
     }
     let rrule = match get("RRULE") {
-        Some((_, _, v)) => Some(parse_rrule(v, fixed).map_err(|e| format!("'{summary}': {e}"))?),
+        Some((_, _, v)) => Some(parse_rrule(v, start.naive().time(), fixed).map_err(|e| format!("'{summary}': {e}"))?),
         None => None,
     };
     Ok(VEvent {
@@ -426,57 +443,107 @@ fn build_event(props: &[(String, HashMap<String, String>, String)], fixed: &Hash
     })
 }
 
-fn add_months(date: NaiveDate, months: i64) -> Option<NaiveDate> {
-    let index = date.year() as i64 * 12 + date.month0() as i64 + months;
-    NaiveDate::from_ymd_opt(index.div_euclid(12) as i32, (index.rem_euclid(12) + 1) as u32, 1)
-}
-
-fn days_in_month(first: NaiveDate) -> u32 {
-    crate::calendar::days_in_month(first.year(), first.month())
-}
-
-/// 한 주기(한 주, 한 달 …) 안의 날짜들.
-fn period_dates(rule: &RRule, base: NaiveDate, k: i64) -> Vec<NaiveDate> {
-    let step = k * rule.interval as i64;
-    let mut out = match rule.freq {
-        Freq::Daily => vec![base + Duration::days(step)],
-        Freq::Weekly => {
-            let monday = base - Duration::days(base.weekday().num_days_from_monday() as i64) + Duration::weeks(step);
-            if rule.by_day.is_empty() {
-                vec![monday + Duration::days(base.weekday().num_days_from_monday() as i64)]
-            } else {
-                rule.by_day.iter().map(|(_, wd)| monday + Duration::days(wd.num_days_from_monday() as i64)).collect()
-            }
-        }
+/// `k` 번째 주기(하루, 한 주, 한 달, 한 해)의 첫날. 달력 밖이면 None.
+fn period_start(rule: &RRule, base: NaiveDate, k: i64) -> Option<NaiveDate> {
+    let step = k.checked_mul(i64::from(rule.interval))?;
+    let later = |start: NaiveDate, days: i64| start.checked_add_signed(Duration::try_days(days)?);
+    match rule.freq {
+        Freq::Daily => later(base, step),
+        Freq::Weekly => later(later(base, -i64::from(base.weekday().num_days_from_monday()))?, step.checked_mul(7)?),
         Freq::Monthly => {
-            let Some(first) = add_months(base.with_day(1).unwrap_or(base), step) else { return vec![] };
-            let len = days_in_month(first);
-            let day = |d: i32| -> Option<NaiveDate> {
-                let n = if d < 0 { len as i32 + d + 1 } else { d };
-                (1..=len as i32).contains(&n).then(|| first.with_day(n as u32)).flatten()
-            };
-            if !rule.by_day.is_empty() {
-                let mut v = Vec::new();
-                for &(n, wd) in &rule.by_day {
-                    let all: Vec<NaiveDate> = (1..=len).filter_map(|d| first.with_day(d)).filter(|d| d.weekday() == wd).collect();
-                    match n {
-                        0 => v.extend(all),
-                        n if n > 0 => v.extend(all.get(n as usize - 1)),
-                        n => v.extend(all.len().checked_sub((-n) as usize).and_then(|i| all.get(i))),
-                    }
-                }
-                v
-            } else if !rule.by_month_day.is_empty() {
-                rule.by_month_day.iter().filter_map(|&d| day(d)).collect()
-            } else {
-                day(base.day() as i32).into_iter().collect()
-            }
+            let index = (i64::from(base.year()) * 12 + i64::from(base.month0())).checked_add(step)?;
+            NaiveDate::from_ymd_opt(i32::try_from(index.div_euclid(12)).ok()?, index.rem_euclid(12) as u32 + 1, 1)
         }
-        Freq::Yearly => NaiveDate::from_ymd_opt(base.year() + step as i32, base.month(), base.day()).into_iter().collect(),
+        Freq::Yearly => NaiveDate::from_ymd_opt(i32::try_from(i64::from(base.year()).checked_add(step)?).ok()?, 1, 1),
+    }
+}
+
+fn days_of_month(year: i32, month: u32) -> Vec<NaiveDate> {
+    (1..=crate::calendar::days_in_month(year, month)).filter_map(|d| NaiveDate::from_ymd_opt(year, month, d)).collect()
+}
+
+/// `n` 번째(1부터, 음수는 뒤에서부터) 것.
+fn nth<T: Copy>(all: &[T], n: i32) -> Option<T> {
+    let back = n < 0;
+    let i = (n.unsigned_abs() as usize).checked_sub(1)?;
+    if back { all.iter().rev().nth(i).copied() } else { all.get(i).copied() }
+}
+
+/// 한 주기 안의 날짜들. `first` 는 [`period_start`] 가 준 첫날.
+fn period_dates(rule: &RRule, base: NaiveDate, first: NaiveDate) -> Vec<NaiveDate> {
+    let in_month = |d: &NaiveDate| rule.by_month.is_empty() || rule.by_month.contains(&d.month());
+    let on_weekday = |d: &NaiveDate| rule.by_day.is_empty() || rule.by_day.iter().any(|(_, wd)| *wd == d.weekday());
+    let on_month_day = |d: &NaiveDate| {
+        let left = crate::calendar::days_in_month(d.year(), d.month()) as i32 - d.day() as i32 + 1;
+        rule.by_month_day.is_empty() || rule.by_month_day.iter().any(|&n| n == d.day() as i32 || n == -left)
     };
+    // 날들 가운데 "넷째 목요일" 처럼 고른다. 번호가 없으면 그 요일 모두.
+    let pick_weekdays = |days: &[NaiveDate]| -> Vec<NaiveDate> {
+        let mut picked = Vec::new();
+        for &(n, wd) in &rule.by_day {
+            let all: Vec<NaiveDate> = days.iter().copied().filter(|d| d.weekday() == wd).collect();
+            if n == 0 { picked.extend(all) } else { picked.extend(nth(&all, n)) }
+        }
+        picked
+    };
+    // 달 하나 안에서 고른다. 아무 말이 없으면 시작한 날과 같은 날.
+    let pick_in_month = |days: Vec<NaiveDate>| -> Vec<NaiveDate> {
+        if !rule.by_month_day.is_empty() {
+            days.into_iter().filter(|d| on_month_day(d) && on_weekday(d)).collect()
+        } else if !rule.by_day.is_empty() {
+            pick_weekdays(&days)
+        } else {
+            days.into_iter().filter(|d| d.day() == base.day()).collect()
+        }
+    };
+    let mut out: Vec<NaiveDate> = match rule.freq {
+        Freq::Daily => vec![first].into_iter().filter(|d| on_month_day(d) && on_weekday(d)).collect(),
+        Freq::Weekly => {
+            let days = first.iter_days().take(7);
+            if rule.by_day.is_empty() { days.filter(|d| d.weekday() == base.weekday()).collect() } else { days.filter(on_weekday).collect() }
+        }
+        Freq::Monthly => pick_in_month(days_of_month(first.year(), first.month())),
+        // 달을 적지 않은 "넷째 목요일" 은 한 해에서 센다.
+        Freq::Yearly if rule.by_month.is_empty() && rule.by_month_day.is_empty() && !rule.by_day.is_empty() => {
+            pick_weekdays(&(1..=12).flat_map(|m| days_of_month(first.year(), m)).collect::<Vec<_>>())
+        }
+        Freq::Yearly => {
+            let own = rule.by_month.is_empty() && rule.by_month_day.is_empty();
+            (1..=12).filter(|m| !own || *m == base.month()).flat_map(|m| pick_in_month(days_of_month(first.year(), m))).collect()
+        }
+    };
+    out.retain(in_month);
     out.sort();
     out.dedup();
+    if !rule.by_set_pos.is_empty() {
+        let mut picked: Vec<NaiveDate> = rule.by_set_pos.iter().filter_map(|&n| nth(&out, n)).collect();
+        picked.sort();
+        picked.dedup();
+        return picked;
+    }
     out
+}
+
+/// 일정의 길이 (초).
+fn length_of(e: &VEvent, local_offset: i32) -> i64 {
+    match (&e.end, e.duration) {
+        (Some(end), _) => end.utc(local_offset) - e.start.utc(local_offset),
+        (None, Some(d)) => d,
+        (None, None) if e.start.is_date() => 86_400,
+        _ => 0,
+    }
+    .max(0)
+}
+
+/// 첫 일정에서 `seconds` 가 지나기 전에 틀림없이 끝난 주기의 수. 긴 달과 해로 세고 이틀 여유를 두어 모자라게 센다.
+fn periods_before(rule: &RRule, seconds: i64) -> i64 {
+    let days = match rule.freq {
+        Freq::Daily => 1,
+        Freq::Weekly => 7,
+        Freq::Monthly => 31,
+        Freq::Yearly => 366,
+    };
+    ((seconds / 86_400 - 2) / (days * i64::from(rule.interval)) - 1).max(0)
 }
 
 /// `from`..`to` (UTC 초) 사이에 걸치는 일정을 펼쳐 시작 순으로 돌려준다. 많아야 `limit` 개.
@@ -489,13 +556,7 @@ pub fn occurrences(events: &[VEvent], from: i64, to: i64, local_offset: i32, lim
     let mut out = Vec::new();
     let push = |e: &VEvent, start: &When, out: &mut Vec<Occurrence>| {
         let s = start.utc(local_offset);
-        let length = match (&e.end, e.duration) {
-            (Some(end), _) => end.utc(local_offset) - e.start.utc(local_offset),
-            (None, Some(d)) => d,
-            (None, None) if e.start.is_date() => 86_400,
-            _ => 0,
-        }
-        .max(0);
+        let length = length_of(e, local_offset);
         let end = s + length;
         if e.cancelled || !(end > from || (length == 0 && s >= from)) || s >= to {
             return;
@@ -519,12 +580,16 @@ pub fn occurrences(events: &[VEvent], from: i64, to: i64, local_offset: i32, lim
         let excluded: Vec<i64> = e.exdates.iter().map(|x| x.utc(local_offset)).collect();
         let until = rule.until.as_ref().map(|u| u.utc(local_offset));
         let mut produced = 0u32;
-        'periods: for k in 0..5000i64 {
-            let dates = period_dates(rule, base.date(), k);
-            if dates.is_empty() && rule.freq != Freq::Monthly && rule.freq != Freq::Yearly {
+        // 세어야 할 횟수나 바꾼 날이 없으면, 볼 때보다 한참 앞은 건너뛴다. 오래된 매일 반복을 처음부터 세지 않게 한다.
+        let from_start = rule.count.is_none() && !overrides.iter().any(|(uid, _, _)| *uid == e.uid);
+        let skipped = if from_start { periods_before(rule, from - length_of(e, local_offset) - e.start.utc(local_offset)) } else { 0 };
+        'periods: for k in skipped.. {
+            let Some(first) = period_start(rule, base.date(), k) else { break };
+            // 고를 날이 하나도 없는 규칙이어도 볼 때가 지나면 그만둔다.
+            if e.start.with_naive(first.and_time(NaiveTime::MIN)).utc(local_offset) >= to {
                 break;
             }
-            for date in dates {
+            for date in period_dates(rule, base.date(), first) {
                 let candidate = date.and_time(base.time());
                 if candidate < base {
                     continue;
@@ -677,6 +742,82 @@ BEGIN:VEVENT\nUID:y\nDTSTART;VALUE=DATE:20260301\nRRULE:FREQ=YEARLY;INTERVAL=2\n
         assert!(parse("hello").is_err());
         assert_eq!(parse_duration("P1DT2H"), Some(93_600));
         assert_eq!(parse_duration("-PT15M"), Some(-900));
+    }
+
+    /// 2026-01-01 부터 `until` 까지 (UTC 로 본) 날짜들.
+    fn dates(start: &str, rule: &str, until: (i32, u32, u32)) -> Vec<String> {
+        let text = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:r\nDTSTART:{start}\nRRULE:{rule}\nSUMMARY:반복\nEND:VEVENT\nEND:VCALENDAR\n");
+        let cal = parse(&text).unwrap();
+        assert_eq!(cal.problems, Vec::<String>::new());
+        let all = occurrences(&cal.events, ts(2026, 1, 1, 0, 0), ts(until.0, until.1, until.2, 0, 0), 0, 100);
+        all.iter().map(|o| chrono::DateTime::from_timestamp(o.start, 0).unwrap().format("%Y-%m-%d").to_string()).collect()
+    }
+
+    #[test]
+    fn rules_that_pick_a_day_within_the_period() {
+        // 매달 마지막 평일, 매달 첫째 평일, 둘째와 마지막 화요일·목요일
+        assert_eq!(dates("20260130T090000", "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", (2026, 6, 1)), ["2026-01-30", "2026-02-27", "2026-03-31", "2026-04-30", "2026-05-29"]);
+        assert_eq!(dates("20260101T090000", "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1", (2026, 4, 1)), ["2026-01-01", "2026-02-02", "2026-03-02"]);
+        assert_eq!(dates("20260106T090000", "FREQ=MONTHLY;BYDAY=TU,TH;BYSETPOS=2,-1", (2026, 3, 1)), ["2026-01-06", "2026-01-29", "2026-02-05", "2026-02-26"]);
+        // 13일의 금요일
+        assert_eq!(dates("20260213T090000", "FREQ=MONTHLY;BYMONTHDAY=13;BYDAY=FR", (2027, 1, 1)), ["2026-02-13", "2026-03-13", "2026-11-13"]);
+        // COUNT 는 고른 것만 센다.
+        assert_eq!(dates("20260130T090000", "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2", (2027, 1, 1)), ["2026-01-30", "2026-02-27"]);
+    }
+
+    #[test]
+    fn yearly_rules_follow_their_months_and_weekdays() {
+        // 11월 넷째 목요일, 5월 마지막 월요일
+        assert_eq!(dates("20261126T090000", "FREQ=YEARLY;BYMONTH=11;BYDAY=4TH", (2029, 1, 1)), ["2026-11-26", "2027-11-25", "2028-11-23"]);
+        assert_eq!(dates("20260525T090000", "FREQ=YEARLY;BYMONTH=5;BYDAY=-1MO", (2028, 1, 1)), ["2026-05-25", "2027-05-31"]);
+        assert_eq!(dates("20260315T090000", "FREQ=YEARLY;BYMONTH=3,9", (2027, 4, 1)), ["2026-03-15", "2026-09-15", "2027-03-15"]);
+        assert_eq!(dates("20260301T090000", "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=1,-1", (2027, 3, 2)), ["2026-03-01", "2026-03-31", "2027-03-01"]);
+        // 달이 없으면 한 해에서 센다: 첫째와 마지막 금요일
+        assert_eq!(dates("20260102T090000", "FREQ=YEARLY;BYDAY=1FR,-1FR", (2027, 1, 2)), ["2026-01-02", "2026-12-25", "2027-01-01"]);
+        assert_eq!(dates("20240229T090000", "FREQ=YEARLY", (2033, 1, 1)), ["2028-02-29", "2032-02-29"]);
+    }
+
+    #[test]
+    fn daily_and_weekly_rules_can_be_limited() {
+        // 평일마다, 7월에만 매주
+        assert_eq!(dates("20260102T090000", "FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR", (2026, 1, 8)), ["2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07"]);
+        assert_eq!(dates("20260706T090000", "FREQ=WEEKLY;BYMONTH=7;BYDAY=MO", (2027, 7, 6)), ["2026-07-06", "2026-07-13", "2026-07-20", "2026-07-27", "2027-07-05"]);
+        // 오래전에 시작한 매일 반복도 계속된다.
+        assert_eq!(dates("20000101T090000", "FREQ=DAILY", (2026, 1, 3)), ["2026-01-01", "2026-01-02"]);
+        // 없는 날이나 셀 수 없이 큰 간격이어도 끝난다.
+        assert!(dates("20260130T090000", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", (2100, 1, 1)).is_empty());
+        for freq in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+            assert_eq!(dates("20260130T090000", &format!("FREQ={freq};INTERVAL=4294967295"), (2027, 1, 1)), ["2026-01-30"]);
+        }
+    }
+
+    /// 앞을 건너뛰어도, 처음부터 센 것(COUNT 가 있으면 건너뛰지 않는다)과 같아야 한다.
+    #[test]
+    fn skipping_old_periods_changes_nothing() {
+        let rules = ["DAILY", "DAILY;INTERVAL=3", "WEEKLY;INTERVAL=2;BYDAY=MO,SU", "MONTHLY;BYMONTHDAY=31", "MONTHLY;INTERVAL=5;BYDAY=-1FR", "YEARLY;BYDAY=1MO", "YEARLY;INTERVAL=3"];
+        for rule in rules {
+            for days in [1, 45] {
+                let read = |more: &str| {
+                    let text = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:r\nDTSTART;TZID=America/New_York:20000131T233000\nDURATION:P{days}D\nRRULE:FREQ={rule}{more}\nEND:VEVENT\nEND:VCALENDAR\n");
+                    let cal = parse(&text).unwrap();
+                    (0..15).map(|i| occurrences(&cal.events, ts(2026, 1, 1, 0, 0) + i * 13 * 86_400, ts(2026, 1, 9, 0, 0) + i * 13 * 86_400, KST, 100)).collect::<Vec<_>>()
+                };
+                assert_eq!(read(""), read(";COUNT=99999"), "{rule} {days}일");
+            }
+        }
+    }
+
+    #[test]
+    fn rules_it_cannot_follow_are_reported() {
+        let read = |rule: &str| {
+            let text = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:r\nDTSTART:20260105T093000\nRRULE:{rule}\nSUMMARY:점검\nEND:VEVENT\nEND:VCALENDAR\n");
+            let cal = parse(&text).unwrap();
+            (cal.events.len(), cal.problems)
+        };
+        assert_eq!(read("FREQ=YEARLY;BYWEEKNO=20").0, 0);
+        assert_eq!(read("FREQ=YEARLY;BYYEARDAY=100").0, 0);
+        assert_eq!(read("FREQ=DAILY;BYHOUR=9,14").1, ["'점검': 반복 'BYHOUR' 은 아직 못 읽어요"]);
+        assert_eq!(read("FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0;WKST=SU"), (1, vec![]), "시작 시각을 그대로 적은 것은 읽는다");
     }
 
     #[test]
