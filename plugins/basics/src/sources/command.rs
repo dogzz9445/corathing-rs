@@ -2,37 +2,9 @@
 
 use std::time::Duration;
 
-use super::common::truncate;
+use corathing_sdk::corathing_core::text::split_args;
 
-/// 인자 글을 나눈다. 큰따옴표로 묶으면 띄어쓰기가 있어도 하나다.
-pub fn split_args(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut has = false;
-    for c in text.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                has = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if has {
-                    out.push(std::mem::take(&mut current));
-                    has = false;
-                }
-            }
-            c => {
-                current.push(c);
-                has = true;
-            }
-        }
-    }
-    if has {
-        out.push(current);
-    }
-    out
-}
+use super::common::truncate;
 
 /// 명령을 돌려 표준 출력을 받는다. 시간이 넘으면 끝낸다.
 pub fn run_command(command: &str, arguments: &str, timeout: Duration) -> Result<String, String> {
@@ -121,12 +93,5 @@ mod tests {
             assert!(run_command("sleep", "5", Duration::from_secs(1)).is_err());
         }
         assert!(run_command("no-such-command-xyz", "", Duration::from_secs(1)).is_err());
-    }
-
-    #[test]
-    fn split_args_keeps_quoted_parts() {
-        assert_eq!(split_args(r#"-a "C:\My Files\x.txt"  b"#), ["-a", r"C:\My Files\x.txt", "b"]);
-        assert_eq!(split_args(r#""""#), [""]);
-        assert!(split_args("   ").is_empty());
     }
 }

@@ -1,6 +1,7 @@
 //! 열기 위젯: 파일·폴더·링크·실행 앱을 모아 두고 한 번에 또는 하나씩 연다.
 //! C# 판 OpenerWidget 과 같은 역할이다.
 
+use corathing_sdk::corathing_core::text::split_args;
 use corathing_sdk::{WidgetFactory, WidgetInstance};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -86,8 +87,7 @@ fn kind_label(kind: Kind) -> &'static str {
 fn open_entry(entry: &Entry) -> Result<(), String> {
     match entry.kind {
         Kind::App => {
-            let args: Vec<&str> = entry.args.split_whitespace().collect();
-            std::process::Command::new(&entry.target).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+            std::process::Command::new(&entry.target).args(split_args(&entry.args)).spawn().map(|_| ()).map_err(|e| e.to_string())
         }
         _ => open::that_detached(&entry.target).map_err(|e| e.to_string()),
     }

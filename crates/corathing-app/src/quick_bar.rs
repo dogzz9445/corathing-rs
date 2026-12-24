@@ -4,6 +4,7 @@
 
 use corathing_sdk::corathing_core::quick::{QUICK_BAR_COLUMNS, QuickAction, QuickKind};
 use corathing_sdk::corathing_core::settings::bar_origin;
+use corathing_sdk::corathing_core::text::split_args;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, FocusHandle, Global, KeyDownEvent, MouseButton,
@@ -32,8 +33,7 @@ pub fn run(action: &QuickAction, cx: &mut App) -> Result<(), String> {
             Ok(())
         }
         QuickKind::App => {
-            let args: Vec<&str> = action.args.split_whitespace().collect();
-            std::process::Command::new(&action.target).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+            std::process::Command::new(&action.target).args(split_args(&action.args)).spawn().map(|_| ()).map_err(|e| e.to_string())
         }
         QuickKind::Link | QuickKind::File | QuickKind::Folder => {
             open::that_detached(&action.target).map_err(|e| e.to_string())

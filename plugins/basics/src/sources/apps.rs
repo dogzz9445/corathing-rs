@@ -1,12 +1,12 @@
 //! 실행 앱 데이터소스: 프로그램 경로와 인자를 모아 두고 켠다 (C# 판 ExecutableApps).
 
 use corathing_sdk::Field;
+use corathing_sdk::corathing_core::text::split_args;
 use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
 use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Value, ValueKind, actions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::command::split_args;
 use super::common::{arg, first_config, next_config};
 
 pub struct AppsFactory;
