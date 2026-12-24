@@ -5,12 +5,13 @@ use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Item, LiveStat
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, Entity, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px};
 use serde_json::Value as Json;
 
 use super::{ItemRow, SourcesView};
 use crate::data_sources;
-use crate::ui::{Palette, action_pill, panel, pill};
+use crate::picks;
+use crate::ui::{Palette, action_pill, chip, panel, pill};
 
 /// 항목의 칸이 이보다 많으면 한 줄에 다 넣지 않고 칸마다 이름을 붙여 줄바꿈한다.
 const MAX_FIELDS_IN_LINE: usize = 5;
@@ -102,7 +103,7 @@ impl Render for SourcesView {
 }
 
 impl SourcesView {
-    fn source_list(&self, p: &Palette, cx: &Context<Self>) -> Div {
+    fn source_list(&self, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let entries = data_sources::described(cx).into_iter().map(|(id, name, kind)| {
             let on = self.selected.as_deref() == Some(id.as_str());
             list_entry(name, kind, on, p)
@@ -125,8 +126,10 @@ impl SourcesView {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.add_source(key, w, cx)))
         });
         div()
+            .id("source-list")
             .w(px(250.0))
             .flex_none()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
@@ -141,7 +144,7 @@ impl SourcesView {
     /// 오른쪽: 고른 데이터소스.
     fn detail(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some((id, hub)) = self.selected.as_deref().and_then(|id| Some((id, live::hub(cx, id)?))) else {
-            let help = "왼쪽 아래 ＋ 로 데이터소스를 더하세요. 변수, 할 일, 시스템 지표, 실행 앱, 소켓, 시리얼, HTTP 장치, 지표, OBS, 네트워크 프로필이 있어요.";
+            let help = "왼쪽 아래 ＋ 로 데이터소스를 더하세요. 변수, 할 일, 시스템 지표, 실행 앱, 소켓, 시리얼, HTTP 장치, 지표, OBS, 네트워크 프로필, 일정, 계산이 있어요.";
             return vec![div().text_sm().text_color(p.muted).child(help).into_any_element()];
         };
         let state = &hub.read(cx).state;
@@ -342,21 +345,64 @@ impl SourcesView {
         for field in &collection.fields {
             if field.kind == FieldKind::Boolean {
                 let on = item.and_then(|i| i.fields.get(&field.id)).is_some_and(|v| v == "true");
-                let args = live::args(&[(actions::ITEM, &row.item), (&field.id, if on { "false" } else { "true" })]);
+                let args = live::args(&[(actions::COLLECTION, &collection.id), (actions::ITEM, &row.item), (&field.id, if on { "false" } else { "true" })]);
                 let chip = pill(if on { "예" } else { "아니요" }, on, p.border, p)
                     .on_mouse_down(MouseButton::Left, run_on_press(cx, id, actions::UPDATE, args));
                 line = line.child(cell(div().flex().child(chip).into_any_element(), &field.name));
+            } else if picks::is_picked(field) {
+                let pick = self.pick_button(collection, row, item, field, p, cx);
+                line = line.child(cell(div().flex().child(pick).into_any_element(), &field.name));
             } else if let Some((_, state)) = row.inputs.iter().find(|(f, _)| *f == field.id) {
                 line = line.child(cell(input(state).into_any_element(), &field.name));
             }
         }
-        let this_item = || live::args(&[(actions::ITEM, &row.item)]);
+        let this_item = || live::args(&[(actions::COLLECTION, &collection.id), (actions::ITEM, &row.item)]);
         let buttons = collection.item_actions.iter().map(|action| {
             action_pill(action_name(source_actions, action), p.accent, p)
                 .on_mouse_down(MouseButton::Left, run_on_press(cx, id, action, this_item()))
         });
         let remove = pill("지우기", false, p.border, p).on_mouse_down(MouseButton::Left, run_on_press(cx, id, actions::REMOVE, this_item()));
-        line.children(buttons).child(div().w(px(60.0)).flex().justify_end().child(remove))
+        let line = line.children(buttons).child(div().w(px(60.0)).flex().justify_end().child(remove));
+        let open = self.picking.as_ref().filter(|(c, i, _)| *c == collection.id && *i == row.item);
+        let picking = open.and_then(|(_, _, open)| collection.fields.iter().find(|f| f.id == *open));
+        div().flex().flex_col().gap_2().child(line).children(picking.map(|field| self.pick_list(id, collection, row, item, field, p, cx)))
+    }
+
+    /// 항목의 고르는 칸: 지금 고른 것의 이름. 누르면 고를 것들이 줄 아래에 펼쳐진다.
+    fn pick_button(&self, collection: &CollectionInfo, row: &ItemRow, item: Option<&Item>, field: &Field, p: &Palette, cx: &Context<Self>) -> Div {
+        let value = |key: &str| item.and_then(|i| i.fields.get(key)).cloned().unwrap_or_default();
+        let now = value(&field.id);
+        let name = picks::choices(field, &value, cx).into_iter().flatten().find(|(id, _)| *id == now).map(|(_, name)| name);
+        let (text, color) = match name {
+            Some(name) => (name, p.foreground),
+            None if now.is_empty() => ("고르기".into(), p.muted),
+            None => (format!("찾을 수 없음: {now}"), p.warning),
+        };
+        let (collection, item, field) = (collection.id.clone(), row.item.clone(), field.id.clone());
+        pill(format!("{text} ▾"), false, p.border, p)
+            .text_color(color)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.toggle_picking(&collection, &item, &field, cx)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_list(&self, id: &str, collection: &CollectionInfo, row: &ItemRow, item: Option<&Item>, field: &Field, p: &Palette, cx: &Context<Self>) -> Div {
+        let value = |key: &str| item.and_then(|i| i.fields.get(key)).cloned().unwrap_or_default();
+        let now = value(&field.id);
+        let note = |text: &str| div().text_xs().text_color(p.muted).child(text.to_string());
+        let list = div().flex().flex_wrap().items_center().gap_1().p_2().rounded_md().border_1().border_color(p.border).child(note(&field.name));
+        let Some(mut choices) = picks::choices(field, &value, cx) else { return list.child(note("먼저 데이터소스를 고르세요")) };
+        if matches!(field.kind, FieldKind::Source { .. }) {
+            // 자기 값을 다시 쓰면 끝없이 돈다.
+            choices.retain(|(source, _)| source != id);
+        }
+        if choices.is_empty() {
+            return list.child(note("고를 것이 없어요"));
+        }
+        list.children(choices.into_iter().map(|(value, name)| {
+            let (source, collection, item, field) = (id.to_string(), collection.clone(), row.item.clone(), field.id.clone());
+            chip(name, value == now, p)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.pick(&source, &collection, &item, &field, &value, cx)))
+        }))
     }
 }
 

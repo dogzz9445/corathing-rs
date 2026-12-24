@@ -69,6 +69,18 @@ fn number_or_nan<'de, D: serde::Deserializer<'de>>(from: D) -> Result<f64, D::Er
 }
 
 impl Value {
+    /// 값의 종류. 값이 없으면 None.
+    pub fn kind(&self) -> Option<ValueKind> {
+        match self {
+            Value::Empty => None,
+            Value::Number(_) => Some(ValueKind::Number),
+            Value::Text(_) => Some(ValueKind::Text),
+            Value::Boolean(_) => Some(ValueKind::Boolean),
+            Value::Time(_) => Some(ValueKind::Time),
+            Value::List(_) => Some(ValueKind::List),
+        }
+    }
+
     pub fn texts<S: Into<String>>(items: impl IntoIterator<Item = S>) -> Value {
         Value::List(items.into_iter().map(|s| Value::Text(s.into())).collect())
     }

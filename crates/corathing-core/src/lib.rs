@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod datasource;
 pub mod extract;
 pub mod field;
+pub mod formula;
 pub mod guides;
 pub mod history;
 pub mod http_line;

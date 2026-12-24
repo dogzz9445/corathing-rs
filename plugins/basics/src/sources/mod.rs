@@ -5,6 +5,7 @@ mod common;
 mod device_points;
 
 pub mod apps;
+pub mod calc;
 pub mod http_device;
 pub mod ical;
 pub mod link;

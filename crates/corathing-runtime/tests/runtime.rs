@@ -590,7 +590,7 @@ fn an_endless_rule_stops_alone() {
 }
 
 #[test]
-fn calculations_that_feed_each_other_stop() {
+fn one_stop_is_enough_for_calculations_that_feed_each_other() {
     /// 상대 값에 1을 더한다.
     struct Next(PointRef);
     impl Source for Next {
@@ -608,9 +608,13 @@ fn calculations_that_feed_each_other_stop() {
     }
     let mut b = Bench::new();
     b.rt.add("ds1", Box::new(Next(PointRef::new("ds2", "n"))));
+    // 보기만 하는 쪽과 상관없는 쪽은 남아야 한다.
+    b.rt.add("ds0", Box::new(Mean(vec![PointRef::new("ds1", "n")])));
+    b.rt.add("ds9", Box::new(Mean(vec![PointRef::new("ds2", "n")])));
     b.rt.add("ds2", Box::new(Next(PointRef::new("ds1", "n"))));
     b.pump();
-    assert!(!b.broken().is_empty());
+    assert_eq!(b.broken().len(), 1);
+    assert!(b.stale("ds0", "value").is_some() || b.stale("ds9", "value").is_some(), "멈춘 쪽을 보던 값은 옛 값이 된다");
 }
 
 #[test]
