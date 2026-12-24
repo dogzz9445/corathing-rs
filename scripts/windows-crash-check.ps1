@@ -82,7 +82,13 @@ try {
     Start-Sleep 4
     Shot "crash-$when-2"
     Check "$when`: 앱이 하나만 돌고 있다" ((Running).Count -eq 1)
-    if ($when -eq "later") { Check "later: 트레이에 있던 앱은 트레이로 돌아간다" (-not [C]::IsWindowVisible((Main))) }
+    if ($when -eq "later") {
+      Check "later: 트레이에 있던 앱은 트레이로 돌아간다" (-not [C]::IsWindowVisible((Main)))
+      Start-Process $exe  # 다시 실행하면 켜져 있는 창을 보인다
+      Check "later: 트레이에서 다시 열린다" (Wait-For { [C]::IsWindowVisible((Main)) } 10)
+      Start-Sleep 1
+      Shot "crash-later-3"
+    }
     else { Check "$when`: 창이 보인다" ([C]::IsWindowVisible((Main))) }
     Check "$when`: 저장한 것이 남아 있다" ((Get-Content $file -Raw).Contains("kept$when"))
     Stop-All
