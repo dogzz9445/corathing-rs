@@ -21,6 +21,9 @@ impl WidgetFactory for MonitorFactory {
     fn default_size(&self) -> (u32, u32) {
         (360, 236)
     }
+    fn default_state(&self) -> Json {
+        serde_json::json!({ "cpu": true, "memory": true, "disk": true, "network": true, "graph": true })
+    }
     fn options(&self) -> Vec<Field> {
         vec![
             Field::source("시스템 지표", &["basics.system"]),
