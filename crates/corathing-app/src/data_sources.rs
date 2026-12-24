@@ -13,7 +13,7 @@ use corathing_sdk::{Field, Registry, clock, guard};
 use corathing_sdk::corathing_core::datasource::{self, DataSourceDef, SOURCE_PREFIX};
 use corathing_sdk::corathing_core::secrets::Secrets;
 use corathing_sdk::corathing_core::workspace::Workspace;
-use corathing_sdk::live::{self, Hub, Running, Sources};
+use corathing_sdk::live::{self, Hub, Running, Sources, host};
 use gpui_kit::{App, Entity, Global};
 use serde_json::Value as Json;
 
@@ -79,9 +79,15 @@ fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
 pub fn start_all(ws: &Workspace, registry: Rc<Registry>, secrets: Secrets, cx: &mut App) {
     cx.set_global(LastNumber(ws.last_source_number()));
     cx.set_global(SecretStore(secrets));
-    let keeper = engine::install(cx);
-    cx.set_global(Runtime(Rc::new(keeper)));
-    let running: Vec<Running> = ws.data_sources.iter().map(|d| start(d, &registry, cx)).collect();
+    let installed = engine::install(cx);
+    cx.set_global(Runtime(Rc::new(installed)));
+    let mut running: Vec<Running> = ws.data_sources.iter().map(|d| start(d, &registry, cx)).collect();
+    // 본체가 하는 일(알림)도 데이터소스처럼 시킨다. 저장하지 않고 데이터소스 창에도 보이지 않는다.
+    if running.iter().all(|r| r.id != host::ID) {
+        let hub = Hub::new(cx);
+        keeper(cx).add(host::ID, Box::new(crate::notices::HostSource::default()), hub.clone(), cx);
+        running.push(Running { id: host::ID.into(), kind: HOST_KIND.into(), name: "Corathing".into(), hub });
+    }
     cx.set_global(Sources(running));
     cx.set_global(AppRegistry(registry));
     keep_ages_fresh(cx);
@@ -107,6 +113,9 @@ fn keep_ages_fresh(cx: &mut App) {
     .detach();
 }
 
+/// 본체 자리의 종류. 저장 파일에서 온 것과 가린다.
+const HOST_KIND: &str = "host";
+
 /// 데이터소스가 내는 지금 설정(바뀐 값 포함). 내지 못하면 마지막으로 받은 것.
 fn current_config(r: &Running, cx: &App) -> Json {
     keeper(cx).config(&r.id, cx).unwrap_or_else(|| cx.try_global::<SavedConfigs>().and_then(|s| s.0.get(&r.id)).map_or(Json::Null, |s| s.config.clone()))
@@ -117,7 +126,7 @@ pub fn collect(cx: &mut App) -> (Vec<DataSourceDef>, Result<(), String>) {
     let registry = registry(cx);
     let now: Vec<(String, String, String, Json)> = cx
         .try_global::<Sources>()
-        .map(|s| s.0.iter().map(|r| (r.id.clone(), r.kind.clone(), r.name.clone(), current_config(r, cx))).collect())
+        .map(|s| s.0.iter().filter(|r| r.kind != HOST_KIND).map(|r| (r.id.clone(), r.kind.clone(), r.name.clone(), current_config(r, cx))).collect())
         .unwrap_or_default();
     let mut defs = Vec::new();
     for (id, kind, name, mut config) in now {
@@ -260,11 +269,12 @@ pub fn set_config_value(id: &str, field: &Field, value: Json, cx: &mut App) -> O
     (value.is_number() && value.as_f64() != kept.as_f64()).then(|| format!("여기에 쓸 수 없는 값이에요: {value} (지금 쓰는 값: {kept})"))
 }
 
-/// (id, 이름, 종류 이름) — 종류 이름은 플러그인이 정한 한국어 이름.
+/// 데이터소스 창에 보일 (id, 이름, 종류 이름) — 종류 이름은 플러그인이 정한 한국어 이름.
 pub fn described(cx: &App) -> Vec<(String, String, String)> {
     let registry = registry(cx);
     live::list(cx)
         .into_iter()
+        .filter(|(_, _, kind)| kind != HOST_KIND)
         .map(|(id, name, kind)| {
             let kind_name = registry
                 .as_ref()

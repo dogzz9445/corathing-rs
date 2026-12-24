@@ -30,6 +30,7 @@ pub fn overlay<T: Render>(window: &Window, p: &Palette, cx: &Context<T>) -> Opti
         .w(px(360.0))
         .gap_4()
         .shadow_lg()
+        .children(question.from_source.then(|| div().text_xs().text_color(p.muted).child("규칙이 시킨 일이에요")))
         .child(div().text_sm().child(question.text.clone()))
         .child(div().flex().justify_end().gap_2().child(button("그만두기", false, false)).child(button("하기", true, true)));
     Some(

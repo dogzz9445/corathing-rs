@@ -15,6 +15,7 @@ mod confirm;
 mod data_sources;
 mod desktop;
 mod field_form;
+mod notices;
 mod picks;
 mod plugins;
 mod quick_bar;
@@ -74,6 +75,7 @@ fn main() {
         cx.set_global(quick_bar::QuickActions(workspace.quick_bar.clone()));
         cx.set_global(app_settings::AppSettings(workspace.settings.clone()));
         data_sources::start_all(&workspace, registry.clone(), secrets, cx);
+        notices::install(cx);
 
         let bounds = app_settings::startup_bounds(&workspace.settings, cx);
         let options = chrome::window_options(bounds, "Corathing");

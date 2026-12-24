@@ -144,7 +144,7 @@ impl SourcesView {
     /// 오른쪽: 고른 데이터소스.
     fn detail(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some((id, hub)) = self.selected.as_deref().and_then(|id| Some((id, live::hub(cx, id)?))) else {
-            let help = "왼쪽 아래 ＋ 로 데이터소스를 더하세요. 변수, 할 일, 시스템 지표, 실행 앱, 소켓, 시리얼, HTTP 장치, 지표, OBS, 네트워크 프로필, 일정, 계산이 있어요.";
+            let help = "왼쪽 아래 ＋ 로 데이터소스를 더하세요. 변수, 할 일, 시스템 지표, 실행 앱, 소켓, 시리얼, HTTP 장치, 지표, OBS, 네트워크 프로필, 일정, 계산, 규칙이 있어요.";
             return vec![div().text_sm().text_color(p.muted).child(help).into_any_element()];
         };
         let state = &hub.read(cx).state;
@@ -340,7 +340,7 @@ impl SourcesView {
             .flex()
             .items_center()
             .gap_2()
-            .when(wide, |d| d.flex_wrap().pb_2().border_b_1().border_color(p.border))
+            .when(wide, |d| d.flex_wrap())
             .when(item.is_some_and(|i| i.active), |d| d.child(div().text_xs().text_color(p.accent).child("●")));
         for field in &collection.fields {
             if field.kind == FieldKind::Boolean {
@@ -365,14 +365,17 @@ impl SourcesView {
         let line = line.children(buttons).child(div().w(px(60.0)).flex().justify_end().child(remove));
         let open = self.picking.as_ref().filter(|(c, i, _)| *c == collection.id && *i == row.item);
         let picking = open.and_then(|(_, _, open)| collection.fields.iter().find(|f| f.id == *open));
-        div().flex().flex_col().gap_2().child(line).children(picking.map(|field| self.pick_list(id, collection, row, item, field, p, cx)))
+        let args = row.args.as_ref().map(|args| div().p_2().rounded_md().border_1().border_color(p.border).child(args.form.clone()));
+        // 고를 것과 인자 칸까지가 항목 하나다.
+        let whole = div().flex().flex_col().gap_2().when(wide, |d| d.pb_2().border_b_1().border_color(p.border));
+        whole.child(line).children(picking.map(|field| self.pick_list(id, collection, row, item, field, p, cx))).children(args)
     }
 
     /// 항목의 고르는 칸: 지금 고른 것의 이름. 누르면 고를 것들이 줄 아래에 펼쳐진다.
     fn pick_button(&self, collection: &CollectionInfo, row: &ItemRow, item: Option<&Item>, field: &Field, p: &Palette, cx: &Context<Self>) -> Div {
         let value = |key: &str| item.and_then(|i| i.fields.get(key)).cloned().unwrap_or_default();
         let now = value(&field.id);
-        let name = picks::choices(field, &value, cx).into_iter().flatten().find(|(id, _)| *id == now).map(|(_, name)| name);
+        let name = picks::choices(field, &collection.fields, &value, cx).into_iter().flatten().find(|(id, _)| *id == now).map(|(_, name)| name);
         let (text, color) = match name {
             Some(name) => (name, p.foreground),
             None if now.is_empty() => ("고르기".into(), p.muted),
@@ -390,7 +393,7 @@ impl SourcesView {
         let now = value(&field.id);
         let note = |text: &str| div().text_xs().text_color(p.muted).child(text.to_string());
         let list = div().flex().flex_wrap().items_center().gap_1().p_2().rounded_md().border_1().border_color(p.border).child(note(&field.name));
-        let Some(mut choices) = picks::choices(field, &value, cx) else { return list.child(note("먼저 데이터소스를 고르세요")) };
+        let Some(mut choices) = picks::choices(field, &collection.fields, &value, cx) else { return list.child(note("먼저 데이터소스를 고르세요")) };
         if matches!(field.kind, FieldKind::Source { .. }) {
             // 자기 값을 다시 쓰면 끝없이 돈다.
             choices.retain(|(source, _)| source != id);
