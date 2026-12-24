@@ -5,16 +5,13 @@
 //! - 액션: `apply` (item), `capture` (지금 설정을 새 프로필로), `refresh`, `add`·`update`·`remove`·`duplicate`.
 //! - 읽기는 PowerShell 의 `Get-NetIPConfiguration`, 바꾸기는 netsh 를 관리자 권한(UAC 창)으로 돌린다. 윈도우에서만 된다.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::netprofile::{self, Adapter, Profile};
 use corathing_sdk::Field;
-use corathing_sdk::live::{
-    ActionInfo, Args, CollectionInfo, DataSource, DataSourceFactory, Hub, Item, Outcome, PointInfo, Value, ValueKind, actions, run_job, texts,
-};
-use gpui_kit::{App, Entity, Task};
+use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
+use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Value, ValueKind, actions, texts};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -66,22 +63,30 @@ impl DataSourceFactory for NetProfilesFactory {
     fn config_fields(&self) -> Vec<Field> {
         vec![Field::text("default_adapter", "기본 어댑터").hint("예: 이더넷, Wi-Fi. 비우면 인터넷에 연결된 어댑터")]
     }
-    fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-        let config: Config = first_config(config);
-        let mut source = NetSource { config, adapters: Rc::new(RefCell::new(Vec::new())), watch: None };
-        source.publish(&hub, cx);
-        source.watch(&hub, cx);
-        Box::new(source)
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(NetSource { config: first_config(config), adapters: Vec::new(), jobs: HashMap::new(), last_job: 0 })
     }
 }
 
 struct NetSource {
     config: Config,
-    adapters: Rc<RefCell<Vec<Adapter>>>,
-    watch: Option<Task<()>>,
+    adapters: Vec<Adapter>,
+    /// 시킨 일. 저마다 따로 돌아서 번호로 찾는다.
+    jobs: HashMap<u64, Job>,
+    last_job: u64,
 }
 
-fn publish_state(config: &Config, adapters: &[Adapter], hub: &Entity<Hub>, cx: &mut App) {
+/// 가끔 다시 읽는 일과 알람의 이름.
+const WATCH: &str = "watch";
+
+/// 뒤에서 다시 읽은 어댑터.
+struct Read {
+    adapters: Result<Vec<Adapter>, String>,
+    /// 시킨 일이면 그 번호와 결과.
+    asked: Option<(u64, Result<String, String>)>,
+}
+
+fn publish_state(config: &Config, adapters: &[Adapter], cx: &mut Cx) {
     let default = netprofile::pick_adapter(adapters, &config.default_adapter);
     let adapter_of = |p: &Profile| if p.adapter.trim().is_empty() { default.clone() } else { Some(p.adapter.clone()) };
     let active: Vec<&Profile> = config
@@ -112,72 +117,56 @@ fn publish_state(config: &Config, adapters: &[Adapter], hub: &Entity<Hub>, cx: &
         ("adapter".to_string(), Value::Text(default.unwrap_or_default())),
         ("adapters".to_string(), Value::Text(adapters.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))),
     ];
-    hub.update(cx, |hub, cx| {
-        hub.state.set_points(vec![
-            PointInfo::new("active", "지금 프로필", ValueKind::Text),
-            PointInfo::new("address", "IP 주소", ValueKind::Text),
-            PointInfo::new("adapter", "기본 어댑터", ValueKind::Text),
-            PointInfo::new("adapters", "어댑터 목록", ValueKind::Text),
-        ]);
-        hub.state.set_collections(vec![CollectionInfo {
-            id: PROFILES.into(),
-            name: "프로필".into(),
-            fields: vec![
-                Field::text(netprofile::NAME, "이름"),
-                Field::text(netprofile::ADAPTER, "어댑터"),
-                Field::boolean(netprofile::DHCP, "IP 자동"),
-                Field::text(netprofile::ADDRESS, "주소"),
-                Field::text(netprofile::MASK, "마스크"),
-                Field::text(netprofile::GATEWAY, "게이트웨이"),
-                Field::boolean(netprofile::DNS_DHCP, "DNS 자동"),
-                Field::text(netprofile::DNS1, "DNS 1"),
-                Field::text(netprofile::DNS2, "DNS 2"),
-            ],
-            item_actions: vec![actions::APPLY.into()],
-            editable: true,
-        }]);
-        hub.state.set_items(PROFILES, items);
-        hub.publish_all(updates, cx);
-    });
-}
-
-/// 어댑터를 다시 읽어 낸다 (백그라운드).
-fn reload(config: Config, adapters: Rc<RefCell<Vec<Adapter>>>, hub: Entity<Hub>, cx: &mut App) -> Task<Result<(), String>> {
-    cx.spawn(async move |cx| {
-        let read = cx.background_executor().spawn(async { read_adapters() }).await;
-        cx.update(|cx| match read {
-            Ok(list) => {
-                *adapters.borrow_mut() = list;
-                hub.update(cx, |hub, _| hub.state.status = None);
-                publish_state(&config, &adapters.borrow(), &hub, cx);
-                Ok(())
-            }
-            Err(e) => {
-                hub.update(cx, |hub, cx| {
-                    hub.state.status = Some(e.clone());
-                    cx.notify();
-                });
-                Err(e)
-            }
-        })
-    })
+    let state = cx.state_mut();
+    state.set_points(vec![
+        PointInfo::new("active", "지금 프로필", ValueKind::Text),
+        PointInfo::new("address", "IP 주소", ValueKind::Text),
+        PointInfo::new("adapter", "기본 어댑터", ValueKind::Text),
+        PointInfo::new("adapters", "어댑터 목록", ValueKind::Text),
+    ]);
+    state.set_collections(vec![CollectionInfo {
+        id: PROFILES.into(),
+        name: "프로필".into(),
+        fields: vec![
+            Field::text(netprofile::NAME, "이름"),
+            Field::text(netprofile::ADAPTER, "어댑터"),
+            Field::boolean(netprofile::DHCP, "IP 자동"),
+            Field::text(netprofile::ADDRESS, "주소"),
+            Field::text(netprofile::MASK, "마스크"),
+            Field::text(netprofile::GATEWAY, "게이트웨이"),
+            Field::boolean(netprofile::DNS_DHCP, "DNS 자동"),
+            Field::text(netprofile::DNS1, "DNS 1"),
+            Field::text(netprofile::DNS2, "DNS 2"),
+        ],
+        item_actions: vec![actions::APPLY.into()],
+        editable: true,
+    }]);
+    state.set_items(PROFILES, items);
+    cx.publish_results(updates.into_iter().map(|(point, value)| (point, Ok(value))));
 }
 
 impl NetSource {
-    fn publish(&self, hub: &Entity<Hub>, cx: &mut App) {
-        publish_state(&self.config, &self.adapters.borrow(), hub, cx);
+    fn publish(&self, cx: &mut Cx) {
+        publish_state(&self.config, &self.adapters, cx);
     }
 
-    /// 처음, 그리고 15초마다 어댑터를 다시 읽는다 (다른 프로그램이 바꿨을 수 있다).
-    fn watch(&mut self, hub: &Entity<Hub>, cx: &mut App) {
-        let (config, adapters, hub) = (self.config.clone(), self.adapters.clone(), hub.clone());
-        self.watch = Some(cx.spawn(async move |cx| {
-            loop {
-                let task = cx.update(|cx| reload(config.clone(), adapters.clone(), hub.clone(), cx));
-                let _ = task.await;
-                cx.background_executor().timer(Duration::from_secs(15)).await;
-            }
-        }));
+    /// 지금, 그리고 15초마다 어댑터를 다시 읽는다 (다른 프로그램이 바꿨을 수 있다).
+    fn watch(&self, cx: &mut Cx) {
+        cx.cancel_timer(WATCH);
+        cx.cancel_work(WATCH);
+        cx.work(WATCH, || Read { adapters: read_adapters(), asked: None });
+    }
+
+    /// 시킨 일을 뒤에서 한다. `work` 는 다시 읽은 어댑터와 일의 결과를 돌려준다.
+    fn ask(&mut self, note: String, work: impl FnOnce() -> (Result<Vec<Adapter>, String>, Result<String, String>) + Send + 'static, cx: &mut Cx) -> Reply {
+        self.last_job += 1;
+        let id = self.last_job;
+        self.jobs.insert(id, cx.start_job(note));
+        cx.work(&format!("job{id}"), move || {
+            let (adapters, result) = work();
+            Read { adapters, asked: Some((id, result)) }
+        });
+        Reply::Started
     }
 
     fn index(&self, args: &Args) -> Option<usize> {
@@ -185,40 +174,67 @@ impl NetSource {
         self.config.profiles.iter().position(|p| p.id == item).or_else(|| self.config.profiles.iter().position(|p| p.name == item))
     }
 
-    fn apply_profile(&self, profile: &Profile, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn apply_profile(&mut self, profile: &Profile, cx: &mut Cx) -> Reply {
         if let Some(e) = netprofile::validate(profile) {
-            return Outcome::fail(e);
+            return Reply::fail(e);
         }
         if !cfg!(windows) {
-            return Outcome::fail("IP 설정은 윈도우에서만 바꿀 수 있어요");
+            return Reply::fail("IP 설정은 윈도우에서만 바꿀 수 있어요");
         }
         let adapter = if profile.adapter.trim().is_empty() {
-            netprofile::pick_adapter(&self.adapters.borrow(), &self.config.default_adapter)
+            netprofile::pick_adapter(&self.adapters, &self.config.default_adapter)
         } else {
             Some(profile.adapter.trim().to_string())
         };
-        let Some(adapter) = adapter else { return Outcome::fail("어댑터를 찾지 못했어요. 어댑터 이름을 정해 주세요") };
+        let Some(adapter) = adapter else { return Reply::fail("어댑터를 찾지 못했어요. 어댑터 이름을 정해 주세요") };
         let commands = match netprofile::build_commands(profile, &adapter) {
             Ok(c) => c,
-            Err(e) => return Outcome::fail(e),
+            Err(e) => return Reply::fail(e),
         };
         let script = netprofile::elevate_script(&commands);
-        let (config, adapters, hub) = (self.config.clone(), self.adapters.clone(), hub.clone());
         let name = profile.name.clone();
         let note = format!("'{name}' 을 {adapter} 에 적용하는 중 (관리자 확인 창이 떠요)");
-        run_job(&hub.clone(), note, cx, async move |cx| {
-            let applied = cx.background_executor().spawn(async move { powershell(&script, Duration::from_secs(120)) }).await;
-            let _ = cx.update(|cx| reload(config, adapters, hub, cx)).await;
-            match applied {
+        let work = move || {
+            let applied = match powershell(&script, Duration::from_secs(120)) {
                 Ok(_) => Ok(format!("'{name}' 을 적용했어요")),
                 Err(e) if e.contains("canceled") || e.contains("취소") => Err("관리자 확인 창을 닫았어요".into()),
                 Err(e) => Err(format!("'{name}' 을 적용하지 못했어요: {e}")),
-            }
-        })
+            };
+            (read_adapters(), applied)
+        };
+        self.ask(note, work, cx)
     }
 }
 
-impl DataSource for NetSource {
+impl Source for NetSource {
+    fn start(&mut self, cx: &mut Cx) {
+        self.publish(cx);
+        self.watch(cx);
+    }
+
+    fn timer(&mut self, _name: &str, cx: &mut Cx) {
+        self.watch(cx);
+    }
+
+    fn received(&mut self, message: Message, cx: &mut Cx) {
+        let Ok(read) = message.downcast::<Read>() else { return };
+        let problem = match read.adapters {
+            Ok(adapters) => {
+                self.adapters = adapters;
+                self.publish(cx);
+                None
+            }
+            Err(e) => Some(e),
+        };
+        cx.state_mut().status = problem.clone();
+        let Some((id, result)) = read.asked else {
+            cx.after(Duration::from_secs(15), WATCH);
+            return;
+        };
+        if let Some(job) = self.jobs.remove(&id) {
+            job.finish_with(result, cx);
+        }
+    }
     fn actions(&self) -> Vec<ActionInfo> {
         vec![
             ActionInfo::new(actions::APPLY, "프로필 적용", vec![Field::item(actions::ITEM, "프로필", PROFILES)])
@@ -228,32 +244,34 @@ impl DataSource for NetSource {
         ]
     }
 
-    fn invoke(&mut self, action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
+    fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
         let ids = |c: &Config| c.profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         let result = match action {
             actions::APPLY => {
                 return match self.index(args) {
                     Some(i) => {
                         let p = self.config.profiles[i].clone();
-                        self.apply_profile(&p, hub, cx)
+                        self.apply_profile(&p, cx)
                     }
-                    None => Outcome::fail(format!("프로필 '{}' 이 없어요", arg(args, actions::ITEM))),
+                    None => Reply::fail(format!("프로필 '{}' 이 없어요", arg(args, actions::ITEM))),
                 };
             }
             actions::REFRESH => {
-                let reading = reload(self.config.clone(), self.adapters.clone(), hub.clone(), cx);
-                return run_job(hub, "다시 읽는 중", cx, async move |_| reading.await.map(|()| "다시 읽었어요".into()));
+                let work = || {
+                    let read = read_adapters();
+                    let result = read.as_ref().map(|_| "다시 읽었어요".to_string()).map_err(Clone::clone);
+                    (read, result)
+                };
+                return self.ask("다시 읽는 중".into(), work, cx);
             }
             CAPTURE => {
-                let adapters = self.adapters.borrow();
-                let Some(name) = netprofile::pick_adapter(&adapters, &self.config.default_adapter) else {
-                    return Outcome::fail("읽은 어댑터가 없어요");
+                let Some(name) = netprofile::pick_adapter(&self.adapters, &self.config.default_adapter) else {
+                    return Reply::fail("읽은 어댑터가 없어요");
                 };
-                let Some(adapter) = adapters.iter().find(|a| a.name == name) else { return Outcome::fail(format!("'{name}' 어댑터를 찾지 못했어요")) };
+                let Some(adapter) = self.adapters.iter().find(|a| a.name == name) else { return Reply::fail(format!("'{name}' 어댑터를 찾지 못했어요")) };
                 let id = netprofile::next_id(ids(&self.config).iter().map(String::as_str));
                 let label = if arg(args, "name").trim().is_empty() { format!("{name} 지금 설정") } else { arg(args, "name").trim().to_string() };
                 let p = netprofile::from_adapter(adapter, &id, &label);
-                drop(adapters);
                 self.config.profiles.push(p);
                 Ok(())
             }
@@ -286,15 +304,15 @@ impl DataSource for NetSource {
                 }
                 None => Err(format!("프로필 '{}' 이 없어요", arg(args, actions::ITEM))),
             },
-            _ => return Outcome::fail(format!("'{action}' 는 할 수 없는 일이에요")),
+            _ => return Reply::fail(format!("'{action}' 는 할 수 없는 일이에요")),
         };
         match result {
             Ok(()) => {
-                self.publish(hub, cx);
-                self.watch(hub, cx);
-                Outcome::done()
+                self.publish(cx);
+                self.watch(cx);
+                Reply::done()
             }
-            Err(e) => Outcome::fail(e),
+            Err(e) => Reply::fail(e),
         }
     }
 
@@ -302,13 +320,57 @@ impl DataSource for NetSource {
         serde_json::to_value(&self.config).ok()
     }
 
-    fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
+    fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         let mut next: Config = next_config(config, &self.config);
         if next.profiles.is_empty() {
             next.profiles = std::mem::take(&mut self.config.profiles);
         }
         self.config = next;
-        self.publish(hub, cx);
-        self.watch(hub, cx);
+        self.publish(cx);
+        self.watch(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use corathing_sdk::corathing_runtime::Status;
+    use serde_json::json;
+
+    use super::super::bench::{Bench, failed};
+    use super::*;
+
+    fn office() -> Json {
+        json!({ "id": "office", "name": "사무실", "address": "192.168.0.10", "mask": "255.255.255.0", "gateway": "192.168.0.1", "dns1": "8.8.8.8" })
+    }
+
+    #[test]
+    fn profiles_are_edited() {
+        let mut b = Bench::new(NetProfilesFactory, json!({ "profiles": [office()] }));
+        assert_eq!(b.actions(), ["apply", "capture", "refresh", "add", "update", "remove"]);
+        assert_eq!(b.run(actions::ADD, &[("name", "집")]), Status::Done(None));
+        assert_eq!(b.run(actions::DUPLICATE, &[("item", "office")]), Status::Done(None));
+        assert_eq!(b.titles(PROFILES), ["사무실", "집", "사무실 사본"]);
+        assert_eq!(b.run(actions::UPDATE, &[("item", "집"), (netprofile::NAME, "우리 집")]), Status::Done(None));
+        assert_eq!(b.run(actions::REMOVE, &[("item", "office")]), Status::Done(None));
+        assert_eq!(b.titles(PROFILES), ["우리 집", "사무실 사본"]);
+        assert!(failed(b.run(actions::REMOVE, &[("item", "office")])).contains("없어요"));
+        assert_eq!(b.config()["profiles"][0]["name"], "우리 집");
+        // 설정 창에서 어댑터만 고쳐도 프로필은 남는다.
+        b.0.reconfigure("ds1", &json!({ "default_adapter": "Wi-Fi" })).unwrap();
+        assert_eq!(b.titles(PROFILES).len(), 2);
+    }
+
+    /// 실제 PC 의 IP 를 바꾸지 않도록 윈도우에서는 돌리지 않는다.
+    #[cfg(not(windows))]
+    #[test]
+    fn applying_waits_for_an_answer() {
+        let mut b = Bench::new(NetProfilesFactory, json!({ "profiles": [office()] }));
+        b.wait(|b| b.state().status.is_some());
+        let (job, status) = b.start(actions::APPLY, &[("item", "office")]);
+        assert!(status.is_running());
+        assert_eq!(b.0.answer(job, true), Some(Status::Failed("IP 설정은 윈도우에서만 바꿀 수 있어요".into())));
+        assert_eq!(failed(b.finish(actions::REFRESH, &[])), "IP 설정은 윈도우에서만 읽고 바꿀 수 있어요");
+        // 15초마다 다시 읽는다.
+        assert_eq!(b.0.next_timer(), Some(Duration::from_secs(15)));
     }
 }

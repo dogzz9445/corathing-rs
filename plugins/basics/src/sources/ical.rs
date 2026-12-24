@@ -262,8 +262,8 @@ impl DataSourceFactory for IcalFactory {
         }
         Ok(config)
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(IcalSource { config: first_config(config), remote: Remote::default(), job: None }))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(IcalSource { config: first_config(config), remote: Remote::default(), job: None })
     }
 }
 

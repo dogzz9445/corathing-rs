@@ -1,7 +1,6 @@
-//! 데이터소스들이 함께 쓰는 것: 인자 꺼내기, 설정 읽기와 기본값, 연결 상태 바꾸기.
+//! 데이터소스들이 함께 쓰는 것: 인자 꺼내기, 설정 읽기와 기본값, 연결 상태.
 
-use corathing_sdk::live::{Args, Hub, Link, NEW_ITEM_NAME, Texts, Value, actions, texts};
-use gpui_kit::{App, Entity};
+use corathing_sdk::live::{Args, Link, NEW_ITEM_NAME, Texts, Value, actions, texts};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json};
@@ -69,11 +68,6 @@ pub fn first_config<T: DeserializeOwned>(config: &Json) -> T {
 /// 설정을 바꿀 때. 맞지 않는 칸은 지금 값을 그대로 둔다.
 pub fn next_config<T: DeserializeOwned + Serialize>(config: &Json, now: &T) -> T {
     read_config(config, &serde_json::to_value(now).unwrap_or_default())
-}
-
-/// 연결 상태를 바꾼다.
-pub fn set_link(hub: &Entity<Hub>, link: Link, cx: &mut App) {
-    hub.update(cx, |hub, cx| hub.set_link(link, cx));
 }
 
 pub fn link_up(note: String) -> Link {

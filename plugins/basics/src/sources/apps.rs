@@ -40,8 +40,8 @@ impl DataSourceFactory for AppsFactory {
     fn default_config(&self) -> Json {
         serde_json::to_value(AppsConfig::default()).unwrap_or_default()
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(AppsSource { config: first_config(config) }))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(AppsSource { config: first_config(config) })
     }
 }
 

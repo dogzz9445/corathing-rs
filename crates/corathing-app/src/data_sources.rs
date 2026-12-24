@@ -1,20 +1,19 @@
 //! 작업 공간의 데이터소스를 띄우고, 저장할 때 다시 모은다.
 //!
 //! 띄운 데이터소스는 SDK 의 전역 `live::Sources` 에 들어가고, 위젯은 거기서 id 로 찾는다.
-//! 새 방식의 데이터소스는 런타임에서 돌고, 여기서는 [`Keeper`] 로 띄우고 지우고 설정을 읽는다.
+//! 데이터소스는 런타임에서 돌고, 여기서는 [`Keeper`] 로 띄우고 지우고 설정을 읽는다.
 //! 종류를 모르는 데이터소스(플러그인이 빠짐)는 띄우지 않고 설정만 그대로 둔다.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use corathing_sdk::corathing_runtime::Source;
 use corathing_sdk::engine::{self, Keeper};
-use corathing_sdk::{Field, Registry, guard};
+use corathing_sdk::{Field, Registry, clock, guard};
 use corathing_sdk::corathing_core::datasource::{self, DataSourceDef, SOURCE_PREFIX};
 use corathing_sdk::corathing_core::secrets::Secrets;
 use corathing_sdk::corathing_core::workspace::Workspace;
-use corathing_sdk::live::{self, DataSource, Hub, Running, Sources};
+use corathing_sdk::live::{self, Hub, Running, Sources};
 use gpui_kit::{App, Entity, Global};
 use serde_json::Value as Json;
 
@@ -53,43 +52,27 @@ fn keeper(cx: &App) -> Rc<Keeper> {
     cx.global::<Runtime>().0.clone()
 }
 
-/// 만든 데이터소스.
-enum Made {
-    /// 화면 안에서 도는 예전 방식.
-    Here(Box<dyn DataSource>),
-    ForRuntime(Box<dyn Source>),
-}
-
-/// 비밀 값을 채우고 지금 모양으로 옮긴 설정으로 띄운다. 어느 하나라도 안 되면 파일에 있던 설정을 그대로 들고 있는다.
-fn try_start(def: &DataSourceDef, registry: &Registry, hub: &Entity<Hub>, cx: &mut App) -> Result<(Made, Saved), String> {
+/// 비밀 값을 채우고 지금 모양으로 옮긴 설정으로 만든다. 어느 하나라도 안 되면 파일에 있던 설정을 그대로 들고 있는다.
+fn try_start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Result<(Box<dyn Source>, Saved), String> {
     let factory = registry.find_source(&def.kind).ok_or_else(|| format!("'{}' 종류를 띄울 플러그인이 없어요", def.kind))?;
     let filled = cx.global_mut::<SecretStore>().0.fill(&def.id, &def.config);
     let version = factory.config_version();
     let config = datasource::upgrade(def.version, version, filled, |from, config| guard::catch(|| factory.migrate(from, config))?)?;
-    let made = match guard::catch(|| factory.source(&config)) {
-        Ok(Some(source)) => Ok(Made::ForRuntime(source)),
-        Ok(None) => guard::run(cx, |cx| factory.create(&config, hub.clone(), cx)).map(Made::Here),
-        Err(error) => Err(error),
-    };
-    let made = made.map_err(|_| "데이터소스를 띄우다 멈췄어요".to_string())?;
-    Ok((made, Saved { version, config }))
+    let source = guard::catch(|| factory.source(&config)).map_err(|_| "데이터소스를 띄우다 멈췄어요".to_string())?;
+    Ok((source, Saved { version, config }))
 }
 
 fn start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Running {
-    let hub = Hub::new(cx);
-    let (source, saved) = match try_start(def, registry, &hub, cx) {
-        Ok((Made::Here(source), saved)) => (Some(Rc::new(RefCell::new(source))), saved),
-        Ok((Made::ForRuntime(source), saved)) => {
+    let (hub, saved) = match try_start(def, registry, cx) {
+        Ok((source, saved)) => {
+            let hub = Hub::new(cx);
             keeper(cx).add(&def.id, source, hub.clone(), cx);
-            (None, saved)
+            (hub, saved)
         }
-        Err(problem) => {
-            hub.update(cx, |h, _| h.state.status = Some(problem));
-            (None, Saved { version: def.version, config: def.config.clone() })
-        }
+        Err(problem) => (Hub::unavailable(problem, cx), Saved { version: def.version, config: def.config.clone() }),
     };
     cx.default_global::<SavedConfigs>().0.insert(def.id.clone(), saved);
-    Running { id: def.id.clone(), kind: def.kind.clone(), name: def.name.clone(), hub, source }
+    Running { id: def.id.clone(), kind: def.kind.clone(), name: def.name.clone(), hub }
 }
 
 /// 처음 켤 때: 작업 공간의 데이터소스를 모두 띄운다.
@@ -105,7 +88,7 @@ pub fn start_all(ws: &Workspace, registry: Rc<Registry>, secrets: Secrets, cx: &
     live::bump_generation(cx);
 }
 
-/// 옛 값이 있거나 끝을 알리지 않은 일이 있는 데이터소스를 10초마다 다시 그리게 한다. 새 값이 오지 않아도 "3분 전" 은 바뀐다.
+/// 옛 값이 있는 데이터소스를 10초마다 다시 그리게 한다. 새 값이 오지 않아도 "3분 전" 은 바뀐다.
 /// 다른 데이터소스의 값을 지켜보는 데이터소스에도 그 값이 낡았다고 알린다.
 fn keep_ages_fresh(cx: &mut App) {
     cx.spawn(async move |cx| {
@@ -114,7 +97,8 @@ fn keep_ages_fresh(cx: &mut App) {
             cx.update(|cx| {
                 engine::pump(cx);
                 let hubs: Vec<Entity<Hub>> = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.hub.clone()).collect()).unwrap_or_default();
-                for hub in hubs.into_iter().filter(|h| h.read(cx).needs_redraw()).collect::<Vec<_>>() {
+                let now = clock::now_utc();
+                for hub in hubs.into_iter().filter(|h| h.read(cx).state.any_stale(now)).collect::<Vec<_>>() {
                     hub.update(cx, |_, cx| cx.notify());
                 }
             });
@@ -125,11 +109,7 @@ fn keep_ages_fresh(cx: &mut App) {
 
 /// 데이터소스가 내는 지금 설정(바뀐 값 포함). 내지 못하면 마지막으로 받은 것.
 fn current_config(r: &Running, cx: &App) -> Json {
-    let given = match &r.source {
-        Some(source) => guard::catch(|| source.try_borrow().ok()?.config()).ok().flatten(),
-        None => keeper(cx).config(&r.id, cx),
-    };
-    given.unwrap_or_else(|| cx.try_global::<SavedConfigs>().and_then(|s| s.0.get(&r.id)).map_or(Json::Null, |s| s.config.clone()))
+    keeper(cx).config(&r.id, cx).unwrap_or_else(|| cx.try_global::<SavedConfigs>().and_then(|s| s.0.get(&r.id)).map_or(Json::Null, |s| s.config.clone()))
 }
 
 /// 저장할 목록. 비밀 값은 자리만 남기고 따로 저장한다. 비밀 값을 저장하지 못했으면 그 까닭도 준다.
@@ -217,7 +197,7 @@ pub fn restart(id: &str, cx: &mut App) {
 
 fn restart_with(id: &str, config: &Json, cx: &mut App) {
     let Some((kind, hub)) = cx.try_global::<Sources>().and_then(|s| s.0.iter().find(|r| r.id == id)).map(|r| (r.kind.clone(), r.hub.clone())) else { return };
-    let source = registry(cx).and_then(|r| guard::catch(|| r.find_source(&kind)?.source(config)).ok().flatten());
+    let source = registry(cx).and_then(|r| guard::catch(|| Some(r.find_source(&kind)?.source(config))).ok().flatten());
     if let Some(source) = source {
         keeper(cx).add(id, source, hub, cx);
     }
@@ -263,25 +243,13 @@ pub fn set_config_value(id: &str, field: &Field, value: Json, cx: &mut App) -> O
         config = Json::Object(Default::default());
     }
     config[key] = value.clone();
-    let found = cx
-        .try_global::<Sources>()
-        .and_then(|s| s.0.iter().find(|r| r.id == id))
-        .map(|r| (r.hub.clone(), r.source.clone()));
-    if let Some((hub, source)) = found {
-        let changed = match source {
-            Some(source) => match source.try_borrow_mut() {
-                Ok(mut s) => guard::run(cx, |cx| s.reconfigure(&config, &hub, cx)),
-                Err(_) => Ok(()),
-            },
+    if live::hub(cx, id).is_some() {
+        if is_stopped(id, cx) {
             // 잘못된 설정 때문에 멈췄을 수 있어서, 멈춘 것은 새 설정으로 다시 켠다.
-            None if is_stopped(id, cx) => {
-                restart_with(id, &config, cx);
-                Ok(())
-            }
-            None if engine::runs(id, cx) => keeper(cx).reconfigure(id, &config, cx),
-            None => Ok(()),
-        };
-        if let Err(error) = changed {
+            restart_with(id, &config, cx);
+        } else if engine::runs(id, cx)
+            && let Err(error) = keeper(cx).reconfigure(id, &config, cx)
+        {
             return Some(format!("플러그인 오류로 설정을 바꾸지 못했어요: {error}"));
         }
         if let Some(saved) = cx.default_global::<SavedConfigs>().0.get_mut(id) {
@@ -311,14 +279,13 @@ pub fn described(cx: &App) -> Vec<(String, String, String)> {
 mod tests {
     use corathing_sdk::corathing_core::datasource::DataSourceDef;
     use corathing_sdk::corathing_runtime::{Cx, Reply};
-    use corathing_sdk::live::{Args, DataSourceFactory, Outcome, Value, actions, args_from_json};
+    use corathing_sdk::live::{Args, DataSourceFactory, Value, actions, args_from_json};
     use gpui_kit::TestAppContext;
     use serde_json::json;
 
     use super::*;
 
-    /// 같은 데이터소스를 새 방식과 예전 방식으로 하나씩. 어느 쪽이든 본체와 위젯에는 똑같이 보여야 한다.
-    struct Boxes(bool);
+    struct Boxes;
 
     struct Holder(Json);
 
@@ -344,29 +311,13 @@ mod tests {
         }
         fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
             self.0 = config.clone();
-            Source::start(self, cx);
-        }
-    }
-
-    impl DataSource for Holder {
-        fn invoke(&mut self, _action: &str, args: &Args, hub: &Entity<Hub>, cx: &mut App) -> Outcome {
-            let value = self.set(args);
-            hub.update(cx, |hub, cx| hub.publish_all([("n".to_string(), value)], cx));
-            Outcome::done()
-        }
-        fn config(&self) -> Option<Json> {
-            Some(self.0.clone())
-        }
-        fn reconfigure(&mut self, config: &Json, hub: &Entity<Hub>, cx: &mut App) {
-            self.0 = config.clone();
-            let value = Value::Number(self.0["n"].as_f64().expect("숫자가 아니다"));
-            hub.update(cx, |hub, cx| hub.publish_all([("n".to_string(), value)], cx));
+            self.start(cx);
         }
     }
 
     impl DataSourceFactory for Boxes {
         fn key(&self) -> &'static str {
-            if self.0 { "test.new" } else { "test.old" }
+            "test.box"
         }
         fn display_name(&self) -> &'static str {
             "상자"
@@ -377,13 +328,8 @@ mod tests {
         fn config_fields(&self) -> Vec<Field> {
             vec![Field::number("n", "수"), Field::text("note", "메모"), Field::secret("key", "열쇠")]
         }
-        fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-            self.0.then(|| Box::new(Holder(config.clone())) as Box<dyn Source>)
-        }
-        fn create(&self, config: &Json, hub: Entity<Hub>, cx: &mut App) -> Box<dyn DataSource> {
-            let mut holder = Holder(config.clone());
-            DataSource::reconfigure(&mut holder, config, &hub, cx);
-            Box::new(holder)
+        fn source(&self, config: &Json) -> Box<dyn Source> {
+            Box::new(Holder(config.clone()))
         }
     }
 
@@ -399,11 +345,10 @@ mod tests {
 
     fn open(cx: &mut App) {
         let mut registry = Registry::default();
-        registry.data_source(Boxes(true));
-        registry.data_source(Boxes(false));
+        registry.data_source(Boxes);
         let def = |id: &str, kind: &str| DataSourceDef { id: id.into(), kind: kind.into(), name: id.into(), version: 1, config: json!({ "n": 1.0 }) };
         let mut ws = Workspace::sample();
-        ws.data_sources = vec![def("ds1", "test.new"), def("ds2", "test.old"), def("ds3", "no.plugin")];
+        ws.data_sources = vec![def("ds1", "test.box"), def("ds2", "test.box"), def("ds3", "no.plugin")];
         start_all(&ws, Rc::new(registry), Secrets::new(None, Box::new(Plain)), cx);
     }
 
@@ -412,36 +357,31 @@ mod tests {
     }
 
     #[test]
-    fn both_kinds_of_sources_look_the_same() {
+    fn sources_start_change_and_save() {
         let cx = TestAppContext::single();
         cx.update(|cx| {
             open(cx);
             let (number, secret) = (Field::number("n", "수"), Field::secret("key", "열쇠"));
-            for id in ["ds1", "ds2"] {
-                assert_eq!(value(id, cx), Some(Value::Number(1.0)), "{id}");
-                assert_eq!(live::invoke(cx, id, actions::SET, &args_from_json(&json!({ "value": 2.0 }))).problem(), None);
-                assert_eq!(config(id, cx)["n"], 2.0, "{id}: 바뀐 값이 저장할 설정에 있다");
-                assert_eq!(set_config_value(id, &number, json!(3.0), cx), None);
-                assert_eq!(value(id, cx), Some(Value::Number(3.0)), "{id}");
-                assert_eq!(set_secret(id, &secret, json!("pw"), cx), None);
-                assert_eq!(config(id, cx)["key"], "pw", "{id}");
-                assert!(!is_stopped(id, cx));
-            }
+            assert_eq!(value("ds1", cx), Some(Value::Number(1.0)));
+            assert_eq!(live::invoke(cx, "ds1", actions::SET, &args_from_json(&json!({ "value": 2.0 }))).problem(), None);
+            assert_eq!(config("ds1", cx)["n"], 2.0, "바뀐 값이 저장할 설정에 있다");
+            assert_eq!(set_config_value("ds1", &number, json!(3.0), cx), None);
+            assert_eq!((value("ds1", cx), value("ds2", cx)), (Some(Value::Number(3.0)), Some(Value::Number(1.0))));
+            assert_eq!(set_secret("ds1", &secret, json!("pw"), cx), None);
+            assert_eq!(config("ds1", cx)["key"], "pw");
             // 종류를 모르는 것은 하지 못한다고 알리고 설정은 그대로 둔다.
             assert_eq!(live::invoke(cx, "ds3", actions::SET, &Args::new()).problem().unwrap(), "이 데이터소스를 띄울 플러그인이 없어요");
+            assert!(live::actions_of(cx, "ds3").is_empty());
+            assert!(live::hub(cx, "ds3").unwrap().read(cx).state.status.as_ref().unwrap().contains("no.plugin"));
             let (defs, _) = collect(cx);
-            for (def, slot) in defs.iter().zip(["ds1.key", "ds2.key"]) {
-                assert_eq!(def.config, json!({ "n": 3.0, "key": { "$secret": slot } }), "비밀 값은 자리만 남는다");
-            }
+            assert_eq!(defs[0].config, json!({ "n": 3.0, "key": { "$secret": "ds1.key" } }), "비밀 값은 자리만 남는다");
             assert_eq!(defs[2].config, json!({ "n": 1.0 }));
 
-            for kind in ["test.new", "test.old"] {
-                let id = &add(kind, cx).unwrap();
-                assert_eq!(value(id, cx), Some(Value::Number(1.0)));
-                remove(id, cx);
-                assert!(live::hub(cx, id).is_none());
-                assert_eq!(live::invoke(cx, id, actions::SET, &Args::new()).problem().unwrap(), format!("데이터소스 '{id}' 가 없어요"));
-            }
+            let id = &add("test.box", cx).unwrap();
+            assert_eq!(value(id, cx), Some(Value::Number(1.0)));
+            remove(id, cx);
+            assert!(live::hub(cx, id).is_none());
+            assert_eq!(live::invoke(cx, id, actions::SET, &Args::new()).problem().unwrap(), format!("데이터소스 '{id}' 가 없어요"));
         });
     }
 

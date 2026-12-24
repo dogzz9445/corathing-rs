@@ -1310,7 +1310,6 @@ dependencies = [
 name = "corathing-plugin-basics"
 version = "0.0.1"
 dependencies = [
- "async-channel",
  "chrono",
  "corathing-sdk",
  "gpui-kit",

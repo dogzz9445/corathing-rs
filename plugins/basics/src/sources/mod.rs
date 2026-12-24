@@ -17,98 +17,21 @@ pub mod variables;
 
 /// 런타임에서 도는 데이터소스를 창 없이 띄워 시험한다.
 #[cfg(test)]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, channel};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use corathing_sdk::corathing_runtime::{Command, Event, JobId, Now, Runtime, Status};
-    use corathing_sdk::live::{DataSourceFactory, LiveState, NEW_ITEM_NAME, Value, actions, args};
+    use corathing_sdk::corathing_runtime::Status;
+    use corathing_sdk::live::{NEW_ITEM_NAME, Value, actions};
     use serde_json::{Value as Json, json};
 
-    /// 시계는 가짜이고, 뒤에서 하는 읽기는 진짜 스레드에서 돈다.
-    struct Bench(Runtime, Clock);
-
-    struct Clock {
-        seconds: u64,
-        woken: Receiver<()>,
-        ended: Vec<(JobId, Status)>,
-    }
-
-    const START: i64 = 1_766_448_000;
-
-    impl Bench {
-        fn new(factory: impl DataSourceFactory, config: Json) -> Self {
-            let (wake, woken) = channel();
-            let wake = Mutex::new(wake);
-            let mut runtime = Runtime::new(Now { utc: START, elapsed: Duration::ZERO }, move || {
-                let _ = wake.lock().unwrap().send(());
-            });
-            runtime.add("ds1", factory.source(&config).expect("런타임에서 도는 종류"));
-            Bench(runtime, Clock { seconds: 0, woken, ended: Vec::new() })
-        }
-        /// 이만큼 지난 것으로 하고 처리한다.
-        fn pass(&mut self, seconds: u64) {
-            self.1.seconds += seconds;
-            self.0.pump(Now { utc: START + self.1.seconds as i64, elapsed: Duration::from_secs(self.1.seconds) });
-            for event in self.0.take_events() {
-                match event {
-                    Event::Finished { job, status, .. } => self.1.ended.push((job, status)),
-                    Event::Broken { error, .. } => panic!("데이터소스가 고장 났다: {error}"),
-                    _ => {}
-                }
-            }
-        }
-        /// 시계는 그대로 두고 뒤에서 온 소식을 `until` 이 될 때까지 처리한다.
-        fn wait(&mut self, until: impl Fn(&Bench) -> bool) {
-            self.pass(0);
-            while !until(self) {
-                self.1.woken.recv_timeout(Duration::from_secs(20)).expect("기다리던 소식이 오지 않는다");
-                self.pass(0);
-            }
-        }
-        /// 오래 걸리는 일을 시키고 끝날 때까지 기다린다.
-        fn finish(&mut self, action: &str, pairs: &[(&str, &str)]) -> Status {
-            let (job, status) = self.0.command(Command::new("ds1", action, args(pairs)));
-            assert!(status.is_running(), "{status:?}");
-            self.wait(|b| b.1.ended.iter().any(|(j, _)| *j == job));
-            self.1.ended.iter().find(|(j, _)| *j == job).unwrap().1.clone()
-        }
-        fn stale(&self, point: &str) -> bool {
-            self.state().stale_since(point, START + self.1.seconds as i64).is_some()
-        }
-        fn text(&self, point: &str) -> String {
-            self.value(point).map(|v| v.to_arg()).unwrap_or_default()
-        }
-        fn run(&mut self, action: &str, pairs: &[(&str, &str)]) -> Status {
-            self.0.command(Command::new("ds1", action, args(pairs))).1
-        }
-        fn state(&self) -> Arc<LiveState> {
-            self.0.snapshot("ds1").unwrap()
-        }
-        fn value(&self, point: &str) -> Option<Value> {
-            self.state().latest(point).cloned()
-        }
-        fn titles(&self, collection: &str) -> Vec<String> {
-            self.state().items(collection).iter().map(|i| i.title.clone()).collect()
-        }
-        fn actions(&self) -> Vec<String> {
-            self.0.actions("ds1").into_iter().map(|a| a.id).collect()
-        }
-        fn config(&self) -> Json {
-            self.0.config("ds1").unwrap()
-        }
-    }
-
-    fn failed(status: Status) -> String {
-        match status {
-            Status::Failed(problem) => problem,
-            other => panic!("실패해야 한다: {other:?}"),
-        }
-    }
+    use super::bench::{Bench, START, failed};
 
     const DONE: Status = Status::Done(None);
 

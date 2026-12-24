@@ -15,22 +15,21 @@ use gpui_kit::{App, Entity, Global, Task};
 use serde_json::Value as Json;
 
 use crate::clock;
-use crate::jobs::{Job, Outcome};
-use crate::live::{self, Hub};
+use crate::jobs::{Outcome, Progress};
+use crate::live::{self, Hub, Snapshot};
 
 /// 이 파일 밖에서는 이름을 부를 수 없어서 꺼낼 수도 없다.
 struct Engine {
     runtime: Runtime,
     begin: Instant,
     hubs: HashMap<String, Entity<Hub>>,
-    /// 끝나기를 기다리는 일. 시킨 쪽이 들고 있는 [`Outcome`] 을 바꾼다.
-    jobs: HashMap<JobId, Job>,
+    /// 끝나기를 기다리는 일. 시킨 쪽이 들고 있는 [`Outcome`] 이 같이 바뀐다.
+    jobs: HashMap<JobId, (Progress, Entity<Hub>)>,
     /// 맞춰 둔 알람: 울릴 때와 기다리는 일.
     alarm: Option<(Duration, Task<()>)>,
 }
 
 impl Global for Engine {}
-
 
 /// 데이터소스를 띄우고 지우고 설정을 읽는 권한.
 pub struct Keeper(());
@@ -100,11 +99,10 @@ pub(crate) fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> Outco
         Status::Done(message) => Outcome::Done(message),
         Status::Failed(problem) => Outcome::Failed(problem),
         Status::Running(note) => {
-            let hub = cx.global::<Engine>().hubs[id].clone();
-            let progress = hub.update(cx, |hub, cx| hub.start_job(note, cx));
-            let outcome = progress.outcome();
-            cx.global_mut::<Engine>().jobs.insert(job, progress);
-            outcome
+            let progress = Progress::new(note);
+            let engine = cx.global_mut::<Engine>();
+            engine.jobs.insert(job, (progress.clone(), engine.hubs[id].clone()));
+            Outcome::Started(progress)
         }
         Status::Cancelled => Outcome::done(),
     };
@@ -114,11 +112,8 @@ pub(crate) fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> Outco
 
 /// 물음에 답한다. 하겠다고 했으면 시킨 쪽에는 이제 하는 중으로 보인다.
 pub(crate) fn answer(job: JobId, yes: bool, cx: &mut App) {
-    if let Some(Status::Running(note)) = enter(cx, |runtime| runtime.answer(job, yes))
-        && let Some(progress) = cx.global_mut::<Engine>().jobs.remove(&job)
-    {
-        progress.renote(note, cx);
-        cx.global_mut::<Engine>().jobs.insert(job, progress);
+    if let Some(status @ Status::Running(_)) = enter(cx, |runtime| runtime.answer(job, yes)) {
+        show(cx.global::<Engine>().jobs.get(&job).cloned(), status, cx);
     }
     deliver(cx);
 }
@@ -148,21 +143,27 @@ fn deliver(cx: &mut App) {
                 let engine = cx.global::<Engine>();
                 let (Some(hub), Some(state)) = (engine.hubs.get(&source).cloned(), engine.runtime.snapshot(&source)) else { continue };
                 hub.update(cx, |hub, cx| {
-                    hub.state = state.into();
+                    hub.state = Snapshot::new(state);
                     cx.notify();
                 });
             }
-            Event::Ask { job, text, .. } => live::ask(text, live::Asked::Runtime(job), cx),
+            Event::Ask { job, text, .. } => live::ask(text, job, cx),
             Event::Finished { job, status, .. } => {
                 // 답하기 전에 데이터소스가 없어지거나 멈췄으면 물음도 거둔다.
                 live::withdraw(job, cx);
-                if let Some(progress) = cx.global_mut::<Engine>().jobs.remove(&job) {
-                    progress.end(status, cx);
-                }
+                show(cx.global_mut::<Engine>().jobs.remove(&job), status, cx);
             }
             // 멈춘 까닭은 상태의 연결 자리에 있어서 화면에 보인다.
             Event::Broken { .. } => {}
         }
+    }
+}
+
+/// 시킨 쪽이 들고 있는 상태를 바꾸고, 지켜보는 위젯이 다시 그리게 한다.
+fn show(job: Option<(Progress, Entity<Hub>)>, status: Status, cx: &mut App) {
+    if let Some((progress, hub)) = job {
+        progress.set(status);
+        hub.update(cx, |_, cx| cx.notify());
     }
 }
 
@@ -266,7 +267,7 @@ mod tests {
             let hub = Hub::new(cx);
             cx.observe(&hub, move |_, _| count.set(count.get() + 1)).detach();
             keeper.add("ds1", Box::new(Lamp::default()), hub.clone(), cx);
-            cx.set_global(Sources(vec![Running { id: "ds1".into(), kind: "test.lamp".into(), name: "등".into(), hub, source: None }]));
+            cx.set_global(Sources(vec![Running { id: "ds1".into(), kind: "test.lamp".into(), name: "등".into(), hub }]));
             keeper
         });
         cx.run_until_parked();

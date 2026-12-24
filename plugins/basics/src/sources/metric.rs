@@ -86,8 +86,8 @@ impl DataSourceFactory for MetricFactory {
             Field::number("history", "그래프에 남길 개수"),
         ]
     }
-    fn source(&self, config: &Json) -> Option<Box<dyn Source>> {
-        Some(Box::new(MetricSource { config: first_config(config), job: None }))
+    fn source(&self, config: &Json) -> Box<dyn Source> {
+        Box::new(MetricSource { config: first_config(config), job: None })
     }
 }
 

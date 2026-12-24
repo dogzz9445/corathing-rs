@@ -16,63 +16,40 @@ pub(super) enum Cmd {
 
 pub(super) enum Event {
     Connected,
-    Failed(String),
     Event(Json),
     Response { id: String, kind: String, tag: String, result: Result<Json, String> },
 }
 
-/// 웹소켓 스레드. 연결부터 끝날 때까지.
-pub(super) fn worker(config: ObsConfig, cmds: mpsc::Receiver<Cmd>, events: async_channel::Sender<Event>) {
-    let send = |e: Event| events.send_blocking(e).is_ok();
+/// 연결부터 끝날 때까지. 보낼 쪽(`cmds`)을 버리면 닫고 끝난다. 끊겼으면 그 까닭을 돌려준다.
+pub(super) fn worker(config: &ObsConfig, cmds: &mpsc::Receiver<Cmd>, send: &dyn Fn(Event)) -> Result<(), String> {
     let timeout = Duration::from_secs(config.connect_timeout_seconds.clamp(1, 60));
-    let mut socket = match WebSocket::connect(config.host.trim(), config.port, obs::SUB_PROTOCOL, timeout) {
-        Ok(s) => s,
-        Err(e) => {
-            send(Event::Failed(format!("{}:{}: {e}", config.host, config.port)));
-            return;
-        }
-    };
+    let mut socket = WebSocket::connect(config.host.trim(), config.port, obs::SUB_PROTOCOL, timeout)
+        .map_err(|e| format!("{}:{}: {e}", config.host, config.port))?;
     // Hello → Identify → Identified
     let mut identified = false;
     let started = std::time::Instant::now();
     while !identified {
         if started.elapsed() > timeout {
-            send(Event::Failed("OBS 가 답하지 않아요".into()));
-            return;
+            return Err("OBS 가 답하지 않아요".into());
         }
-        match socket.recv(Duration::from_millis(200)) {
-            Ok(Some(WsMessage::Text(text))) => match obs::parse(&text) {
+        match socket.recv(Duration::from_millis(200))? {
+            Some(WsMessage::Text(text)) => match obs::parse(&text) {
                 Some((obs::HELLO, hello)) => match obs::identify(&hello, &config.password) {
-                    Ok(message) => {
-                        if let Err(e) = socket.send(&message.to_string()) {
-                            send(Event::Failed(e));
-                            return;
-                        }
-                    }
+                    Ok(message) => socket.send(&message.to_string())?,
                     Err(e) => {
-                        send(Event::Failed(e));
                         socket.close();
-                        return;
+                        return Err(e);
                     }
                 },
                 Some((obs::IDENTIFIED, _)) => identified = true,
                 _ => {}
             },
-            Ok(Some(WsMessage::Closed(code, reason))) => {
-                send(Event::Failed(if code == obs::AUTH_FAILED_CLOSE { "OBS 비밀번호가 맞지 않아요".into() } else { format!("OBS 가 연결을 닫았어요 ({code} {reason})") }));
-                return;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send(Event::Failed(e));
-                return;
-            }
+            Some(WsMessage::Closed(code, _)) if code == obs::AUTH_FAILED_CLOSE => return Err("OBS 비밀번호가 맞지 않아요".into()),
+            Some(WsMessage::Closed(code, reason)) => return Err(closed(code, &reason)),
+            None => {}
         }
     }
-    if !send(Event::Connected) {
-        socket.close();
-        return;
-    }
+    send(Event::Connected);
     let mut pending: HashMap<String, (String, String)> = HashMap::new();
     loop {
         loop {
@@ -80,46 +57,32 @@ pub(super) fn worker(config: ObsConfig, cmds: mpsc::Receiver<Cmd>, events: async
                 Ok(Cmd::Request { id, kind, data, tag }) => {
                     let message = obs::request(&kind, &id, data);
                     pending.insert(id, (kind, tag));
-                    if let Err(e) = socket.send(&message.to_string()) {
-                        send(Event::Failed(e));
-                        return;
-                    }
+                    socket.send(&message.to_string())?;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     socket.close();
-                    return;
+                    return Ok(());
                 }
             }
         }
-        match socket.recv(Duration::from_millis(50)) {
-            Ok(Some(WsMessage::Text(text))) => match obs::parse(&text) {
-                Some((obs::EVENT, d)) => {
-                    if !send(Event::Event(d)) {
-                        socket.close();
-                        return;
-                    }
-                }
+        match socket.recv(Duration::from_millis(50))? {
+            Some(WsMessage::Text(text)) => match obs::parse(&text) {
+                Some((obs::EVENT, d)) => send(Event::Event(d)),
                 Some((obs::RESPONSE, d)) => {
                     let id = d.get("requestId").and_then(Json::as_str).unwrap_or("").to_string();
                     let (kind, tag) = pending.remove(&id).unwrap_or_default();
                     let result = obs::check(&d).map(|_| d.get("responseData").cloned().unwrap_or(Json::Null));
-                    if !send(Event::Response { id, kind, tag, result }) {
-                        socket.close();
-                        return;
-                    }
+                    send(Event::Response { id, kind, tag, result });
                 }
                 _ => {}
             },
-            Ok(Some(WsMessage::Closed(code, reason))) => {
-                send(Event::Failed(format!("OBS 가 연결을 닫았어요 ({code} {reason})")));
-                return;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send(Event::Failed(e));
-                return;
-            }
+            Some(WsMessage::Closed(code, reason)) => return Err(closed(code, &reason)),
+            None => {}
         }
     }
+}
+
+fn closed(code: impl std::fmt::Display, reason: &str) -> String {
+    format!("OBS 가 연결을 닫았어요 ({code} {reason})")
 }
