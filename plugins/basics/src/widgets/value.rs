@@ -1,13 +1,21 @@
 //! 값 타일 위젯: 데이터소스의 값 하나를 크게, 주의·위험 색과 작은 그래프와 함께 (C# 판 ValueTile).
+//! 다른 데이터소스의 값을 셋까지 아래에 작게 더할 수 있다.
 
 use corathing_sdk::live::{self, Binding};
 use corathing_sdk::{Field, PointFilter, WidgetFactory, WidgetInstance};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, Context, Hsla, SharedString, Window, div};
 use serde_json::Value as Json;
 
-use super::common::{binding_note, flag, note_el, number, sparkline, text, watch};
+use super::common::{binding_note, flag, note_el, number, sparkline, text, watch, with_age};
+
+/// 아래에 작게 더하는 값: (데이터소스 칸의 id, 이름, 값 칸의 id, 이름).
+const MORE: [(&str, &str, &str, &str); 3] = [
+    ("source2", "둘째 데이터소스", "point2", "둘째 값"),
+    ("source3", "셋째 데이터소스", "point3", "셋째 값"),
+    ("source4", "넷째 데이터소스", "point4", "넷째 값"),
+];
 
 pub struct ValueFactory;
 
@@ -22,7 +30,7 @@ impl WidgetFactory for ValueFactory {
         (220, 120)
     }
     fn options(&self) -> Vec<Field> {
-        vec![
+        let mut fields = vec![
             Field::text("label", "이름 (비우면 값 이름)"),
             Field::source("데이터소스", &[]),
             Field::point("point", "보여 줄 값", PointFilter::Any),
@@ -31,14 +39,24 @@ impl WidgetFactory for ValueFactory {
             Field::number("critical", "위험 기준"),
             Field::boolean("below", "기준보다 낮을 때 알리기"),
             Field::boolean("graph", "그래프 보이기"),
-        ]
+        ];
+        for (source, source_name, point, point_name) in MORE {
+            fields.push(Field::source(source_name, &[]).named(source));
+            fields.push(Field::point(point, point_name, PointFilter::Any).of(source));
+        }
+        fields
     }
     fn create(&self, state: &Json, _window: &mut Window, cx: &mut App) -> WidgetInstance {
         let binding = Binding::from_state(state, cx);
+        let more = MORE.iter().filter_map(|(source, _, point, _)| Some((Binding::from_field(state, source, cx)?, text(state, point).unwrap_or_default())));
+        let more: Vec<(Binding, String)> = more.collect();
         let state = state.clone();
         let view = cx.new(|cx| {
             watch(&binding, cx);
-            ValueWidget { binding, state }
+            for (binding, _) in &more {
+                watch(&Some(binding.clone()), cx);
+            }
+            ValueWidget { binding, more, state }
         });
         WidgetInstance::new(view)
     }
@@ -46,7 +64,30 @@ impl WidgetFactory for ValueFactory {
 
 struct ValueWidget {
     binding: Option<Binding>,
+    /// 아래에 작게 더한 값들: 붙은 데이터소스와 값의 id.
+    more: Vec<(Binding, String)>,
     state: Json,
+}
+
+impl ValueWidget {
+    /// 더한 값 한 줄씩: "데이터소스 · 값 이름" 과 값. 옛 값은 흐리게 두고 언제 것인지 붙인다.
+    fn more_rows(&self, decimals: Option<usize>, accent: Hsla, muted: Hsla, cx: &App) -> Vec<AnyElement> {
+        let rows = self.more.iter().map(|(binding, point)| {
+            if let Some(note) = binding_note(&Some(binding.clone()), Some(point), "값") {
+                return div().text_xs().text_color(muted).truncate().child(note).into_any_element();
+            }
+            let info = binding.point(point, cx);
+            let (name, unit) = info.map_or_else(|| (point.clone(), None), |p| (p.name, p.unit));
+            let source = live::name(cx, &binding.source).unwrap_or_else(|| binding.source.clone());
+            let stale = binding.stale_note(point, cx);
+            let color = if stale.is_some() { muted.opacity(0.7) } else { accent };
+            let shown = live::format(binding.latest(point, cx).as_ref(), unit.as_deref(), decimals);
+            let label = div().min_w_0().truncate().text_xs().text_color(muted).child(format!("{source} · {name}"));
+            let value = div().flex_none().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(color).child(with_age(shown, stale));
+            div().flex().items_center().justify_between().gap_2().text_sm().child(label).child(value).into_any_element()
+        });
+        rows.collect()
+    }
 }
 
 /// 0: 보통, 1: 주의, 2: 위험.
@@ -93,6 +134,7 @@ impl Render for ValueWidget {
             _ => accent,
         };
         let error = reading.as_ref().and_then(|r| r.problem.clone());
+        let more = self.more_rows(decimals, accent, muted, cx);
         let max_hint = info.as_ref().and_then(|p| p.max);
         div()
             .size_full()
@@ -104,6 +146,7 @@ impl Render for ValueWidget {
             .child(div().text_3xl().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(color).child(shown))
             .children(error.map(|e| div().text_xs().text_color(danger).truncate().child(e)))
             .children(note_el(note, muted))
+            .children(more)
             .when(flag(&self.state, "graph", true) && history.len() > 1, |d| d.child(sparkline(&history, max_hint, color, 26.0)))
     }
 }
@@ -111,6 +154,16 @@ impl Render for ValueWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_added_value_has_its_own_source() {
+        let fields = ValueFactory.options();
+        assert_eq!(corathing_sdk::corathing_core::field::problems(&fields), Vec::<String>::new());
+        for (source, _, point, _) in MORE {
+            let field = fields.iter().find(|f| f.id == point).unwrap();
+            assert_eq!(field.follows(), Some(source));
+        }
+    }
 
     #[test]
     fn levels_follow_direction() {
