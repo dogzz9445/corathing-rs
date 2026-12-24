@@ -1,5 +1,6 @@
 # 윈도우에서 창을 실제로 눌러 본다: 기본 제목줄이 없는지, × 가 트레이로 보내는지, 다시 열리는지,
-# 끌어 옮기기·최대화·크기 조절이 되는지, 트레이 메뉴의 끝내기로 꺼지는지.
+# 끌어 옮기기·최대화·크기 조절이 되는지, 트레이 메뉴의 끝내기로 꺼지는지, 전역 단축키가 듣는지,
+# 적자마자 끝내도 남는지.
 #   pwsh scripts/windows-window-check.ps1 <corathing.exe> <캡처 폴더>
 param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = "Stop"
@@ -22,6 +23,16 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint f, UIntPtr e);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+  // 이 프로세스가 화면에 보이고 있는 창의 수
+  public static int Visible(uint pid) {
+    int n = 0;
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) n++; return true; }, IntPtr.Zero);
+    return n;
+  }
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -58,6 +69,12 @@ function Move-To($x, $y) {
 function Press { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 function Release { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
 function Click($x, $y) { Move-To $x $y; Press; Start-Sleep -Milliseconds 60; Release }
+# 키를 차례로 누르고 거꾸로 뗀다 (가상 키 번호)
+function Chord([byte[]]$keys) {
+  foreach ($k in $keys) { [W]::keybd_event($k, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+  [array]::Reverse($keys)
+  foreach ($k in $keys) { [W]::keybd_event($k, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+}
 function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
   Move-To $x $y; Press; Start-Sleep -Milliseconds 150
   for ($i = 1; $i -le 10; $i++) { Move-To ($x + [int]($dx * $i / 10)) ($y + [int]($dy * $i / 10)) }
@@ -173,10 +190,42 @@ try {
   $after = Rect $main
   Check "다시 켜면 같은 자리 ($($before.Left),$($before.Top),$($before.Right),$($before.Bottom) → $($after.Left),$($after.Top),$($after.Right),$($after.Bottom))" `
     ($before.Left -eq $after.Left -and $before.Top -eq $after.Top -and $before.Right -eq $after.Right -and $before.Bottom -eq $after.Bottom)
-  $app.Kill(); $app.WaitForExit()
+
+  # 전역 단축키 (처음 값: Ctrl+Alt+C 는 본 창, Ctrl+Alt+Space 는 빠른 실행 바)
+  $c = Client $main
+  Click ($c.Right - 20) ($c.Top + 20)
+  Wait-For { -not [W]::IsWindowVisible($main) } 5 | Out-Null
+  Chord 0x11, 0x12, 0x43
+  Check "Ctrl+Alt+C 가 감춘 창을 다시 보인다" (Wait-For { [W]::IsWindowVisible($main) } 5)
+  Start-Sleep 1
+  $windows = [W]::Visible($app.Id)
+  Chord 0x11, 0x12, 0x20
+  Check "Ctrl+Alt+Space 가 빠른 실행 바를 띄운다" (Wait-For { [W]::Visible($app.Id) -gt $windows } 5)
+  Start-Sleep 1
+  Shot "7-quick-bar"
+  $c = Client $main
+  Click ($c.Right - 15) ($c.Bottom - 25)
+  Check "다른 곳을 누르면 빠른 실행 바가 닫힌다" (Wait-For { [W]::Visible($app.Id) -eq $windows } 5)
+
+  # 메모에 적고 2초마다 하는 저장이 돌기 전에 끝낸다. 그 사이 저장이 돌았으면 새 말로 다시 적는다.
+  $file = Join-Path $env:CORATHING_HOME "workspace.json"
+  $tray = [W]::FindWindowW("tray_icon_app", [NullString]::Value)
+  Click ($c.Left + 108) ($c.Top + 180)
+  Start-Sleep 1
+  for ($try = 1; $try -le 5; $try++) {
+    $word = "lastword$try"
+    [System.Windows.Forms.SendKeys]::SendWait($word)
+    Start-Sleep -Milliseconds 300
+    $unsaved = -not (Get-Content $file -Raw).Contains($word)
+    if ($unsaved) { break }
+  }
+  [W]::PostMessageW($tray, 0x111, [IntPtr]1003, [IntPtr]::Zero) | Out-Null
+  $quit = $app.WaitForExit(10000)
+  Check "저장이 돌기 전에 끝내기를 눌렀다 ($try 번째)" ($quit -and $unsaved)
+  Check "끝내기 직전에 적은 메모가 남는다" ((Get-Content $file -Raw).Contains($word))
+  if (-not $quit) { $app.Kill(); $app.WaitForExit() }
 
   # 화면 채우기: 보이는 부분이 작업 영역에 꼭 맞는지
-  $file = Join-Path $env:CORATHING_HOME "workspace.json"
   $ws = Get-Content $file -Raw | ConvertFrom-Json
   $ws.settings.window.placement = "fill"
   $ws | ConvertTo-Json -Depth 100 | Set-Content $file
@@ -187,7 +236,7 @@ try {
   $c = Client $main
   Check "화면 채우기 ($($c.Left),$($c.Top),$($c.Right),$($c.Bottom) / 작업 영역 $area)" `
     ($c.Left -eq $area.Left -and $c.Top -eq $area.Top -and $c.Right -eq $area.Right -and $c.Bottom -eq $area.Bottom)
-  Shot "7-fill"
+  Shot "8-fill"
 } finally {
   if (-not $app.HasExited) { $app.Kill() }
   "앱이 남긴 오류:"; Get-Content $log
