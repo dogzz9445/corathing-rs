@@ -180,6 +180,8 @@ struct CardOptions<'a> {
     /// 카드 번호 (자리가 아니라 `Slot::id`).
     id: u64,
     state: &'a Json,
+    /// 위젯을 새로 만들 때의 상태. 고른 적 없는 칸은 이 값으로 보인다.
+    defaults: &'a Json,
     /// 카드의 설정 칸 모두.
     fields: &'a [Field],
 }
@@ -187,6 +189,12 @@ struct CardOptions<'a> {
 impl CardOptions<'_> {
     fn get(&self, key: &str) -> &str {
         self.state.get(key).and_then(Json::as_str).unwrap_or("")
+    }
+
+    /// 고르기 칸에서 `value` 가 지금 고른 것인가. 고른 적이 없으면 처음 값으로 본다.
+    fn is_picked(&self, key: &str, value: &Json) -> bool {
+        let now = self.state.get(key).or_else(|| self.defaults.get(key)).unwrap_or(&Json::Null);
+        now == value || (*value == Json::Bool(false) && *now != Json::Bool(true))
     }
 
     /// 누르면 설정 한 칸을 `value` 로 바꾸는 칩.
@@ -208,9 +216,7 @@ impl CardOptions<'_> {
         let key = field.id.as_str();
         match &field.kind {
             FieldKind::Boolean | FieldKind::Choice { .. } => {
-                let now = self.state.get(key).unwrap_or(&Json::Null);
-                let is_on = |value: &Json| now == value || (*value == Json::Bool(false) && *now != Json::Bool(true));
-                field.fixed_choices().into_iter().map(|(value, name)| self.pick(key, value.clone(), name, is_on(&value), p, cx)).collect()
+                field.fixed_choices().into_iter().map(|(value, name)| self.pick(key, value.clone(), name, self.is_picked(key, &value), p, cx)).collect()
             }
             FieldKind::Source { .. } => self.source_chips(field, p, cx),
             FieldKind::Point { .. } => self.picked_chips(field, "고를 수 있는 값이 없어요", p, cx),
@@ -273,7 +279,8 @@ impl WorkspaceView {
         let factory = self.registry.find(&placement.widget);
         let kind_name = factory.map(|f| f.display_name()).unwrap_or(&placement.widget);
         let fields = factory.map(|f| f.options()).unwrap_or_default();
-        let card = CardOptions { id, state: &placement.state, fields: &fields };
+        let defaults = factory.map(|f| f.default_state()).unwrap_or_default();
+        let card = CardOptions { id, state: &placement.state, defaults: &defaults, fields: &fields };
 
         let mut body: Vec<AnyElement> = Vec::new();
         if let Some(title) = &self.title_input {
@@ -334,6 +341,7 @@ impl WorkspaceView {
 mod tests {
     use super::*;
     use corathing_sdk::PointFilter;
+    use serde_json::json;
 
     #[test]
     fn changing_the_source_clears_everything_below_it() {
@@ -362,5 +370,18 @@ mod tests {
         let hidden = |picked: &[&str]| fields.iter().filter(|f| waits_for_source(f, &fields, &|key| !picked.contains(&key))).map(|f| f.id.as_str()).collect::<Vec<_>>();
         assert_eq!(hidden(&[]), ["point2"]);
         assert!(hidden(&["source2"]).is_empty());
+    }
+
+    #[test]
+    fn a_switch_nobody_touched_shows_how_it_starts() {
+        let (yes, no) = (Json::Bool(true), Json::Bool(false));
+        let defaults = json!({ "graph": true, "below": false });
+        let shown = |state: Json| {
+            let card = CardOptions { id: 1, state: &state, defaults: &defaults, fields: &[] };
+            ["graph", "below", "unknown"].map(|key| (card.is_picked(key, &yes), card.is_picked(key, &no)))
+        };
+        let (on, off) = ((true, false), (false, true));
+        assert_eq!(shown(Json::Null), [on, off, off]);
+        assert_eq!(shown(json!({ "graph": false, "below": true })), [off, on, off]);
     }
 }

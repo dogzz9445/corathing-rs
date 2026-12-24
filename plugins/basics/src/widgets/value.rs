@@ -29,6 +29,9 @@ impl WidgetFactory for ValueFactory {
     fn default_size(&self) -> (u32, u32) {
         (220, 120)
     }
+    fn default_state(&self) -> Json {
+        serde_json::json!({ "below": false, "graph": true })
+    }
     fn options(&self) -> Vec<Field> {
         let mut fields = vec![
             Field::text("label", "이름 (비우면 값 이름)"),
