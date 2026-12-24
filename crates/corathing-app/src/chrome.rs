@@ -74,11 +74,7 @@ pub fn main_buttons(window: &Window, cx: &App) -> Div {
             window.minimize_window()
         }))
         .child(on_press(button("window-max", max_icon, WindowControlArea::Max, cx), |window, _| window.zoom_window()))
-        .child(on_press(button("window-close", IconName::WindowClose, WindowControlArea::Close, cx), |window, cx| {
-            if crate::desktop::close_main(window, cx) {
-                window.remove_window();
-            }
-        }))
+        .child(on_press(button("window-close", IconName::WindowClose, WindowControlArea::Close, cx), crate::desktop::close_main))
 }
 
 /// 설정창·데이터소스 창 맨 위 줄: 제목, 알림 한 줄, 닫기. 이 창들은 닫으면 그냥 닫힌다.

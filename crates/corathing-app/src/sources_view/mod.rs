@@ -70,7 +70,7 @@ pub struct SourcesView {
     replacing: Option<String>,
     /// 값 하나를 받는 액션(보내기 등)의 입력칸.
     action_inputs: Vec<(String, Entity<InputState>)>,
-    /// 설정 글자를 고치면 잠깐 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게).
+    /// 설정 글자를 고치면 잠깐 기다렸다가 넣는다 (치는 동안 다시 연결하지 않게). 고친 칸은 `data_sources` 가 들고 있다.
     pending: Option<gpui_kit::Task<()>>,
     scroll: gpui_kit::ScrollHandle,
     rows: Vec<ItemRow>,
@@ -98,6 +98,10 @@ impl SourcesView {
     fn new(select: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::chrome::soften_border(window, cx);
         crate::confirm::watch(cx);
+        cx.on_release(|_, cx| {
+            data_sources::apply_waiting(cx);
+        })
+        .detach();
         let mut this = Self {
             selected: None,
             name: None,
@@ -123,11 +127,13 @@ impl SourcesView {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = None;
+        let problem = data_sources::apply_waiting(cx);
         if self.selected.as_deref() != Some(id.as_str()) {
             self.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
         }
         self.selected = Some(id.clone());
-        self.message = None;
+        self.message = problem.map(Into::into);
         self.outcome = None;
         self.action_form = None;
         self.picking = None;
@@ -165,11 +171,11 @@ impl SourcesView {
             cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _w, cx| {
                 if let InputEvent::Change = event {
                     let Some(value) = field.parse(&input.read(cx).value()) else { return };
-                    let (sid, field) = (sid.clone(), field.clone());
+                    data_sources::put_off(&sid, &field, value, cx);
                     this.pending = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
                         let _ = this.update(cx, |this, cx| {
-                            this.message = data_sources::set_config_value(&sid, &field, value, cx).map(Into::into);
+                            this.message = data_sources::apply_waiting(cx).map(Into::into);
                             cx.notify();
                         });
                     }));
@@ -380,5 +386,62 @@ impl SourcesView {
         }
         self.message = Some("지웠어요. 이 데이터소스를 쓰던 카드와 계산은 다시 골라 주세요.".into());
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use serde_json::json;
+
+    use super::*;
+
+    fn open_view(cx: &mut TestAppContext) -> (Entity<SourcesView>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        cx.update(data_sources::tests::open);
+        cx.add_window_view(|window, cx| SourcesView::new(Some("ds1".into()), window, cx))
+    }
+
+    /// 설정 칸 하나에 글자를 친다.
+    fn type_in(view: &Entity<SourcesView>, key: &str, text: &str, cx: &mut VisualTestContext) {
+        let input = view.read_with(cx, |view, _| view.config.iter().find(|(k, _)| k == key).unwrap().1.clone());
+        input.update_in(cx, |input, window, cx| {
+            input.set_value(text.to_string(), window, cx);
+            cx.emit(InputEvent::Change);
+        });
+    }
+
+    fn pass(milliseconds: u64, cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_millis(milliseconds));
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn two_settings_changed_in_a_row_are_both_kept() {
+        let mut cx = TestAppContext::single();
+        let (view, cx) = open_view(&mut cx);
+        type_in(&view, "n", "5", cx);
+        pass(300, cx);
+        type_in(&view, "note", "메모", cx);
+        pass(300, cx);
+        assert_eq!(cx.update(|_, cx| data_sources::config("ds1", cx)), json!({ "n": 1.0 }), "치는 동안에는 넣지 않는다");
+        pass(500, cx);
+        assert_eq!(cx.update(|_, cx| data_sources::config("ds1", cx)), json!({ "n": 5, "note": "메모" }));
+    }
+
+    #[test]
+    fn a_setting_is_kept_when_the_window_closes_or_shows_another_source() {
+        let mut cx = TestAppContext::single();
+        let (view, cx) = open_view(&mut cx);
+        type_in(&view, "n", "5", cx);
+        view.update_in(cx, |view, window, cx| view.select("ds2".into(), window, cx));
+        type_in(&view, "n", "6", cx);
+        cx.update(|window, _| window.remove_window());
+        drop(view);
+        cx.run_until_parked();
+        let config = |id: &str, cx: &mut VisualTestContext| cx.cx.update(|cx| data_sources::config(id, cx)["n"].clone());
+        assert_eq!((config("ds1", cx), config("ds2", cx)), (json!(5), json!(6)));
     }
 }
