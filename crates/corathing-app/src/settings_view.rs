@@ -333,7 +333,11 @@ impl SettingsView {
                 .on_click(cx.listener(move |this, checked: &bool, _w, cx| this.set_plugin(&id, *checked, cx)))
                 .into_any_element()
         };
-        let about = std::iter::once(report.id.clone()).chain(counts).collect::<Vec<_>>().join(" · ");
+        let info = plugins.info(report);
+        let version = info.map_or("버전 정보 없음".into(), |i| i.version.clone());
+        let authors = info.map(|i| i.authors.join(", ")).filter(|a| !a.is_empty());
+        let about = authors.into_iter().chain([report.id.clone()]).chain(counts).collect::<Vec<_>>().join(" · ");
+        let description = info.map(|i| i.description.clone()).filter(|d| !d.is_empty());
         div()
             .flex()
             .items_center()
@@ -351,9 +355,11 @@ impl SettingsView {
                             .items_center()
                             .gap_2()
                             .child(div().text_sm().child(name))
+                            .child(div().text_xs().text_color(p.muted).child(version))
                             .child(div().text_xs().text_color(color).child(now))
                             .children(next.map(|text| div().text_xs().text_color(p.warning).child(text))),
                     )
+                    .children(description.map(|text| div().text_xs().child(text)))
                     .child(div().text_xs().text_color(p.muted).child(about))
                     .children(report.trouble().map(|text| div().text_xs().text_color(p.warning).child(text))),
             )

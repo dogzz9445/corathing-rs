@@ -282,13 +282,14 @@ impl Registry {
 /// 진입점 이름. 본체 로더가 쓴다.
 pub const ABI_SYMBOL: &[u8] = b"corathing_abi_line\0";
 pub const PLUGIN_SYMBOL: &[u8] = b"corathing_plugin\0";
+pub const INFO_SYMBOL: &[u8] = b"corathing_plugin_info\0";
 
 /// `corathing_plugin` 진입점의 모양.
 pub type PluginConstructor = fn() -> Box<dyn Plugin>;
-/// `corathing_abi_line` 진입점의 모양.
-pub type AbiLineFn = extern "C" fn() -> *const std::ffi::c_char;
+/// `corathing_abi_line` 과 `corathing_plugin_info` 진입점의 모양.
+pub type TextFn = extern "C" fn() -> *const std::ffi::c_char;
 
-/// 플러그인 진입점 두 개를 연다.
+/// 플러그인 진입점 세 개를 연다. 버전, 만든 사람, 설명은 플러그인의 `Cargo.toml` 에서 가져온다.
 ///
 /// ```ignore
 /// corathing_sdk::declare_plugin!(BasicsPlugin);
@@ -300,6 +301,16 @@ macro_rules! declare_plugin {
         #[unsafe(no_mangle)]
         pub extern "C" fn corathing_abi_line() -> *const ::std::ffi::c_char {
             $crate::ABI_LINE_NUL.as_ptr().cast()
+        }
+
+        /// `corathing_core::plugin_list::PluginInfo` 가 읽는 글. 버전이 달라 거절한 플러그인의 것도 읽으므로 모양을 바꾸지 않는다.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn corathing_plugin_info() -> *const ::std::ffi::c_char {
+            ::std::concat!(
+                ::std::env!("CARGO_PKG_VERSION"), "\n", ::std::env!("CARGO_PKG_AUTHORS"), "\n", ::std::env!("CARGO_PKG_DESCRIPTION"), "\0"
+            )
+            .as_ptr()
+            .cast()
         }
 
         /// 본체가 ABI 확인을 마친 뒤에만 부른다.

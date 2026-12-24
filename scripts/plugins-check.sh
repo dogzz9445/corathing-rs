@@ -29,13 +29,14 @@ close_app() { pkill -f "^$APP_DIR/corathing" || true; sleep 1; }
 is_off() { python3 -c 'import json,sys; sys.exit("corathing_plugin_crash_test" not in json.load(open(sys.argv[1]))["off"])' "$LIST"; }
 # 설정창(가운데 680x760)을 맨 아래까지 내리면 플러그인 칸이 보인다. 줄은 파일 이름 순서다.
 to_plugins() { xdotool mousemove 640 500; for _ in $(seq 1 30); do xdotool click 5; done; sleep 0.7; }
-flip() { xdotool mousemove 926 680 click 1; sleep 0.7; }
+flip() { xdotool mousemove 926 669 click 1; sleep 0.7; }
 restart() { xdotool mousemove 460 729 click 1; }
 
 : > "$OUT/app.log"
 sed "s/WHEN/click/" scripts/sim/crash.json > "$WS"
 open_app --show-settings
 check "불러온 플러그인을 적어 둔다" 'grep -q "crash.card" "$LIST"'
+check "버전과 만든 사람을 읽는다" 'grep -q "\"version\": \"$(sed -n "s/^version = \"\(.*\)\"/\1/p" Cargo.toml | head -1)\"" "$LIST" && grep -q "\"Corathing\"" "$LIST"'
 to_plugins
 import -window root "$OUT/on.png"
 flip

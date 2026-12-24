@@ -1,6 +1,7 @@
 [package]
 name = "corathing-crash-test"
 description = "일부러 오류를 내는 시험용 플러그인"
+authors = ["Corathing"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
