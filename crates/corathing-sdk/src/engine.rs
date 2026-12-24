@@ -106,7 +106,7 @@ pub(crate) fn invoke(cx: &mut App, id: &str, action: &str, args: &Args) -> Outco
         }
         Status::Cancelled => Outcome::done(),
     };
-    deliver(cx);
+    deliver_after(Some(job), cx);
     outcome
 }
 
@@ -134,8 +134,13 @@ fn enter<R>(cx: &mut App, f: impl FnOnce(&mut Runtime) -> R) -> R {
     f(&mut engine.runtime)
 }
 
-/// 런타임이 낸 소식을 화면에 옮긴다. 플러그인 코드는 이미 끝났으므로 여기서 부르는 것은 화면뿐이다.
 fn deliver(cx: &mut App) {
+    deliver_after(None, cx);
+}
+
+/// 런타임이 낸 소식을 화면에 옮긴다. 플러그인 코드는 이미 끝났으므로 여기서 부르는 것은 화면뿐이다.
+/// `told` 는 방금 화면이 시켜서 결과를 이미 돌려받은 일이다.
+fn deliver_after(told: Option<JobId>, cx: &mut App) {
     set_alarm(cx);
     for event in cx.global_mut::<Engine>().runtime.take_events() {
         match event {
@@ -147,11 +152,18 @@ fn deliver(cx: &mut App) {
                     cx.notify();
                 });
             }
-            Event::Ask { job, text, .. } => live::ask(text, job, cx),
-            Event::Finished { job, status, .. } => {
+            // 화면이 시킨 일은 끝나기를 기다리는 목록에 있다. 없으면 다른 데이터소스가 시킨 것이다.
+            Event::Ask { job, text, .. } => live::ask(text, job, !cx.global::<Engine>().jobs.contains_key(&job), cx),
+            Event::Finished { job, status, source } => {
                 // 답하기 전에 데이터소스가 없어지거나 멈췄으면 물음도 거둔다.
                 live::withdraw(job, cx);
-                show(cx.global_mut::<Engine>().jobs.remove(&job), status, cx);
+                let waiting = cx.global_mut::<Engine>().jobs.remove(&job);
+                if let (None, Status::Failed(problem)) = (&waiting, &status)
+                    && told != Some(job)
+                {
+                    cx.default_global::<live::Failures>().0.push((source, problem.clone()));
+                }
+                show(waiting, status, cx);
             }
             // 멈춘 까닭은 상태의 연결 자리에 있어서 화면에 보인다.
             Event::Broken { .. } => {}
@@ -337,6 +349,43 @@ mod tests {
             assert!(!runs("ds1", cx));
         });
         assert!(outcome.failed());
+    }
+
+    #[test]
+    fn what_a_rule_asks_waits_in_line_and_its_failures_are_told() {
+        /// 띄우자마자 등에 시킨다.
+        struct Rule(Vec<&'static str>);
+        impl Source for Rule {
+            fn start(&mut self, cx: &mut Cx) {
+                for action in &self.0 {
+                    cx.command(Command::new("ds1", *action, Args::new()));
+                }
+            }
+        }
+        let mut cx = TestAppContext::single();
+        let (keeper, _) = lamp(&mut cx);
+        cx.update(|cx| {
+            let hub = Hub::new(cx);
+            keeper.add("ds2", Box::new(Rule(vec!["slow"])), hub.clone(), cx);
+            assert!(live::pending_question(cx).unwrap().from_source);
+            // 사람이 시킨 것을 먼저 묻고, 규칙의 물음은 남아 있다.
+            let mine = live::invoke(cx, "ds1", "slow", &Args::new());
+            assert!(!live::pending_question(cx).unwrap().from_source);
+            live::answer(false, cx);
+            assert_eq!(mine.status(), Status::Cancelled);
+            assert!(live::pending_question(cx).unwrap().from_source);
+            // 같은 물음은 겹쳐 묻지 않는다.
+            keeper.add("ds2", Box::new(Rule(vec!["slow", "slow"])), hub.clone(), cx);
+            live::answer(false, cx);
+            assert!(live::pending_question(cx).is_none());
+
+            assert!(live::invoke(cx, "ds7", "slow", &Args::new()).failed());
+            assert!(cx.try_global::<live::Failures>().is_none(), "화면이 시킨 것은 그 자리에 보인다");
+            keeper.add("ds2", Box::new(Rule(vec!["boom"])), hub, cx);
+            let failures = &cx.global::<live::Failures>().0;
+            assert_eq!(failures.len(), 1);
+            assert!(failures[0].0 == "ds1" && failures[0].1.contains("고장"));
+        });
     }
 
     #[test]

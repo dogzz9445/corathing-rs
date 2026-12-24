@@ -5,6 +5,7 @@
 //! - 데이터소스는 화면을 모르는 런타임([`crate::engine`])에서 돈다. 바뀐 상태는 본체가 [`Hub`] 엔티티로 옮기고, 위젯은 그 엔티티를 지켜보다가(`cx.observe`) 다시 그린다.
 //! - 바꾸는 일은 모두 액션이다: [`invoke`]`(cx, 소스 id, "set", 인자)`.
 
+use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -168,39 +169,59 @@ pub struct Question {
     pub text: String,
     /// 일을 시킨 창. 모르면 None.
     pub window: Option<AnyWindowHandle>,
+    /// 사람이 누른 것이 아니라 다른 데이터소스(규칙)가 시켰다.
+    pub from_source: bool,
     job: JobId,
 }
 
-/// 물어보는 중인 일은 하나뿐이다. 새로 물으면 앞의 것은 그만둔다.
+/// 물어보는 중인 일들. 앞의 것부터 하나씩 묻는다.
 #[derive(Default)]
-pub struct Questions(Option<Question>);
+pub struct Questions(VecDeque<Question>);
 
 impl Global for Questions {}
 
-pub(crate) fn ask(text: String, job: JobId, cx: &mut App) {
-    let question = Question { text, window: cx.active_window(), job };
-    if let Some(old) = cx.default_global::<Questions>().0.replace(question) {
-        engine::answer(old.job, false, cx);
+/// 사람이 새로 시킨 것은 먼저 묻고, 전에 사람이 시킨 것은 그만둔다. 규칙이 시킨 것은 차례를 기다리고, 같은 물음이 있으면 겹쳐 묻지 않는다.
+pub(crate) fn ask(text: String, job: JobId, from_source: bool, cx: &mut App) {
+    let window = if from_source { None } else { cx.active_window() };
+    let waiting = &mut cx.default_global::<Questions>().0;
+    let dropped = if !from_source {
+        let old = waiting.iter().position(|q| !q.from_source).and_then(|i| waiting.remove(i));
+        waiting.push_front(Question { text, window, from_source, job });
+        old.map(|q| q.job)
+    } else if waiting.iter().any(|q| q.text == text) {
+        Some(job)
+    } else {
+        waiting.push_back(Question { text, window, from_source, job });
+        None
+    };
+    if let Some(job) = dropped {
+        engine::answer(job, false, cx);
     }
 }
 
 /// 답이 필요 없어진 물음을 거둔다.
 pub(crate) fn withdraw(job: JobId, cx: &mut App) {
-    if pending_question(cx).is_some_and(|q| q.job == job) {
-        cx.default_global::<Questions>().0 = None;
+    if cx.try_global::<Questions>().is_some_and(|q| q.0.iter().any(|q| q.job == job)) {
+        cx.default_global::<Questions>().0.retain(|q| q.job != job);
     }
 }
 
 pub fn pending_question(cx: &App) -> Option<&Question> {
-    cx.try_global::<Questions>()?.0.as_ref()
+    cx.try_global::<Questions>()?.0.front()
 }
 
 /// 물음에 답한다. 하겠다고 하면 이제 시킨다.
 pub fn answer(yes: bool, cx: &mut App) {
-    if let Some(q) = cx.default_global::<Questions>().0.take() {
+    if let Some(q) = cx.default_global::<Questions>().0.pop_front() {
         engine::answer(q.job, yes, cx);
     }
 }
+
+/// 규칙처럼 지켜보는 사람 없이 시킨 일이 실패한 것: (시킨 데이터소스 id, 까닭). 본체가 꺼내서 알린다.
+#[derive(Default)]
+pub struct Failures(pub Vec<(String, String)>);
+
+impl Global for Failures {}
 
 /// 위젯이 붙을 때: 데이터소스 id 와 그 상태 엔티티. 없으면 `hub` 가 None.
 #[derive(Clone)]
