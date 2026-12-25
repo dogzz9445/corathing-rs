@@ -98,7 +98,7 @@ impl TextInputWidget {
 impl Render for TextInputWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (accent, on_accent, muted, danger) = (theme.primary, theme.primary_foreground, theme.muted_foreground, theme.danger);
+        let (foreground, picked, muted, danger) = (theme.foreground, theme.secondary_active, theme.muted_foreground, theme.danger);
         let point = text(&self.state, "point");
         let target = point.clone().or_else(|| text(&self.state, "action"));
         let note = binding_note(&self.binding, target.as_deref(), "값이나 할 일");
@@ -106,7 +106,7 @@ impl Render for TextInputWidget {
         let info = bound.and_then(|(b, p)| b.point(p, cx));
         let latest = bound.and_then(|(b, p)| b.latest(p, cx));
         let stale = bound.and_then(|(b, p)| b.stale_note(p, cx));
-        let current_color = if stale.is_some() { muted } else { accent };
+        let current_color = if stale.is_some() { muted } else { foreground };
         let current = bound.map(|_| with_age(live::format(latest.as_ref(), info.as_ref().and_then(|i| i.unit.as_deref()), None), stale));
         // 넣을 수 있는 값이 정해져 있으면(OBS 장면 등) 적지 않고 고른다.
         let choices = info.as_ref().map(|i| i.choices.clone()).unwrap_or_default();
@@ -120,7 +120,7 @@ impl Render for TextInputWidget {
                     .rounded_full()
                     .text_xs()
                     .cursor_pointer()
-                    .when(on, |d| d.bg(accent).text_color(on_accent))
+                    .when(on, |d| d.bg(picked))
                     .when(!on, |d| d.border_1().border_color(muted.opacity(0.4)).hover(|d| d.opacity(0.8)))
                     .child(choice.name)
                     .on_mouse_down(

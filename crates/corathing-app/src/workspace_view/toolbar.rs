@@ -146,7 +146,7 @@ impl WorkspaceView {
         }
         add(tool("삭제", "Delete", p).text_color(p.danger), Box::new(act(cx, |this, _, cx| this.remove_selected(cx))));
 
-        let count = div().px_2().text_xs().text_color(p.accent).child(format!("{}개 고름", self.selected.len()));
+        let count = div().px_2().text_xs().text_color(p.muted).child(format!("{}개 고름", self.selected.len()));
         let mut all = vec![count.into_any_element(), self.order_menu(p, cx), self.align_menu(p, cx)];
         all.append(&mut tools);
         all
@@ -213,8 +213,8 @@ impl WorkspaceView {
             .py_0p5()
             .rounded_full()
             .border_1()
-            .border_color(if open { p.accent } else { p.border })
-            .when(open, |d| d.text_color(p.accent))
+            .border_color(p.border)
+            .when(open, |d| d.bg(p.picked))
             .cursor_pointer()
             .text_xs()
             .hover(move |d| d.bg(p.hover))

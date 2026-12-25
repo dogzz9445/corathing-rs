@@ -76,7 +76,7 @@ impl Configured for ValueWidget {
 
 impl ValueWidget {
     /// 더한 값 한 줄씩: "데이터소스 · 값 이름" 과 값. 옛 값은 흐리게 두고 언제 것인지 붙인다.
-    fn more_rows(&self, decimals: Option<usize>, accent: Hsla, muted: Hsla, cx: &App) -> Vec<AnyElement> {
+    fn more_rows(&self, decimals: Option<usize>, foreground: Hsla, muted: Hsla, cx: &App) -> Vec<AnyElement> {
         let rows = self.more.iter().map(|(binding, point)| {
             if let Some(note) = binding_note(&Some(binding.clone()), Some(point), "값") {
                 return div().text_xs().text_color(muted).truncate().child(note).into_any_element();
@@ -85,7 +85,7 @@ impl ValueWidget {
             let (name, unit) = info.map_or_else(|| (point.clone(), None), |p| (p.name, p.unit));
             let source = live::name(cx, &binding.source).unwrap_or_else(|| binding.source.clone());
             let stale = binding.stale_note(point, cx);
-            let color = if stale.is_some() { muted.opacity(0.7) } else { accent };
+            let color = if stale.is_some() { muted.opacity(0.7) } else { foreground };
             let shown = live::format(binding.latest(point, cx).as_ref(), unit.as_deref(), decimals);
             let label = div().min_w_0().truncate().text_xs().text_color(muted).child(format!("{source} · {name}"));
             let value = div().flex_none().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(color).child(with_age(shown, stale));
@@ -110,7 +110,7 @@ pub fn level(value: f64, warn: Option<f64>, critical: Option<f64>, below: bool) 
 impl Render for ValueWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (accent, muted, warning, danger) = (theme.primary, theme.muted_foreground, theme.warning, theme.danger);
+        let (foreground, muted, warning, danger) = (theme.foreground, theme.muted_foreground, theme.warning, theme.danger);
         let point = text(&self.state, "point");
         let note = binding_note(&self.binding, point.as_deref(), "값");
         let point = point.unwrap_or_default();
@@ -136,10 +136,10 @@ impl Render for ValueWidget {
             _ if stale.is_some() => muted.opacity(0.7),
             2 => danger,
             1 => warning,
-            _ => accent,
+            _ => foreground,
         };
         let error = reading.as_ref().and_then(|r| r.problem.clone());
-        let more = self.more_rows(decimals, accent, muted, cx);
+        let more = self.more_rows(decimals, foreground, muted, cx);
         let max_hint = info.as_ref().and_then(|p| p.max);
         div()
             .size_full()
@@ -152,7 +152,7 @@ impl Render for ValueWidget {
             .children(error.map(|e| div().text_xs().text_color(danger).truncate().child(e)))
             .children(note_el(note, muted))
             .children(more)
-            .when(flag(&self.state, "graph", true) && history.len() > 1, |d| d.child(sparkline(&history, max_hint, color, 26.0)))
+            .when(flag(&self.state, "graph", true) && history.len() > 1, |d| d.child(sparkline(&history, max_hint, if lvl == 0 { muted } else { color }, 26.0)))
     }
 }
 

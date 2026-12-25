@@ -163,7 +163,7 @@ impl Render for CalendarWidget {
                             .text_xs()
                             .when(today, |d| d.bg(theme.primary).text_color(theme.primary_foreground))
                             .when(!today, |d| d.text_color(color_of(col)))
-                            .when(picked && !today, |d| d.border_1().border_color(theme.primary))
+                            .when(picked && !today, |d| d.border_1().border_color(theme.muted_foreground))
                             .child(day.map(|d| d.to_string()).unwrap_or_default())
                             .when(dot, |d| {
                                 d.child(
@@ -209,7 +209,7 @@ impl Render for CalendarWidget {
                         .flex()
                         .gap_2()
                         .text_xs()
-                        .child(div().w(px(36.0)).flex_none().text_color(theme.primary).child(time))
+                        .child(div().w(px(36.0)).flex_none().text_color(theme.muted_foreground).child(time))
                         .child(div().flex_1().truncate().child(i.title.clone())),
                 );
             }

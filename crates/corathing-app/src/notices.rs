@@ -155,7 +155,7 @@ impl Render for Notice {
             .gap_1()
             .bg(p.card)
             .border_1()
-            .border_color(p.accent)
+            .border_color(p.border)
             .rounded(px(10.0))
             .text_color(p.foreground)
             .cursor_pointer()
@@ -166,7 +166,7 @@ impl Render for Notice {
                     cx.defer(show_main);
                 }),
             )
-            .child(div().flex().justify_between().child(div().text_xs().text_color(p.accent).child("Corathing")).child(dismiss))
+            .child(div().flex().justify_between().child(div().text_xs().text_color(p.muted).child("Corathing")).child(dismiss))
             .child(div().text_sm().line_clamp(2).child(self.text.clone()))
     }
 }

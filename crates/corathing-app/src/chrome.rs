@@ -97,8 +97,8 @@ pub fn sub_window_bar(title: &'static str, message: Option<SharedString>, cx: &A
                 .flex()
                 .items_center()
                 .gap_4()
-                .child(div().flex_none().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme.primary).child(title))
-                .children(message.map(|m| div().min_w_0().truncate().text_xs().text_color(theme.primary).child(m))),
+                .child(div().flex_none().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
+                .children(message.map(|m| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(m))),
         )
         .child(on_press(button("window-close", IconName::WindowClose, WindowControlArea::Close, cx), |window, _| {
             window.remove_window()

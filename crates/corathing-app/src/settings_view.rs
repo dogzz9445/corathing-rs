@@ -19,7 +19,7 @@ use crate::command_editor::{self, CommandEditor};
 use crate::hotkeys::{self, Hotkeys, Paused};
 use crate::plugins::{self, Outcome, PluginReport, Plugins};
 use crate::quick_bar::{self, QuickButtons};
-use crate::ui::{Palette, action_pill, panel, pill};
+use crate::ui::{Palette, main_pill, panel, pill};
 
 /// 쉽게 고를 수 있게 버튼 수를 묶어 둔다 (한 줄 10개 × 2줄). 단축키도 같은 수까지.
 const MAX_ROWS: usize = 20;
@@ -277,7 +277,8 @@ impl SettingsView {
         let recording = self.recording == Some(i);
         let keys = row.kept.known().map(|hotkey| {
             let text = if recording { "누르세요 · Esc 취소" } else if hotkey.keys.is_empty() { "눌러서 정하기" } else { &hotkey.keys };
-            pill(text.to_string(), recording, p.border, p)
+            let keys = if recording { main_pill(text.to_string(), p) } else { pill(text.to_string(), false, p.border, p) };
+            keys
                 .w(px(150.0))
                 .flex_none()
                 .text_center()
@@ -497,7 +498,7 @@ impl Render for SettingsView {
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, w, cx| this.add_button(w, cx)),
                             ))
-                            .child(pill("바 열어 보기", true, border, &p).on_mouse_down(
+                            .child(pill("바 열어 보기", false, border, &p).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx)),
                             )),
@@ -535,7 +536,7 @@ impl Render for SettingsView {
                             ))
                             .children(waiting.then(|| {
                                 // 누를 때가 아니라 뗄 때 켠다. 켠 뒤에 단추가 올라오면 윈도우가 새 창을 앞에 두지 않는다.
-                                action_pill("지금 다시 켜기", accent, &p)
+                                main_pill("지금 다시 켜기", &p)
                                     .id("restart-now")
                                     .on_click(cx.listener(|_, _, _w, cx| crate::restart::again(cx)))
                             })),
