@@ -263,7 +263,7 @@ cargo test --workspace
 
 ## 윈도우에서 확인하는 법
 
-1. Actions 의 최신 CI 실행에서 `corathing-stage0-windows` 를 내려받아 압축을 푼다.
+1. Actions 의 최신 CI 실행에서 `corathing-stage0-windows` 를 내려받아 압축을 푼다. 윈도우 작업을 건너뛴 실행이면 그 요약에 적힌 실행에서 받는다.
 2. `corathing.exe` 를 실행한다.
 3. 확인할 것:
    - 메모 칸에 한글을 입력할 때 조합이 제자리에 보이고, 후보창(한자 등)이 커서 근처에 뜨는지
