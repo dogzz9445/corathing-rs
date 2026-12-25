@@ -3,6 +3,7 @@
 
 use corathing_core::board_file::{Catalog, Kind};
 use corathing_core::datasource::{self, Vetted};
+use corathing_core::live::ActionInfo;
 use corathing_runtime::guard::catch;
 use serde_json::Value as Json;
 
@@ -23,6 +24,7 @@ impl Catalog for Registry {
         let widget = self.find(key)?;
         catch(|| Kind {
             name: widget.display_name().into(),
+            description: String::new(),
             version: widget.config_version(),
             fields: widget.options(),
             default: widget.default_state(),
@@ -36,6 +38,7 @@ impl Catalog for Registry {
         let source = self.find_source(key)?;
         catch(|| Kind {
             name: source.display_name().into(),
+            description: source.description().into(),
             version: source.config_version(),
             fields: source.config_fields(),
             default: source.default_config(),
@@ -59,6 +62,11 @@ impl Catalog for Registry {
         let broke = || vec![format!("전체: {BROKE}")];
         let source = self.find_source(source).ok_or_else(broke)?;
         catch(|| source.vet(config)).map_err(|_| broke())?
+    }
+
+    fn actions(&self, source: &str) -> Vec<ActionInfo> {
+        // 만들기만 하고 띄우지 않는다. 설정도 파일의 것이 아니라 플러그인의 예다.
+        self.find_source(source).and_then(|s| catch(|| s.source(&s.example()).actions()).ok()).unwrap_or_default()
     }
 
     fn runs(&self, widget: &str, state: &Json) -> Vec<String> {

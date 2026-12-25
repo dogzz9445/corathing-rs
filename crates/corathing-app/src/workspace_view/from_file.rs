@@ -27,6 +27,7 @@ impl WorkspaceView {
                 this.look_at_file(copied.ok_or_else(|| "복사한 글이 없어요. 보드 파일의 내용을 복사한 뒤에 다시 눌러 주세요".into()), window, cx);
             }),
             menu_item("저장한 파일 고르기…", p.foreground, p, cx, Self::pick_board_file),
+            menu_item("AI에게 줄 설명 복사", p.foreground, p, cx, Self::copy_guide),
         ];
         gpui_kit::deferred(dropdown(32.0, 190.0, items, p).left_0()).with_priority(1)
     }

@@ -57,7 +57,10 @@ corathing_sdk::declare_plugin!(BasicsPlugin);
 #[cfg(test)]
 mod tests {
     use corathing_sdk::{Field, FieldKind};
-    use corathing_sdk::corathing_core::board_file::check;
+    use corathing_sdk::corathing_core::board::{Board, Rect, WidgetPlacement};
+    use corathing_sdk::corathing_core::board_export::{export, guide};
+    use corathing_sdk::corathing_core::board_file::{Existing, check};
+    use corathing_sdk::corathing_core::workspace::Workspace;
     use corathing_sdk::corathing_core::field::problems;
     use serde_json::Value as Json;
     use gpui_kit::TestAppContext;
@@ -169,6 +172,55 @@ mod tests {
         assert_eq!(plan.sources[1].config["rules"][0]["on"], json!(false));
         assert!(plan.sources[0].config.get("headers").is_none_or(|h| h == ""), "비밀 값은 넣지 않는다");
         assert_eq!(plan.notes.len(), 3, "{:#?}", plan.notes);
+    }
+
+    /// 내보낸 보드를 다른 PC 에서 열면 같은 보드가 된다.
+    #[test]
+    fn an_exported_board_comes_back_the_same() {
+        let registry = registry();
+        let mut ws = Workspace::sample();
+        ws.data_sources.push(serde_json::from_value(json!({ "id": "ds8", "kind": "basics.metric", "name": "집 온도", "config": { "url": "https://example.com/temp", "headers": "Authorization: 비밀" } })).unwrap());
+        ws.data_sources.push(
+            serde_json::from_value(json!({ "id": "ds9", "kind": "basics.rules", "name": "규칙", "config": { "rules": [{ "id": "hot", "on": true, "source": "ds8", "point": "value", "test": "above", "value": "28", "target": "host", "action": "notify", "args": { "text": "더워요" } }] } })).unwrap(),
+        );
+        let place = |widget: &str, state: Json| WidgetPlacement::new(widget, Rect::new(5, 700, 200, 100), state);
+        let mut cards = vec![place("basics.toggle", json!({ "source": "ds9", "point": "hot" })), place("basics.memo", json!({ "text": "@집 ds8" }))];
+        (cards[1].title, cards[1].locked, cards[1].group) = (Some("쪽지".into()), true, Some(2));
+        for (_, _, board) in ws.clone().boards() {
+            let mut board = board.clone();
+            board.widgets.retain(|w| registry.find(&w.widget).is_some());
+            board.widgets.extend(cards.clone());
+            board.snap = 8;
+            let exported = export(&board, &ws.data_sources, &registry);
+            assert!(!exported.text.contains("비밀") && exported.notes.is_empty(), "{:?}", exported.notes);
+
+            let plan = check(&exported.text, &registry, &[]).unwrap_or_else(|problems| panic!("{problems:#?}\n{}", exported.text));
+            let ids = plan.sources.iter().map(|s| (s.key.clone(), ws.data_sources.iter().find(|d| d.name == s.name).unwrap().id.clone())).collect();
+            let back = plan.board(&ids, 1000, 16);
+            let whole = |b: &Board| (b.name.clone(), b.snap, b.widgets.iter().map(|w| (w.widget.clone(), w.rect, w.title.clone(), w.locked, w.group)).collect::<Vec<_>>());
+            assert_eq!(whole(&back), whole(&board));
+            for (back, before) in back.widgets.iter().zip(&board.widgets) {
+                for (key, value) in before.state.as_object().into_iter().flatten() {
+                    assert_eq!(&back.state[key], value, "{} {key}", before.widget);
+                }
+            }
+        }
+        // 없는 데이터소스를 가리키던 카드는 고르지 않은 것으로 나가고, 없는 위젯은 빠진다.
+        let board = Board { widgets: vec![place("basics.value", json!({ "source": "ds77", "point": "x" })), place("gone.widget", Json::Null)], ..Board::empty("빈 곳") };
+        let exported = export(&board, &ws.data_sources, &registry);
+        assert_eq!((exported.notes.len(), check(&exported.text, &registry, &[]).unwrap().cards.len()), (2, 1));
+    }
+
+    /// 설명에는 모든 위젯과 데이터소스가 있고, 쓰는 사람의 설정과 값은 없다.
+    #[test]
+    fn the_guide_names_everything_but_tells_no_settings() {
+        let registry = registry();
+        let mine = [Existing { id: "ds1".into(), kind: "basics.obs".into(), name: "방송 PC".into(), points: vec!["scene".into()], actions: None }];
+        let text = guide(&registry, &mine, "{}");
+        for key in registry.widgets().iter().map(|w| w.key()).chain(registry.data_sources().iter().map(|s| s.key())) {
+            assert!(text.contains(&format!("## {key} ")), "{key}");
+        }
+        assert!(text.contains(r#"{ "kind": "basics.obs", "name": "방송 PC" } 값: scene"#) && !text.contains("ds1") && !text.contains("password"));
     }
 
     #[test]

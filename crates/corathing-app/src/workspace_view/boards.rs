@@ -1,4 +1,4 @@
-//! 보드 탭에서 하는 일: 이름 바꾸기와 지우기.
+//! 보드 탭에서 하는 일: 이름 바꾸기, 내보내기, 지우기.
 //!
 //! 고른 탭의 ▾ 나 오른쪽 클릭으로 메뉴를 열고, 두 번 누르면 바로 이름을 고친다.
 //! 지운 보드는 되돌릴 수 없어서, 카드가 있으면 먼저 묻는다. 데이터소스는 그대로 남는다.
@@ -112,9 +112,11 @@ impl WorkspaceView {
     fn board_menu(&self, index: usize, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let items = vec![
             menu_item("이름 바꾸기", p.foreground, p, cx, move |this, w, cx| this.start_rename(index, w, cx)),
+            menu_item("파일로 복사하기", p.foreground, p, cx, move |this, _, cx| this.copy_board(index, cx)),
+            menu_item("파일로 저장하기…", p.foreground, p, cx, move |this, w, cx| this.save_board(index, w, cx)),
             menu_item("지우기", p.danger, p, cx, move |this, w, cx| this.ask_remove(index, w, cx)),
         ];
-        gpui_kit::deferred(dropdown(32.0, 140.0, items, p).left_0()).with_priority(1)
+        gpui_kit::deferred(dropdown(32.0, 160.0, items, p).left_0()).with_priority(1)
     }
 
     /// 이름을 고치는 칸. 엔터를 누르거나 다른 곳을 누르면 바꾸고, Esc 는 그만둔다.

@@ -2,6 +2,7 @@
 
 pub mod abi;
 pub mod board;
+pub mod board_export;
 pub mod board_file;
 pub mod calendar;
 pub mod datasource;
