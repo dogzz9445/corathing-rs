@@ -41,6 +41,17 @@ pub fn use_the_terminal() {
     }
 }
 
+/// 방금 켠 앱이 창을 맨 앞으로 가져올 수 있게 한다. 이 앱이 맨 앞에 있을 때만 된다.
+pub fn let_come_front(process: u32) {
+    // SAFETY: 프로세스 번호만 넘긴다. 안 되면 새 창이 뒤에 뜰 뿐이다.
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process);
+    }
+    #[cfg(not(windows))]
+    let _ = process;
+}
+
 /// 오류로 앱을 더 돌릴 수 없을 때 바로 끝낸다. 러스트가 끝내게 두면 윈도우가 오류 보고를 만드는 동안 앱이 남아 있다.
 pub fn end_now() -> ! {
     // SAFETY: 이 프로세스를 끝낸다. 돌아오지 않는다.

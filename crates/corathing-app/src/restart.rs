@@ -76,6 +76,11 @@ pub fn is_restart(args: &[String]) -> bool {
     args.iter().any(|a| a == AFTER_CRASH || a == RESTARTED)
 }
 
+/// 설정창에서 다시 켠 것이다. 쓰던 창이므로 맨 앞에 보인다.
+pub fn by_hand(args: &[String]) -> bool {
+    args.iter().any(|a| a == RESTARTED)
+}
+
 /// 저장하고 끝낸 뒤에 다시 켠다.
 ///
 /// 윈도우는 맨 앞에 있는 앱이 켠 앱만 창을 앞으로 가져오게 둔다. 그래서 창이 닫히기 전에 켠다.
@@ -83,8 +88,9 @@ pub fn is_restart(args: &[String]) -> bool {
 /// 다른 OS 에서는 기다리지 않으므로 다 끝낸 뒤에 켠다.
 pub fn again(cx: &mut gpui_kit::App) {
     if cfg!(windows) {
-        if let Err(e) = start_new(&[RESTARTED]) {
-            return crate::notices::show(format!("앱을 다시 켜지 못했어요: {e}"), cx);
+        match start_new(&[RESTARTED]) {
+            Ok(new) => crate::desktop::let_come_front(new.id()),
+            Err(e) => return crate::notices::show(format!("앱을 다시 켜지 못했어요: {e}"), cx),
         }
     } else {
         AGAIN.store(true, Ordering::Relaxed);
@@ -215,8 +221,8 @@ fn start_again() {
     }
 }
 
-fn start_new(args: &[&str]) -> std::io::Result<()> {
-    std::process::Command::new(std::env::current_exe()?).args(args).spawn().map(drop)
+fn start_new(args: &[&str]) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(std::env::current_exe()?).args(args).spawn()
 }
 
 #[cfg(test)]

@@ -79,6 +79,7 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
         let ok = plugins.reports.iter().any(|r| matches!(r.outcome, plugins::Outcome::Loaded { .. }));
         std::process::exit(if ok { 0 } else { 1 });
     }
+    let by_hand = restart::by_hand(&args);
     let smoke = args.iter().any(|a| a == "--smoke");
     let show_quickbar = args.iter().any(|a| a == "--show-quickbar");
     let show_settings = args.iter().any(|a| a == "--show-settings");
@@ -138,6 +139,9 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
                 let _ = window.update(cx, |_, w, cx| {
                     app_settings::settle(w, cx);
                     app_settings::apply_topmost(w, cx);
+                    if by_hand {
+                        w.activate_window();
+                    }
                 });
                 desktop::install(cx);
                 if let Some(crash) = crash {
