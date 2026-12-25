@@ -534,8 +534,10 @@ impl Render for SettingsView {
                                 cx.listener(|this, _: &MouseDownEvent, _w, cx| this.open_plugin_folder(cx)),
                             ))
                             .children(waiting.then(|| {
+                                // 누를 때가 아니라 뗄 때 켠다. 켠 뒤에 단추가 올라오면 윈도우가 새 창을 앞에 두지 않는다.
                                 action_pill("지금 다시 켜기", accent, &p)
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::restart::again(cx)))
+                                    .id("restart-now")
+                                    .on_click(cx.listener(|_, _, _w, cx| crate::restart::again(cx)))
                             })),
                     ),
             );
