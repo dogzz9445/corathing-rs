@@ -34,6 +34,10 @@ impl WidgetFactory for QrFactory {
         serde_json::json!({ "text": "https://corathing.com" })
     }
 
+    fn example(&self) -> serde_json::Value {
+        serde_json::json!({ "text": "https://example.com" })
+    }
+
     fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: QrOption = serde_json::from_value(state.clone()).unwrap_or_default();
         let view = cx.new(|cx| QrWidget::new(option.text, window, cx));

@@ -16,12 +16,12 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::link::{self, DevicePoints, Format, Framer, LineEnding};
 use corathing_sdk::{Choice, Field};
 use corathing_sdk::corathing_runtime::{Cx, Job, Message, Outbox, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, CONNECTED, DataSourceFactory, Link, PointInfo, STATUS, Value, ValueKind, actions};
+use corathing_sdk::live::{ActionInfo, Args, CONNECTED, DataSourceFactory, Vetted, Link, PointInfo, STATUS, Value, ValueKind, actions};
 use serde_json::Value as Json;
 
-use self::config::{Common, Parse, common_fields, common_json, parse_serial, parse_socket};
+use self::config::{Common, SerialConfig, SocketConfig, Parse, common_fields, common_json, parse_serial, parse_socket};
 use self::transport::{Conn, Transport};
-use super::common::{SEND, arg, fresh_for, link_down, link_up};
+use super::common::{SEND, arg, fresh_for, link_down, link_up, strict_config, unless};
 use super::device_points::{POINTS, edit_points, point_items, points_collection, settable_value};
 
 const RECEIVED: &str = "received";
@@ -114,6 +114,15 @@ impl DataSourceFactory for SocketFactory {
         f.extend(common_fields());
         f
     }
+    fn example(&self) -> Json {
+        let mut c = self.default_config();
+        c["host"] = "192.168.0.20".into();
+        c["points"] = example_points();
+        c
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        vet_points(strict_config::<SocketConfig>(config)?, |c| &c.common)
+    }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(LinkSource::new(parse_socket, config))
     }
@@ -161,9 +170,34 @@ impl DataSourceFactory for SerialFactory {
     fn suggestions(&self, field: &str) -> Option<Vec<Choice>> {
         (field == "port").then(corathing_sdk::net::serial_port_choices)
     }
+    fn example(&self) -> Json {
+        let mut c = self.default_config();
+        c["port"] = "COM3".into();
+        c["points"] = example_points();
+        c
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        vet_points(strict_config::<SerialConfig>(config)?, |c| &c.common)
+    }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(LinkSource::new(parse_serial, config))
     }
+}
+
+fn example_points() -> Json {
+    serde_json::json!([
+        { "id": "relay", "name": "릴레이", "kind": "boolean", "set": "RELAY={value}", "query": "RELAY?", "read": "RELAY=([01])", "on": "1", "off": "0" },
+        { "id": "temp", "name": "온도", "kind": "number", "unit": "°C", "query": "TEMP?", "read": "TEMP=([0-9.]+)" },
+    ])
+}
+
+fn vet_points<T>((config, vetted): (T, Vetted), common: impl Fn(&T) -> &Common) -> Result<Vetted, Vec<String>> {
+    let common = common(&config);
+    let mut problems: Vec<String> = DevicePoints::new(&common.points, &RESERVED).problems.iter().map(|p| format!("{POINTS}: {p}")).collect();
+    if common.format != Format::Text && !common.points.is_empty() {
+        problems.push(format!("{POINTS}: 장치 포인트는 '글자' 모양에서만 써요"));
+    }
+    unless(problems, vetted.points(RESERVED.map(String::from).into_iter().chain(common.points.iter().map(|p| p.id.clone()))))
 }
 
 struct LinkSource {

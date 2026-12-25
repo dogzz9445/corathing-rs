@@ -4,6 +4,7 @@
 //! 한글 입력(메모 위젯), 트레이·전역 핫키(윈도우).
 //!
 //! `corathing --check-plugins` 는 창을 띄우지 않고 플러그인만 불러 보고 끝낸다 (CI 용).
+//! `corathing --check-board 파일` 은 보드 파일에 틀린 곳이 있는지만 알리고 끝낸다. 아무것도 만들거나 띄우지 않는다.
 //! `corathing --show-quickbar` 는 켜자마자 빠른 실행 바를 연다 (화면 캡처용).
 //! `corathing --show-settings` 는 켜자마자 설정창을 연다 (화면 캡처용).
 //! `corathing --show-sources` 는 켜자마자 데이터소스 창을 연다 (화면 캡처용).
@@ -14,6 +15,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app_settings;
+mod board_check;
 mod chrome;
 mod command_editor;
 mod commands;
@@ -51,7 +53,7 @@ fn main() {
         return;
     }
     // 확인만 하고 끝내는 것은 다시 켜지 않는다. 실패했다고 알려야 한다.
-    if args.iter().any(|a| ["--describe", "--check-plugins", "--smoke"].contains(&a.as_str())) {
+    if args.iter().any(|a| ["--describe", "--check-plugins", "--check-board", "--smoke"].contains(&a.as_str())) {
         return start(args, None);
     }
     let crash = restart::after_crash(&args);
@@ -81,6 +83,9 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
         println!("등록된 위젯: {}", widgets.join(", "));
         let ok = plugins.reports.iter().any(|r| matches!(r.outcome, plugins::Outcome::Loaded { .. }));
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    if let Some(at) = args.iter().position(|a| a == "--check-board") {
+        std::process::exit(board_check::run(args.get(at + 1).map(String::as_str), &registry, workspace_path.as_deref()));
     }
     let by_hand = restart::by_hand(&args);
     let smoke = args.iter().any(|a| a == "--smoke");

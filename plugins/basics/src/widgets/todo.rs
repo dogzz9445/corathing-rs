@@ -46,6 +46,10 @@ impl WidgetFactory for TodoFactory {
         vec![Field::source("할 일 목록 (비우면 이 카드에 따로 저장)", &["basics.todos"])]
     }
 
+    fn example(&self) -> Json {
+        serde_json::json!({ "items": [{ "text": "단어 외우기", "done": false }] })
+    }
+
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let (view, instance) = configured(state, window, cx, TodoWidget::new);
         instance.with_save(move |cx| {

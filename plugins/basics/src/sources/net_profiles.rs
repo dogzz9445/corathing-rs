@@ -11,12 +11,12 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::netprofile::{self, Adapter, Profile};
 use corathing_sdk::Field;
 use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Value, ValueKind, actions, texts};
+use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Vetted, Item, PointInfo, Value, ValueKind, actions, texts};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::command::run_command_raw;
-use super::common::{arg, first_config, new_item_fields, next_config};
+use super::common::{arg, first_config, new_item_fields, next_config, strict_config, unless};
 
 const PROFILES: &str = "profiles";
 const CAPTURE: &str = "capture";
@@ -62,6 +62,17 @@ impl DataSourceFactory for NetProfilesFactory {
     }
     fn config_fields(&self) -> Vec<Field> {
         vec![Field::text("default_adapter", "기본 어댑터").hint("예: 이더넷, Wi-Fi. 비우면 인터넷에 연결된 어댑터")]
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({ "default_adapter": "이더넷", "profiles": [
+            { "id": "p1", "name": "집", "dhcp": true, "dns_dhcp": true },
+            { "id": "p2", "name": "실험실", "dhcp": false, "address": "192.168.10.20", "mask": "255.255.255.0", "gateway": "192.168.10.1", "dns_dhcp": false, "dns1": "192.168.10.1" },
+        ] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (config, vetted) = strict_config::<Config>(config)?;
+        let problems = config.profiles.iter().enumerate().filter_map(|(i, p)| Some(format!("profiles[{i}]: {}", netprofile::validate(p)?)));
+        unless(problems.collect(), vetted.points(["active", "address", "adapter", "adapters"]))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(NetSource { config: first_config(config), adapters: Vec::new(), jobs: HashMap::new(), last_job: 0 })

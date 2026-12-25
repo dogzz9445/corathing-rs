@@ -3,11 +3,11 @@
 use corathing_sdk::Field;
 use corathing_sdk::corathing_core::text::split_args;
 use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Value, ValueKind, actions};
+use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Vetted, Item, PointInfo, Value, ValueKind, actions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{arg, first_config, next_config};
+use super::common::{arg, first_config, next_config, strict_config};
 
 pub struct AppsFactory;
 
@@ -39,6 +39,14 @@ impl DataSourceFactory for AppsFactory {
     }
     fn default_config(&self) -> Json {
         serde_json::to_value(AppsConfig::default()).unwrap_or_default()
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({ "apps": [{ "name": "메모장", "path": "notepad.exe", "args": "할일.txt", "workdir": "" }] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (config, vetted) = strict_config::<AppsConfig>(config)?;
+        let runs = config.apps.iter().map(|a| format!("누르면 켜요: {} {}", a.path, a.args).trim_end().to_string()).collect();
+        Ok(Vetted { runs, ..vetted.points(["count"]) })
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(AppsSource { config: first_config(config) })

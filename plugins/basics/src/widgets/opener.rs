@@ -49,6 +49,16 @@ impl WidgetFactory for OpenerFactory {
         (248, 184)
     }
 
+    fn example(&self) -> serde_json::Value {
+        serde_json::json!({ "entries": [{ "kind": "link", "target": "https://example.com" }, { "kind": "folder", "target": "C:\\공부" }, { "kind": "app", "target": "notepad.exe", "args": "할일.txt" }] })
+    }
+
+    fn runs(&self, state: &serde_json::Value) -> Vec<String> {
+        let option: OpenerOption = serde_json::from_value(state.clone()).unwrap_or_default();
+        let one = |e: &Entry| format!("누르면 {}: {} {}", if e.kind == Kind::App { "켜요" } else { "열어요" }, e.target, e.args).trim_end().to_string();
+        option.entries.iter().map(one).collect()
+    }
+
     fn create(&self, state: &serde_json::Value, _window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: OpenerOption = serde_json::from_value(state.clone()).unwrap_or_default();
         let view = cx.new(|_| OpenerWidget { entries: option.entries, error: None });

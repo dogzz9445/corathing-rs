@@ -21,6 +21,34 @@ pub struct DataSourceDef {
     pub config: Value,
 }
 
+/// 파일에서 온 설정을 데이터소스로 띄우기 전에 플러그인이 살펴본 것 ([`crate::board_file`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Vetted {
+    /// 넣어도 되게 고친 설정. 스스로 시키는 것(규칙)은 꺼 둔다.
+    pub config: Value,
+    /// 이 설정이 실행하는 프로그램. 넣기 전에 사용자에게 글자 그대로 보인다. 스스로 하든 눌러서 하든 모두 적는다.
+    pub runs: Vec<String>,
+    /// 이 설정으로 생기는 값들의 id.
+    pub points: Vec<String>,
+    /// `points` 말고도 나중에 생기는 값이 있을 수 있다.
+    pub more_points: bool,
+    /// 사용자가 알아 둘 것. 설정 안의 자리부터 적는다 (`rules[0].on: …`).
+    pub notes: Vec<String>,
+}
+
+impl Vetted {
+    /// 살필 것이 없는 설정.
+    pub fn new(config: Value) -> Self {
+        Vetted { config, more_points: true, ..Default::default() }
+    }
+
+    /// 값이 이것뿐이다.
+    pub fn points(mut self, points: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        (self.points, self.more_points) = (points.into_iter().map(Into::into).collect(), false);
+        self
+    }
+}
+
 pub(crate) fn first_version() -> u32 {
     1
 }

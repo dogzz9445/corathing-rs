@@ -3,10 +3,10 @@
 use corathing_sdk::Field;
 use corathing_sdk::corathing_core::todos::{self, Todos};
 use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, actions, texts};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, Vetted, actions, texts};
 use serde_json::Value as Json;
 
-use super::common::{arg, first_config, next_config};
+use super::common::{arg, first_config, next_config, strict_config, unless, wrong_ids};
 
 const CLEAR_DONE: &str = "clear_done";
 
@@ -24,6 +24,13 @@ impl DataSourceFactory for TodosFactory {
     }
     fn default_config(&self) -> Json {
         serde_json::to_value(Todos::default()).unwrap_or_default()
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({ "items": [{ "id": "t1", "text": "수학 3단원 풀기", "done": false }, { "id": "t2", "text": "단어 외우기", "done": true }] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (data, vetted) = strict_config::<Todos>(config)?;
+        unless(wrong_ids("items", data.items.iter().map(|t| t.id.as_str())), vetted.points(Todos::points().into_iter().map(|p| p.id)))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(TodosSource { data: first_config(config) })

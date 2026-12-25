@@ -5,7 +5,7 @@
 //! 하나라도 다르면 불러오지 않는다.
 
 /// 플러그인 규약 버전. trait 모양이 바뀌면 올린다.
-pub const PLUGIN_API_VERSION: u32 = 6;
+pub const PLUGIN_API_VERSION: u32 = 7;
 
 /// 비교에 쓰는 값들. 문자열 하나로 합쳐서 비교한다.
 #[derive(Debug, Clone, PartialEq, Eq)]

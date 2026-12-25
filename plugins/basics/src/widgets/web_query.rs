@@ -44,6 +44,9 @@ impl WidgetFactory for WebQueryFactory {
     fn options(&self) -> Vec<Field> {
         vec![Field::text("urls", "주소 (| 로 나눔, {query} 에 적은 글)")]
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "urls": "https://www.google.com/search?q={query}" })
+    }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let (view, instance) = configured(state, window, cx, |_, _| WebQueryWidget::default());
         instance.with_save(move |cx| serde_json::json!({ "urls": view.read(cx).raw }))

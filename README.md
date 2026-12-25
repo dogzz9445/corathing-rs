@@ -7,6 +7,8 @@
 
 - 프로젝트 탭 → 보드 탭 → 캔버스 위 위젯. 탭과 보드는 ＋ 로 추가한다.
   고른 보드 탭의 ▾ 나 오른쪽 클릭으로 이름을 바꾸거나 지운다. 두 번 눌러도 이름을 바꾼다. 지운 보드는 되돌릴 수 없고, 데이터소스는 남는다.
+- **파일로 보드 만들기**: "＋ 보드" 옆의 ▾ 에서 복사한 글이나 저장한 파일로 새 보드를 만든다. AI 에게 쓰게 해도 된다. 모양은 아래 "보드 파일" 에 있다.
+  틀린 곳이 있으면 자리와 함께 모두 알리고, 맞으면 무엇이 생기는지 보인 뒤 "만들기" 를 눌러야 만든다. 쓰던 보드는 바뀌지 않는다.
 - 위젯은 1픽셀 단위로 놓인다. 카드 머리를 끌면 옮기고, 오른쪽 아래 모서리를 끌면 크기가 바뀐다. 끄는 동안 좌표·크기가 보인다.
   보드의 `snap` 을 1보다 크게 하면 그 간격에 맞춘다. 겹쳐도 된다.
 - **파워포인트처럼 다루기**
@@ -161,7 +163,7 @@ crates/corathing-runtime         UI 없이 데이터소스를 돌리는 부분 (
 crates/corathing-sdk             플러그인 SDK. dylib 이라 GPUI 가 한 벌만 들어간다
   src/engine.rs                  런타임을 화면에 잇는 곳. 띄우고 설정을 읽는 권한은 본체만 갖는다
 crates/corathing-app             본체 (실행 파일 corathing)
-  src/workspace_view/            작업 공간 창: 캔버스, 끌기 계산(drag), 고치기, 되돌리기, 도구줄, 레이어 창, 카드 설정
+  src/workspace_view/            작업 공간 창: 캔버스, 끌기 계산(drag), 고치기, 되돌리기, 도구줄, 레이어 창, 카드 설정, 보드 파일로 만들기
   src/storage.rs                 작업 공간과 비밀 값 파일 열기, 예전 형식 옮기기, 윈도우 계정으로 잠그기
   src/field_form.rs, confirm.rs  할 일의 인자를 적는 칸들, 하기 전에 묻는 창
   src/host.rs, notices.rs        본체가 하는 일을 받는 데이터소스 `host`, 알림 창
@@ -184,6 +186,16 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
 위젯이나 데이터소스를 더할 때는 `plugins/basics/src` 의 `widgets/` 나 `sources/` 에 파일을 하나 만들고 `lib.rs` 에서 등록한다.
 보드·값·글자 해석처럼 화면과 상관없는 규칙은 `corathing-core` 에 두고 거기서 테스트한다.
 
+## 보드 파일
+
+보드 하나를 적은 JSON 이다. 예는 [`docs/board-example.json`](docs/board-example.json), 쓸 수 있는 위젯과 데이터소스와 그 예는 `corathing --describe` 가 낸다.
+
+- `sources` 는 이 보드가 쓰는 데이터소스다. 카드와 다른 데이터소스는 `"@room"` 처럼 이름으로 가리킨다. `@` 로 시작하는 보통 글은 `@@` 로 적는다.
+  종류와 이름이 같은 데이터소스가 이미 있으면 그것을 쓰고, 그 설정은 바꾸지 않는다.
+- `cards` 의 `rect` 는 `[왼쪽, 위, 너비, 높이]` (px)이고, 빼면 빈자리에 놓는다. `state` 와 `config` 는 `workspace.json` 에 적히는 것과 같은 모양이고, 빼면 새로 만들 때의 값을 쓴다.
+- 남이 쓴 파일일 수 있어서, 만들기 전에 실행하거나 여는 것과 새 데이터소스의 설정을 글자 그대로 보인다. 규칙은 꺼진 채로 넣고, 비밀 값은 넣지 않는다.
+- `corathing --check-board 파일` 은 창 없이 틀린 곳만 알린다. 틀린 곳이 있으면 1 로 끝난다.
+
 ## 플러그인 규약
 
 - 플러그인은 `crate-type = ["dylib"]` 이고 이 워크스페이스에서 같은 컴파일러(`rust-toolchain.toml`)로 빌드한다.
@@ -201,7 +213,10 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   기본 플러그인은 끌 수 없다.
 - 플러그인 오류로 앱이 자꾸 꺼지면 기본 플러그인만으로 켤지 묻는다. 직접 켤 때는 `corathing --no-plugins`. 이번 한 번만 그렇고, 설정창에서 말썽인 것을 끄면 된다.
 - 위젯은 바뀌지 않는 key(`basics.memo`)로 보드 파일에 저장된다. 모르는 key 는 건너뛰고 상태는 지우지 않는다.
-- 규약 버전 6: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
+- 규약 버전 7: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
+- 보드 파일과 AI 를 위해 위젯과 데이터소스는 `example()` 로 값을 채운 예를 낸다. 모두 기본 동작이 있어서 적지 않아도 된다.
+  프로그램을 켜거나 파일을 여는 위젯은 `WidgetFactory::runs` 에, 데이터소스는 `DataSourceFactory::vet` 에 무엇을 실행하는지 적는다. 만들기 전에 사용자에게 보인다.
+  `vet` 은 틀린 설정도 알리고, 생기는 값의 id 도 알려서 카드가 없는 값을 가리키면 본체가 잡아낸다.
 - 위젯이 본체에 부탁할 때도 데이터소스에 일을 시키듯이 한다: `live::invoke(cx, host::ID, host::NOTIFY, &live::args(&[(host::TEXT, "다 됐어요")]))`.
   할 수 있는 일은 `corathing-core` 의 `live::host` 에 있다 (열기, 앱 켜기, 글 복사, 알림, 본 창, 빠른 실행 바, 보드 열기, 카드 만들기).
 - 입력칸은 모두 `Field` 하나로 적는다: 카드 설정(`options`), 데이터소스 설정(`config_fields`), 항목의 칸(`CollectionInfo::fields`), 할 일의 인자(`ActionInfo::params`).
@@ -253,7 +268,8 @@ Rust 는 `rust-toolchain.toml` 의 버전이 자동으로 쓰인다 (GPUI 는 �
 cargo build --workspace
 cargo run -p corathing-app                       # 창 열기
 cargo run -p corathing-app -- --check-plugins    # 창 없이 플러그인만 불러 보기
-cargo run -p corathing-app -- --describe         # 위젯·데이터소스와 설정 칸을 JSON 으로
+cargo run -p corathing-app -- --describe         # 위젯·데이터소스와 설정 칸, 예를 JSON 으로
+cargo run -p corathing-app -- --check-board docs/board-example.json   # 보드 파일의 틀린 곳 찾기
 cargo test --workspace
 ```
 

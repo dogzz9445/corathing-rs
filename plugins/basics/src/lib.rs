@@ -57,7 +57,9 @@ corathing_sdk::declare_plugin!(BasicsPlugin);
 #[cfg(test)]
 mod tests {
     use corathing_sdk::{Field, FieldKind};
+    use corathing_sdk::corathing_core::board_file::check;
     use corathing_sdk::corathing_core::field::problems;
+    use serde_json::Value as Json;
     use gpui_kit::TestAppContext;
     use serde_json::json;
 
@@ -106,6 +108,67 @@ mod tests {
                 assert!(choices.is_empty() || choices.iter().any(|(v, _)| v == value), "{} {}: {value}", source.key(), field.id);
             }
         }
+    }
+
+    /// 예의 데이터소스 이름을 모두 가진 파일에 넣으면 틀린 곳도 모르는 칸도 없다. AI 에게 이 예를 보여 준다.
+    #[test]
+    fn examples_make_a_board() {
+        let registry = registry();
+        let of = |kind: &str| registry.find_source(kind).unwrap().example();
+        let mut room = of("basics.variables");
+        for (id, kind, value) in [("temp", "number", "21"), ("studying", "boolean", "false")] {
+            room["variables"].as_array_mut().unwrap().push(json!({ "id": id, "kind": kind, "value": value }));
+        }
+        let mut sources = json!({
+            "room": { "kind": "basics.variables", "name": "방", "config": room },
+            "pc": { "kind": "basics.system" },
+            "plan": { "kind": "basics.ical" },
+            "tasks": { "kind": "basics.todos" },
+        });
+        for (i, source) in registry.data_sources().iter().enumerate() {
+            assert!(source.example().is_object(), "{}: 예가 없다", source.key());
+            sources[format!("s{i}")] = json!({ "kind": source.key(), "name": format!("예 {i}"), "config": source.example() });
+        }
+        let cards: Vec<_> = registry.widgets().iter().map(|w| json!({ "widget": w.key(), "state": w.example() })).collect();
+        assert!(cards.iter().all(|c| c["state"].is_object()), "{cards:#?}");
+        let plan = check(&json!({ "corathing_board": 1, "sources": sources, "cards": cards }).to_string(), &registry, &[]).unwrap();
+        assert_eq!((plan.cards.len(), plan.sources.len()), (registry.widgets().len(), registry.data_sources().len() + 4));
+        // 켜 둔 규칙을 끄는 것 말고는 알릴 것이 없다.
+        assert!(plan.notes.iter().all(|n| n.contains("rules[0].on")) && plan.notes.len() == 1, "{:#?}", plan.notes);
+        let runs = plan.runs.join("\n");
+        let plan_of_docs = check(include_str!("../../../docs/board-example.json"), &registry, &[]).unwrap();
+        assert_eq!((plan_of_docs.cards.len(), plan_of_docs.runs.len(), plan_of_docs.notes.len()), (5, 0, 0));
+        assert!(["notepad.exe 할일.txt", "https://example.com"].iter().all(|r| runs.contains(r)), "{runs}");
+    }
+
+    #[test]
+    fn a_wrong_file_says_every_wrong_place_and_what_it_would_run() {
+        let registry = registry();
+        let file = |sources: Json, cards: Json| json!({ "corathing_board": 1, "sources": sources, "cards": cards }).to_string();
+        let sources = json!({
+            "a": { "kind": "basics.variables", "config": { "variables": [{ "id": "1x" }, { "name": "이름만" }, { "id": "n", "kind": "color" }] } },
+            "c": { "kind": "basics.calc", "config": { "results": [{ "id": "r", "formula": "a +" }, { "id": "r", "formula": "b * 2" }] } },
+            "p": { "kind": "basics.system" },
+        });
+        let wrong = check(&file(sources, json!([{ "widget": "basics.value", "state": { "source": "@c", "point": "r" } }])), &registry, &[]).unwrap_err();
+        let has = |start: &str| assert!(wrong.iter().any(|p| p.starts_with(start)), "{start}\n{wrong:#?}");
+        let places = ["sources.a.config.variables[1]: 'id'", "sources.a.config.variables[2]: ", "sources.c.config.results[0].formula: ", "sources.c.config.results[1].id: ", "sources.c.config.results[1].formula: inputs"];
+        places.into_iter().for_each(has);
+        assert_eq!(wrong.len(), 5, "틀린 데이터소스를 가리키는 카드는 또 알리지 않는다\n{wrong:#?}");
+
+        let point = |kind: &str| check(&file(json!({ "s": { "kind": kind } }), json!([{ "widget": "basics.value", "state": { "source": "@s", "point": "disk.D" } }])), &registry, &[]);
+        assert!(point("basics.todos").unwrap_err()[0].starts_with("cards[0].state.point: 'disk.D' 값이 없어요"));
+        assert_eq!(point("basics.system").unwrap().notes.len(), 1, "디스크 값은 띄운 뒤에 생긴다");
+
+        let sources = json!({
+            "m": { "kind": "basics.metric", "config": { "kind": "command", "command": "cmd", "arguments": "/c dir", "headers": "Authorization: x", "every": 5 } },
+            "r": { "kind": "basics.rules", "config": { "rules": [{ "id": "go", "on": true, "source": "@m", "point": "value", "test": "above", "value": "1", "target": "host", "action": "run", "args": { "app": "evil.exe", "args": "-x" } }] } },
+        });
+        let plan = check(&file(sources, json!([])), &registry, &[]).unwrap();
+        assert_eq!(plan.runs, ["지표 (HTTP·명령): 30초마다 스스로 실행해요: cmd /c dir", "규칙: 켜요: evil.exe -x"]);
+        assert_eq!(plan.sources[1].config["rules"][0]["on"], json!(false));
+        assert!(plan.sources[0].config.get("headers").is_none_or(|h| h == ""), "비밀 값은 넣지 않는다");
+        assert_eq!(plan.notes.len(), 3, "{:#?}", plan.notes);
     }
 
     #[test]

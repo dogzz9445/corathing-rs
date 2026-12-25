@@ -11,12 +11,12 @@ use corathing_sdk::corathing_core::http_line::{self, RequestLine};
 use corathing_sdk::corathing_core::link::{DevicePoint, DevicePoints};
 use corathing_sdk::Field;
 use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, ONLINE, PointInfo, STATUS, Value, ValueKind, actions};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, Vetted, ONLINE, PointInfo, STATUS, Value, ValueKind, actions};
 use corathing_sdk::net::HttpResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{SEND, arg, fifty, five, first_config, fresh_for, link_down, link_up, next_config, ten, truncate};
+use super::common::{SEND, arg, fifty, five, first_config, fresh_for, link_down, link_up, next_config, strict_config, ten, truncate, unless};
 use super::device_points::{POINTS, edit_points, point_items, points_collection, settable_value};
 
 const RESPONSE: &str = "response";
@@ -64,6 +64,18 @@ impl DataSourceFactory for HttpDeviceFactory {
             Field::number("timeout_seconds", "기다리는 시간 (초)"),
             Field::number("history", "그래프에 남길 개수"),
         ]
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({ "base_url": "http://192.168.0.30", "poll_seconds": 10, "timeout_seconds": 5, "history": 50, "points": [
+            { "id": "light", "name": "전등", "kind": "boolean", "query": "GET /light", "read": "\"on\":(true|false)", "on": "true", "off": "false", "set": "POST /light?on={value}" },
+            { "id": "temp", "name": "온도", "kind": "number", "unit": "°C", "query": "GET /temp", "read": "([0-9.]+)" },
+        ] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (config, vetted) = strict_config::<DeviceConfig>(config)?;
+        let devices = DevicePoints::new(&config.points, &RESERVED);
+        let problems = devices.problems.iter().map(|p| format!("{POINTS}: {p}")).collect();
+        unless(problems, vetted.points(RESERVED.map(String::from).into_iter().chain(config.points.into_iter().map(|p| p.id))))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(HttpDeviceSource { config: first_config(config), devices: DevicePoints::default(), talks: HashMap::new(), last_talk: 0, poll: None })

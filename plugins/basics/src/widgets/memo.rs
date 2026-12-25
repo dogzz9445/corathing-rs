@@ -27,6 +27,10 @@ impl WidgetFactory for MemoFactory {
         (360, 260)
     }
 
+    fn example(&self) -> serde_json::Value {
+        serde_json::json!({ "text": "수학 3단원 복습" })
+    }
+
     fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: MemoOption = serde_json::from_value(state.clone()).unwrap_or_default();
         let view = cx.new(|cx| MemoWidget::new(option.text, window, cx));

@@ -270,6 +270,9 @@ pub mod host {
     /// 카드를 하나 만든다. 인자: widget (위젯 key), board (비우면 지금 보드), title (비워도 된다).
     pub const ADD_CARD: &str = "add_card";
 
+    /// 본체가 할 수 있는 일 모두.
+    pub const ACTIONS: [&str; 8] = [OPEN, RUN, COPY, NOTIFY, SHOW, QUICK_BAR, BOARD, ADD_CARD];
+
     pub const TEXT: &str = "text";
     pub const TARGET: &str = "target";
     pub const APP: &str = "app";

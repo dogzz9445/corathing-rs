@@ -13,11 +13,11 @@ use corathing_sdk::corathing_core::ical::{self, Occurrence, SimpleEvent, VEvent,
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::Field;
 use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Texts, Value, ValueKind, actions, texts};
+use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Vetted, Item, PointInfo, Texts, Value, ValueKind, actions, texts};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{arg, first_config, new_item_fields, next_config, thirty};
+use super::common::{arg, first_config, new_item_fields, next_config, strict_config, thirty, unless};
 
 pub const KIND: &str = "basics.ical";
 pub const UPCOMING: &str = "upcoming";
@@ -287,6 +287,20 @@ impl DataSourceFactory for IcalFactory {
         }
         Ok(config)
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "refresh_minutes": 30, "days_ahead": 30, "export_path": "", "events": [
+            { "id": "e1", "title": "모의고사", "date": "2027-03-11", "start": "09:00", "end": "17:00", "location": "3층" },
+            { "id": "e2", "title": "개교기념일", "date": "2027-03-19" },
+        ] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (config, mut vetted) = strict_config::<Config>(config)?;
+        let problems = config.events.iter().enumerate().filter_map(|(i, e)| Some(format!("{EVENTS}[{i}]: {}", e.check().err()?))).collect();
+        if !config.export_path.trim().is_empty() {
+            vetted.runs.push(format!("내보내기를 누르면 이 파일에 써요: {}", config.export_path));
+        }
+        unless(problems, vetted.points(points().into_iter().map(|p| p.id)))
+    }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(IcalSource { config: first_config(config), feeds: Vec::new(), job: None })
     }
@@ -307,6 +321,19 @@ const TICK: &str = "tick";
 
 fn notes(feeds: &[Feed]) -> String {
     feeds.iter().map(|f| f.note.as_str()).collect::<Vec<_>>().join(" / ")
+}
+
+fn points() -> Vec<PointInfo> {
+    vec![
+        PointInfo::new("next", "다음 일정", ValueKind::Text),
+        PointInfo::new("next_title", "다음 일정 제목", ValueKind::Text),
+        PointInfo::new("next_time", "다음 일정 시각", ValueKind::Text),
+        PointInfo::new("next_start", "다음 일정 시작", ValueKind::Time),
+        PointInfo::new("next_in_minutes", "다음 일정까지", ValueKind::Number).unit("분"),
+        PointInfo::new("today_count", "오늘 남은 일정", ValueKind::Number),
+        PointInfo::new("upcoming_count", "다가오는 일정", ValueKind::Number),
+        PointInfo::new("status", "상태", ValueKind::Text),
+    ]
 }
 
 fn publish(config: &Config, feeds: &[Feed], cx: &mut Cx) {
@@ -363,16 +390,7 @@ fn publish(config: &Config, feeds: &[Feed], cx: &mut Cx) {
         .collect();
     let text = Field::text;
     let state = cx.state_mut();
-    state.set_points(vec![
-        PointInfo::new("next", "다음 일정", ValueKind::Text),
-        PointInfo::new("next_title", "다음 일정 제목", ValueKind::Text),
-        PointInfo::new("next_time", "다음 일정 시각", ValueKind::Text),
-        PointInfo::new("next_start", "다음 일정 시작", ValueKind::Time),
-        PointInfo::new("next_in_minutes", "다음 일정까지", ValueKind::Number).unit("분"),
-        PointInfo::new("today_count", "오늘 남은 일정", ValueKind::Number),
-        PointInfo::new("upcoming_count", "다가오는 일정", ValueKind::Number),
-        PointInfo::new("status", "상태", ValueKind::Text),
-    ]);
+    state.set_points(points());
     let view = |id: &str, name: &str| CollectionInfo {
         id: id.into(),
         name: name.into(),

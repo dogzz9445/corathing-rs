@@ -6,12 +6,12 @@ use std::time::Duration;
 use corathing_sdk::corathing_core::{extract, http_line};
 use corathing_sdk::Field;
 use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, PointInfo, STATUS, Value, ValueKind, actions};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, Vetted, PointInfo, STATUS, Value, ValueKind, actions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::command::run_command;
-use super::common::{first_config, fresh_for, next_config, ten, thirty};
+use super::common::{first_config, fresh_for, next_config, strict_config, ten, thirty};
 
 const VALUE: &str = "value";
 
@@ -85,6 +85,16 @@ impl DataSourceFactory for MetricFactory {
             Field::number("timeout_seconds", "기다리는 시간 (초)"),
             Field::number("history", "그래프에 남길 개수"),
         ]
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({ "kind": "http", "url": "https://api.example.com/status", "command": "", "arguments": "", "value_path": "data.items[0].value", "unit": "°C", "min": 0, "max": 50, "interval_seconds": 60, "timeout_seconds": 10, "history": 60 })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (config, mut vetted) = strict_config::<MetricConfig>(config)?;
+        if config.kind == "command" && !config.command.trim().is_empty() {
+            vetted.runs.push(format!("{}초마다 스스로 실행해요: {} {}", config.interval_seconds.max(1), config.command, config.arguments).trim_end().to_string());
+        }
+        Ok(vetted.points([VALUE, STATUS]))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(MetricSource { config: first_config(config), job: None })

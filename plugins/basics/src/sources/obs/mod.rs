@@ -16,13 +16,13 @@ use corathing_sdk::corathing_core::{ids, link, obs};
 use corathing_sdk::{Choice, Field};
 use corathing_sdk::corathing_runtime::{Cx, Job, Message, Reply, Source};
 use corathing_sdk::live::{
-    ActionInfo, Args, CollectionInfo, CONNECTED, DataSourceFactory, DURATION, Item, Link, PointInfo, STATUS, Value, ValueKind, actions,
+    ActionInfo, Args, CollectionInfo, CONNECTED, DataSourceFactory, Vetted, DURATION, Item, Link, PointInfo, STATUS, Value, ValueKind, actions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use self::worker::{Cmd, Event, worker};
-use super::common::{arg, fifty, first_config, five, link_down, link_up, next_config, yes};
+use super::common::{arg, fifty, first_config, five, link_down, link_up, next_config, strict_config, unless, wrong_ids, yes};
 
 const SCENE: &str = "scene";
 const SCENES: &str = "scenes";
@@ -96,6 +96,14 @@ impl DataSourceFactory for ObsFactory {
             Field::number("reconnect_seconds", "다시 연결 (초)").hint("0 이면 다시 연결하지 않아요"),
             Field::number("poll_seconds", "방송 시간 읽는 간격 (초)"),
         ]
+    }
+    fn example(&self) -> Json {
+        json!({ "host": "127.0.0.1", "port": 4455, "auto_connect": true, "reconnect_seconds": 5, "poll_seconds": 1, "history": 50, "audio_inputs": [{ "id": "mic", "input": "마이크/AUX" }] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (config, vetted) = strict_config::<ObsConfig>(config)?;
+        let problems = wrong_ids("audio_inputs", config.audio_inputs.iter().map(|i| i.id.as_str()));
+        unless(problems, vetted.points(RESERVED.map(String::from).into_iter().chain(config.audio_inputs.into_iter().map(|i| i.id))))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(ObsSource::new(config, Arc::new(worker)))

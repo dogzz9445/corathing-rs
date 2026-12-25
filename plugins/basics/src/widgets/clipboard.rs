@@ -36,6 +36,10 @@ impl WidgetFactory for ClipboardFactory {
         (300, 260)
     }
 
+    fn example(&self) -> serde_json::Value {
+        serde_json::json!({ "keep": false, "items": [] })
+    }
+
     fn create(&self, state: &serde_json::Value, _window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: ClipboardOption = serde_json::from_value(state.clone()).unwrap_or_default();
         let keep = option.keep;

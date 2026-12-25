@@ -38,6 +38,10 @@ impl WidgetFactory for TimerFactory {
         serde_json::json!({ "minutes": 25 })
     }
 
+    fn example(&self) -> serde_json::Value {
+        serde_json::json!({ "minutes": 50 })
+    }
+
     fn create(&self, state: &serde_json::Value, _window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: TimerOption =
             serde_json::from_value(state.clone()).unwrap_or(TimerOption { minutes: default_minutes() });

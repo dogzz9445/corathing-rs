@@ -229,6 +229,12 @@ mod tests {
     }
 
     #[test]
+    fn the_list_of_actions_is_whole() {
+        let (runtime, _) = desk();
+        assert_eq!(runtime.actions(host::ID).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), host::ACTIONS);
+    }
+
+    #[test]
     fn errands_wait_for_the_screen_in_order() {
         let (mut runtime, shared) = desk();
         let mut ask = |action: &str, args: &[(&str, &str)]| runtime.command(Command::new(host::ID, action, live::args(args))).1;

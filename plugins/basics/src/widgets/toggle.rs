@@ -45,6 +45,10 @@ impl WidgetFactory for ToggleFactory {
         ]
     }
 
+    fn example(&self) -> Json {
+        serde_json::json!({ "label": "스탠드", "source": "@room", "point": "lamp", "on": false })
+    }
+
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let (view, instance) = configured(state, window, cx, |_, _| ToggleWidget::default());
         instance.with_save(move |cx| {

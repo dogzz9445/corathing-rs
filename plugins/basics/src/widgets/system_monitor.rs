@@ -34,6 +34,9 @@ impl WidgetFactory for MonitorFactory {
             Field::boolean("graph", "CPU 그래프"),
         ]
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "source": "@pc", "cpu": true, "memory": true, "disk": true, "network": true, "graph": true })
+    }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         configured(state, window, cx, |_, _| MonitorWidget::default()).1
     }

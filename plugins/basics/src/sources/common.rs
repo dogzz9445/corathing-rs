@@ -1,6 +1,7 @@
 //! 데이터소스들이 함께 쓰는 것: 인자 꺼내기, 설정 읽기와 기본값, 연결 상태.
 
-use corathing_sdk::live::{Args, Link, NEW_ITEM_NAME, Texts, Value, actions, texts};
+use corathing_sdk::corathing_core::ids;
+use corathing_sdk::live::{Args, Link, NEW_ITEM_NAME, Texts, Value, Vetted, actions, texts};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json};
@@ -68,6 +69,80 @@ pub fn first_config<T: DeserializeOwned>(config: &Json) -> T {
 /// 설정을 바꿀 때. 맞지 않는 칸은 지금 값을 그대로 둔다.
 pub fn next_config<T: DeserializeOwned + Serialize>(config: &Json, now: &T) -> T {
     read_config(config, &serde_json::to_value(now).unwrap_or_default())
+}
+
+/// 남이 쓴 설정을 읽는다 ([`corathing_sdk::live::DataSourceFactory::vet`]). [`read_config`] 와 달리 맞지 않는 칸을 고치지 않고 모두 알린다.
+/// 안쪽의 모르는 칸은 알아 둘 것으로 적는다 (맨 바깥 칸은 본체가 본다).
+pub fn strict_config<T: DeserializeOwned + Serialize>(config: Json) -> Result<(T, Vetted), Vec<String>> {
+    let mut given = config.as_object().cloned().unwrap_or_default();
+    given.retain(|_, v| !v.is_null());
+    let alone = |key: &str, value: Json| serde_json::from_value::<T>(serde_json::json!({ key: value })).err().map(|e| plain(&e));
+    let mut problems = Vec::new();
+    for (key, value) in &given {
+        match value {
+            // 목록 자체가 맞는 칸이면 항목마다 본다.
+            Json::Array(items) if alone(key, Json::Array(Vec::new())).is_none() => {
+                problems.extend(items.iter().enumerate().filter_map(|(i, item)| Some(format!("{key}[{i}]: {}", alone(key, vec![item.clone()].into())?))));
+            }
+            _ => problems.extend(alone(key, value.clone()).map(|e| format!("{key}: {e}"))),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let read: T = serde_json::from_value(Json::Object(given.clone())).map_err(|e| vec![format!("전체: {}", plain(&e))])?;
+    let kept = serde_json::to_value(&read).unwrap_or_default();
+    let mut vetted = Vetted::new(config);
+    for (key, value) in &given {
+        lost(key, value, &kept[key], &mut vetted.notes);
+    }
+    Ok((read, vetted))
+}
+
+fn plain(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    match text.strip_prefix("missing field `").and_then(|rest| rest.split('`').next()) {
+        Some(field) => format!("'{field}' 칸이 있어야 해요"),
+        None => format!("쓸 수 없는 값이에요 ({text})"),
+    }
+}
+
+/// 읽고 나서 사라진 칸을 찾는다. 빈 값은 원래 적지 않는 것이라 세지 않는다.
+fn lost(path: &str, given: &Json, kept: &Json, notes: &mut Vec<String>) {
+    match (given, kept) {
+        (Json::Object(given), Json::Object(kept)) => {
+            for (key, value) in given {
+                match kept.get(key) {
+                    Some(kept) => lost(&format!("{path}.{key}"), value, kept, notes),
+                    None if value.is_null() || value == "" || value == &Json::Bool(false) || value.as_array().is_some_and(Vec::is_empty) => {}
+                    None => notes.push(format!("{path}.{key}: 모르는 칸이라 쓰지 않아요")),
+                }
+            }
+        }
+        (Json::Array(given), Json::Array(kept)) => given.iter().zip(kept).enumerate().for_each(|(i, (given, kept))| lost(&format!("{path}[{i}]"), given, kept, notes)),
+        _ => {}
+    }
+}
+
+/// 포인트의 이름이 되는 id 들이 쓸 수 있고 겹치지 않는지. 틀린 곳을 `list[0].id: 까닭` 으로 돌려준다.
+pub fn wrong_ids<'a>(list: &str, given: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let check = |(i, id): (usize, &'a str)| {
+        let problem = if !ids::valid(id) {
+            "영문자로 시작하고 영문자·숫자·_ - . 만 써 주세요"
+        } else if !seen.insert(id) {
+            "같은 id 가 앞에 또 있어요"
+        } else {
+            return None;
+        };
+        Some(format!("{list}[{i}].id: {problem} (지금: '{id}')"))
+    };
+    given.into_iter().enumerate().filter_map(check).collect()
+}
+
+/// 틀린 곳이 없으면 그대로, 있으면 모두.
+pub fn unless(problems: Vec<String>, vetted: Vetted) -> Result<Vetted, Vec<String>> {
+    if problems.is_empty() { Ok(vetted) } else { Err(problems) }
 }
 
 pub fn link_up(note: String) -> Link {

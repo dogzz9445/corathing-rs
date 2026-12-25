@@ -19,6 +19,7 @@ mod boards;
 mod canvas;
 mod drag;
 mod edit;
+mod from_file;
 mod header;
 mod history;
 mod input;
@@ -470,7 +471,7 @@ impl Render for WorkspaceView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _w, cx| {
-                    if this.add_menu_open || matches!(this.tab_work, Some(TabWork::Menu(_))) {
+                    if this.add_menu_open || matches!(this.tab_work, Some(TabWork::Menu(_) | TabWork::NewMenu)) {
                         this.add_menu_open = false;
                         this.tab_work = None;
                         cx.notify();
@@ -509,6 +510,7 @@ impl Render for WorkspaceView {
                 )
             })
             .children(self.remove_question(&p, cx))
+            .children(self.file_window(window, &p, cx))
             .children(crate::confirm::overlay(window, &p, cx))
     }
 }
@@ -699,6 +701,33 @@ mod tests {
         cx.simulate_input("서재");
         cx.simulate_keystrokes("enter");
         view.read_with(cx, |view, _| assert_eq!(view.ws.projects[0].workflows[0].name, "서재"));
+    }
+
+    #[test]
+    fn a_board_file_is_shown_before_anything_is_made() {
+        let mut cx = TestAppContext::single();
+        let (view, cx, _) = open(&mut cx);
+        let look = |cards: Json, cx: &mut VisualTestContext| {
+            let text = json!({ "corathing_board": 1, "name": "새것", "cards": cards }).to_string();
+            view.update_in(cx, |view, window, cx| view.look_at_file(Ok(text), window, cx));
+            cx.run_until_parked();
+        };
+        let boards = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.ws.projects[0].workflows.len());
+        let before = boards(cx);
+        look(json!([{ "widget": "test.none" }]), cx);
+        view.update_in(cx, |view, window, cx| {
+            assert!(matches!(&view.tab_work, Some(TabWork::FromFile(Err(problems))) if problems.len() == 1));
+            view.make_board(window, cx);
+        });
+        look(json!([{ "widget": "test.kept", "rect": [300, 0, 200, 100] }, { "widget": "test.made", "title": "둘째" }]), cx);
+        assert_eq!(boards(cx), before, "보기만 했다");
+        view.update_in(cx, |view, window, cx| view.make_board(window, cx));
+        view.read_with(cx, |view, _| {
+            let board = view.ws.current_board();
+            assert_eq!((board.name.as_str(), view.slots.len(), view.tab_work.is_none()), ("새것", 2, true));
+            assert_eq!((board.widgets[1].title.as_deref(), board.widgets[1].rect), (Some("둘째"), Rect::new(0, 0, 220, 140)));
+        });
+        assert_eq!(boards(cx), before + 1);
     }
 
     #[test]
