@@ -75,14 +75,25 @@ try {
     Start-Sleep 3  # 2초마다 저장한다
     Shot "crash-$when-1"
     Click $main 478 260
-    if ($when -eq "later") { [C]::PostMessageW($main, 0x112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null }  # 트레이로 보낸다
+    if ($when -eq "later") {
+      # 트레이로 보낸다. 누른 단추가 올라오기 전에 닫기가 먼저 닿으면 윈도우가 닫기를 버린다.
+      Start-Sleep -Milliseconds 500
+      [C]::PostMessageW($main, 0x112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null
+      Check "later: 꺼지기 전에 트레이로 들어간다" (Wait-For { -not [C]::IsWindowVisible($main) } 2)
+    }
     Check "$when`: 오류로 꺼진다" ($started.WaitForExit(15000))
     "  끝난 번호 0x{0:X8}" -f $started.ExitCode
     Check "$when`: 다시 켜진다" (Wait-For { $h = Main; $h -ne [IntPtr]::Zero -and [C]::Pid($h) -ne $started.Id } 30)
     Start-Sleep 4
     Shot "crash-$when-2"
     Check "$when`: 앱이 하나만 돌고 있다" ((Running).Count -eq 1)
-    if ($when -eq "later") { Check "later: 트레이에 있던 앱은 트레이로 돌아간다" (-not [C]::IsWindowVisible((Main))) }
+    if ($when -eq "later") {
+      Check "later: 트레이에 있던 앱은 트레이로 돌아간다" (-not [C]::IsWindowVisible((Main)))
+      Start-Process $exe  # 다시 실행하면 켜져 있는 창을 보인다
+      Check "later: 트레이에서 다시 열린다" (Wait-For { [C]::IsWindowVisible((Main)) } 10)
+      Start-Sleep 1
+      Shot "crash-later-3"
+    }
     else { Check "$when`: 창이 보인다" ([C]::IsWindowVisible((Main))) }
     Check "$when`: 저장한 것이 남아 있다" ((Get-Content $file -Raw).Contains("kept$when"))
     Stop-All

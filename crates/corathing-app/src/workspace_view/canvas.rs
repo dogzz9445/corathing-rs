@@ -226,7 +226,13 @@ impl WorkspaceView {
 
     fn card_body(&self, index: usize, placement: &WidgetPlacement, card: &Card, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let error = match card {
-            Card::Missing { key } => return div().text_sm().text_color(p.muted).child(format!("{key} — 상태는 보존됨")).into_any_element(),
+            Card::Missing { key, why } => {
+                let text = match why {
+                    Some(why) => format!("{why} 보이지 않아요. 내용은 그대로 있어요."),
+                    None => format!("{key} — 상태는 보존됨"),
+                };
+                return div().text_sm().text_color(p.muted).child(text).into_any_element();
+            }
             Card::Widget { instance, .. } => match instance.failed() {
                 Some(error) => error,
                 None => return instance.element(),

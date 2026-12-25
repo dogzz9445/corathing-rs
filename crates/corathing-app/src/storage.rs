@@ -115,7 +115,7 @@ fn blank_changed(original: &mut Json, id: &str, before: &Json, after: &Json) {
 }
 
 /// 아직 없는 파일 이름: `a.json`, `a-2.json` …
-fn free_name(path: &Path) -> PathBuf {
+pub fn free_name(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     std::iter::once(path.to_path_buf())
         .chain((2..).map(|n| path.with_file_name(format!("{stem}-{n}.json"))))

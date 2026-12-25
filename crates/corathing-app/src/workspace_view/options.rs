@@ -140,7 +140,7 @@ impl WorkspaceView {
             self.build_args_form(id, window, cx);
         }
         let placement = self.ws.current_board().widgets[index].clone();
-        let mut card = std::mem::replace(&mut self.slots[index].card, Card::Missing { key: "".into() });
+        let mut card = std::mem::replace(&mut self.slots[index].card, Card::Missing { key: "".into(), why: None });
         self.renew_card(&mut card, &placement, window, cx);
         self.slots[index].card = card;
         cx.notify();

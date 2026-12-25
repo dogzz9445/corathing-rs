@@ -16,6 +16,7 @@ pub mod link;
 pub mod live;
 pub mod netprofile;
 pub mod obs;
+pub mod plugin_list;
 pub mod quick;
 pub mod secrets;
 pub mod settings;

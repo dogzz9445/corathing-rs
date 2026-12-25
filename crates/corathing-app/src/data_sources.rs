@@ -59,7 +59,10 @@ fn keeper(cx: &App) -> Rc<Keeper> {
 
 /// 비밀 값을 채우고 지금 모양으로 옮긴 설정으로 만든다. 어느 하나라도 안 되면 파일에 있던 설정을 그대로 들고 있는다.
 fn try_start(def: &DataSourceDef, registry: &Registry, cx: &mut App) -> Result<(Box<dyn Source>, Saved), String> {
-    let factory = registry.find_source(&def.kind).ok_or_else(|| format!("'{}' 종류를 띄울 플러그인이 없어요", def.kind))?;
+    let factory = registry.find_source(&def.kind).ok_or_else(|| match crate::plugins::why_missing(&def.kind, cx) {
+        Some(why) => format!("{why} 돌지 않아요. 설정은 그대로 있어요"),
+        None => format!("'{}' 종류를 띄울 플러그인이 없어요", def.kind),
+    })?;
     let filled = cx.global_mut::<SecretStore>().0.fill(&def.id, &def.config);
     let version = factory.config_version();
     let config = datasource::upgrade(def.version, version, filled, |from, config| guard::catch(|| factory.migrate(from, config))?)?;
