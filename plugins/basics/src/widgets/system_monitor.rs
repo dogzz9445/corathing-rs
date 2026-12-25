@@ -82,7 +82,7 @@ fn bar_row(label: String, value: Option<f64>, detail: String, color: Hsla, track
 impl Render for MonitorWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (accent, muted, warning, danger, track) = (theme.primary, theme.muted_foreground, theme.warning, theme.danger, theme.secondary);
+        let (muted, warning, danger, track) = (theme.muted_foreground, theme.warning, theme.danger, theme.secondary);
         let note = binding_note(&self.binding, Some("x"), "");
         let hub: Option<Entity<Hub>> = self.binding.as_ref().and_then(|b| b.hub.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -93,7 +93,7 @@ impl Render for MonitorWidget {
             let color = |v: Option<f64>| match v.unwrap_or(0.0) {
                 v if v >= 90.0 => danger,
                 v if v >= 70.0 => warning,
-                _ => accent,
+                _ => muted,
             };
             if flag(&self.state, "cpu", true) {
                 let v = num("cpu");
@@ -138,7 +138,7 @@ impl Render for MonitorWidget {
             if flag(&self.state, "graph", true) {
                 let history = s.history("cpu");
                 if history.len() > 1 {
-                    graph = Some(sparkline(&history, Some(100.0), accent, 34.0));
+                    graph = Some(sparkline(&history, Some(100.0), muted, 34.0));
                 }
             }
         }

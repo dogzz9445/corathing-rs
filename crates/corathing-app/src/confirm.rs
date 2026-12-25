@@ -4,7 +4,7 @@ use corathing_sdk::live;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, MouseButton, MouseDownEvent, Render, Window, div, px};
 
-use crate::ui::{Palette, panel, pill};
+use crate::ui::{Palette, main_pill, panel, pill};
 
 /// 물음이 뜨거나 없어지면 이 창을 다시 그린다. 창을 만들 때 한 번 부른다.
 pub fn watch<T: 'static>(cx: &mut Context<T>) {
@@ -19,7 +19,8 @@ pub fn overlay<T: Render>(window: &Window, p: &Palette, cx: &Context<T>) -> Opti
         return None;
     }
     let button = |label: &'static str, main: bool, yes: bool| {
-        pill(label, main, p.border, p).on_mouse_down(
+        let button = if main { main_pill(label, p) } else { pill(label, false, p.border, p) };
+        button.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();

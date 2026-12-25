@@ -11,6 +11,7 @@ pub struct Palette {
     pub foreground: Hsla,
     pub muted: Hsla,
     pub border: Hsla,
+    /// 켜진 상태와 꼭 누를 버튼에만 쓴다. 고른 것은 `picked` 를 쓴다.
     pub accent: Hsla,
     pub on_accent: Hsla,
     pub danger: Hsla,
@@ -23,6 +24,8 @@ pub struct Palette {
     /// 작은 버튼·표시 바탕.
     pub chip: Hsla,
     pub hover: Hsla,
+    /// 고른 탭·칩·줄 바탕.
+    pub picked: Hsla,
 }
 
 impl Palette {
@@ -42,22 +45,28 @@ impl Palette {
             chrome: t.title_bar,
             chip: t.secondary,
             hover: t.secondary_hover,
+            picked: t.secondary_active,
         }
     }
 }
 
-/// 둥근 알약 모양 고르기 버튼. 켜지면 강조색으로 채우고, 꺼지면 `border` 색 테두리만 긋는다.
+/// 둥근 알약 모양 고르기 버튼. 고르면 회색으로 채우고, 아니면 `border` 색 테두리만 긋는다.
 pub fn pill(label: impl Into<SharedString>, on: bool, border: Hsla, p: &Palette) -> Div {
     let d = div().px_3().py_1().rounded_full().text_xs().cursor_pointer().child(label.into());
-    if on { d.bg(p.accent).text_color(p.on_accent) } else { d.border_1().border_color(border) }
+    if on { d.bg(p.picked).text_color(p.foreground) } else { d.border_1().border_color(border) }
 }
 
-/// 누르면 일을 하는 알약 버튼: 글자와 테두리가 같은 색.
+/// 꼭 누를 버튼: 강조색으로 채운 알약. 한 자리에 하나만 둔다.
+pub fn main_pill(label: impl Into<SharedString>, p: &Palette) -> Div {
+    pill(label, true, p.border, p).bg(p.accent).text_color(p.on_accent)
+}
+
+/// 지우기처럼 색으로 알리는 알약 버튼: 글자와 테두리가 같은 색.
 pub fn action_pill(label: impl Into<SharedString>, color: Hsla, p: &Palette) -> Div {
     pill(label, false, color, p).text_color(color)
 }
 
-/// 옆 창에 들어가는 작은 고르기 칩. 켜지면 강조색으로 채운다.
+/// 옆 창에 들어가는 작은 고르기 칩. 고르면 회색으로 채운다.
 pub fn chip(text: impl Into<SharedString>, on: bool, p: &Palette) -> Div {
     let p = *p;
     div()
@@ -66,7 +75,7 @@ pub fn chip(text: impl Into<SharedString>, on: bool, p: &Palette) -> Div {
         .rounded_full()
         .text_xs()
         .cursor_pointer()
-        .when(on, |d| d.bg(p.accent).text_color(p.on_accent))
+        .when(on, |d| d.bg(p.picked).text_color(p.foreground))
         .when(!on, |d| d.border_1().border_color(p.border).hover(move |d| d.bg(p.hover)))
         .child(text.into())
 }

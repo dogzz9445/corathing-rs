@@ -15,7 +15,7 @@ impl WorkspaceView {
             .pr_4()
             .text_lg()
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .text_color(p.accent)
+            .text_color(p.foreground)
             .child("Corathing");
         let tabs = div().flex().items_center().gap_1().p_1().rounded_full().bg(p.chip).children(self.project_tabs(p, cx));
         div()
@@ -72,7 +72,7 @@ impl WorkspaceView {
             tabs.push(
                 tab()
                     .px_3()
-                    .when(active, |d| d.bg(p.accent).text_color(p.on_accent))
+                    .when(active, |d| d.bg(p.picked).text_color(p.foreground))
                     .when(!active, |d| d.text_color(p.muted).hover(|d| d.text_color(p.foreground)))
                     .child(SharedString::from(project.name.clone()))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.select_project(i, w, cx)))
@@ -103,7 +103,7 @@ impl WorkspaceView {
                 tab()
                     .px_3()
                     .border_b_2()
-                    .border_color(if active { p.accent } else { gpui_kit::transparent_black() })
+                    .border_color(if active { p.foreground } else { gpui_kit::transparent_black() })
                     .text_color(if active { p.foreground } else { p.muted })
                     .child(SharedString::from(board.name.clone()))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.select_workflow(i, w, cx)))
@@ -133,8 +133,8 @@ impl WorkspaceView {
             .child(self.add_menu(&p, cx))
             .child(
                 button("빠른 실행 바")
-                    .bg(p.accent)
-                    .text_color(p.on_accent)
+                    .bg(p.chip)
+                    .hover(move |d| d.bg(p.hover))
                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _w, cx| crate::quick_bar::toggle(cx))),
             )
             .child(

@@ -112,7 +112,7 @@ impl Render for ClipboardWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let hover = cx.theme().secondary_hover;
-        let accent = cx.theme().primary;
+        let foreground = cx.theme().foreground;
         let rows = self.items.iter().enumerate().map(|(i, text)| {
             let copied = self.copied == Some(i);
             div()
@@ -126,7 +126,7 @@ impl Render for ClipboardWidget {
                 .cursor_pointer()
                 .hover(|d| d.bg(hover))
                 .child(div().flex_1().truncate().text_sm().child(SharedString::from(preview(text))))
-                .when(copied, |d| d.child(div().text_xs().text_color(accent).child("복사됨")))
+                .when(copied, |d| d.child(div().text_xs().text_color(muted).child("복사됨")))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.copy(i, cx)))
         });
         div()
@@ -144,7 +144,7 @@ impl Render for ClipboardWidget {
                     .child(
                         div()
                             .cursor_pointer()
-                            .hover(|d| d.text_color(accent))
+                            .hover(|d| d.text_color(foreground))
                             .child("비우기")
                             .on_mouse_down(
                                 MouseButton::Left,

@@ -162,11 +162,11 @@ impl Render for SliderWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let value = current(&self.slider, cx);
         let theme = cx.theme();
-        let (accent, muted, danger) = (theme.primary, theme.muted_foreground, theme.danger);
+        let (foreground, muted, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
         let label = bound_label(self.label.as_deref(), self.binding.as_ref(), &self.point, "값", cx);
         let stale = self.binding.as_ref().and_then(|b| b.stale_note(&self.point, cx));
         let shown = with_age(live::format_number(value as f64, self.unit.as_deref(), Some(0)), stale.clone());
-        let color = if stale.is_some() { muted } else { accent };
+        let color = if stale.is_some() { muted } else { foreground };
         let note = point_note(self.binding.as_ref(), &self.point);
         div()
             .size_full()

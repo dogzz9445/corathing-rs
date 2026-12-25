@@ -115,7 +115,7 @@ try {
   Check "트레이를 누르면 다시 보인다" (Wait-For { [W]::IsWindowVisible($main) } 5)
   Start-Sleep 1
   $c = Client $main
-  Check "다시 보인 창에 화면이 그려져 있다" ((Pixel ($c.Left + 450) ($c.Top + 60)) -eq "0F131B")
+  Check "다시 보인 창에 화면이 그려져 있다" ((Pixel ($c.Left + 450) ($c.Top + 60)) -eq "181B20")
   Check "다시 보인 창이 맨 앞이다" ([W]::GetForegroundWindow() -eq $main)
   Shot "3-shown-again"
 

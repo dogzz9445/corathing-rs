@@ -493,7 +493,7 @@ impl Render for WorkspaceView {
                         .border_color(p.border)
                         .text_xs()
                         .text_color(p.muted)
-                        .children(self.notice.clone().map(|n| div().text_color(p.accent).child(n)))
+                        .children(self.notice.clone().map(|n| div().text_color(p.foreground).child(n)))
                         .children(self.plugin_troubles.iter().cloned()),
                 )
             })

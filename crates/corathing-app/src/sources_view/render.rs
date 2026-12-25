@@ -11,7 +11,7 @@ use serde_json::Value as Json;
 use super::{ItemRow, SourcesView};
 use crate::data_sources;
 use crate::picks;
-use crate::ui::{Palette, action_pill, chip, panel, pill};
+use crate::ui::{Palette, action_pill, chip, main_pill, panel, pill};
 
 /// 항목의 칸이 이보다 많으면 한 줄에 다 넣지 않고 칸마다 이름을 붙여 줄바꿈한다.
 const MAX_FIELDS_IN_LINE: usize = 5;
@@ -42,9 +42,9 @@ fn list_entry(name: impl Into<SharedString>, detail: impl Into<SharedString>, on
         .py_2()
         .rounded_md()
         .cursor_pointer()
-        .when(on, |d| d.bg(p.hover))
-        .hover(move |d| d.bg(p.hover))
-        .child(div().text_sm().when(on, |d| d.text_color(p.accent)).child(name.into()))
+        .when(on, |d| d.bg(p.picked))
+        .when(!on, |d| d.hover(move |d| d.bg(p.hover)))
+        .child(div().text_sm().child(name.into()))
         .child(div().text_xs().text_color(p.muted).child(detail.into()))
 }
 
@@ -68,7 +68,7 @@ fn run_on_press(
 fn outcome_line(outcome: &Outcome, p: &Palette) -> Option<Div> {
     let (text, color) = match outcome.status() {
         Status::Running(note) => (note, p.muted),
-        Status::Done(message) => (message?, p.accent),
+        Status::Done(message) => (message?, p.foreground),
         Status::Failed(problem) => (problem, p.warning),
         Status::Cancelled => return None,
     };
@@ -87,7 +87,7 @@ impl Render for SourcesView {
             .flex()
             .flex_col()
             .gap_3()
-            .children(self.message.clone().map(|m| div().text_xs().text_color(p.accent).child(m)))
+            .children(self.message.clone().map(|m| div().text_xs().text_color(p.foreground).child(m)))
             .children(self.outcome.as_ref().and_then(|o| outcome_line(o, &p)))
             .children(self.detail(&p, cx));
         div()
@@ -111,7 +111,7 @@ impl SourcesView {
         });
         let toggle = div()
             .mt_2()
-            .child(action_pill(if self.add_open { "닫기" } else { "＋ 데이터소스 추가" }, p.accent, p))
+            .child(pill(if self.add_open { "닫기" } else { "＋ 데이터소스 추가" }, false, p.border, p))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _w, cx| {
@@ -213,7 +213,7 @@ impl SourcesView {
         });
         let nothing = found.is_empty().then(|| div().text_xs().text_color(p.muted).child("찾은 것이 없어요. 위에 직접 적어도 돼요"));
         let key = field.id.clone();
-        let again = action_pill("다시 찾기", p.accent, p)
+        let again = pill("다시 찾기", false, p.border, p)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.find_again(&key, cx)));
         div().flex().flex_wrap().items_center().gap_1().children(chips).children(nothing).child(again)
     }
@@ -222,7 +222,7 @@ impl SourcesView {
     fn stopped_row(&self, id: &str, p: &Palette, cx: &Context<Self>) -> Option<Div> {
         let source = id.to_string();
         data_sources::is_stopped(id, cx).then(|| {
-            let button = action_pill("다시 켜기", p.accent, p).on_mouse_down(
+            let button = main_pill("다시 켜기", p).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
                     data_sources::restart(&source, cx);
@@ -278,7 +278,7 @@ impl SourcesView {
         let buttons: Vec<Div> = source_actions
             .iter()
             .filter(|a| a.params.is_empty())
-            .map(|a| action_pill(a.name.clone(), p.accent, p).on_mouse_down(MouseButton::Left, run_on_press(cx, id, &a.id, Args::new())))
+            .map(|a| pill(a.name.clone(), false, p.border, p).on_mouse_down(MouseButton::Left, run_on_press(cx, id, &a.id, Args::new())))
             .collect();
         let open = self.action_form.as_ref().map(|(id, _)| id.as_str());
         let forms: Vec<Div> = source_actions
@@ -286,7 +286,7 @@ impl SourcesView {
             .filter(|a| !a.params.is_empty() && !a.takes_one_value() && ![actions::ADD, actions::UPDATE, actions::REMOVE].contains(&a.id.as_str()))
             .map(|a| {
                 let (id, action) = (id.to_string(), a.clone());
-                pill(format!("{} …", a.name), open == Some(&a.id), p.accent, p)
+                pill(format!("{} …", a.name), open == Some(&a.id), p.border, p)
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.toggle_action(&id, &action, w, cx)))
             })
             .collect();
@@ -296,7 +296,7 @@ impl SourcesView {
         let inputs = self.action_inputs.iter().map(|(action, state)| labeled(action_name(source_actions, action), 140.0, input(state), p));
         let opened = self.action_form.as_ref().map(|(action, form)| {
             let (source, action, form_of) = (id.to_string(), action.clone(), form.clone());
-            let run = action_pill("하기", p.accent, p).on_mouse_down(
+            let run = main_pill("하기", p).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
                     let args = form_of.read(cx).args();
@@ -330,7 +330,7 @@ impl SourcesView {
             self.item_row(id, collection, row, item, source_actions, p, cx)
         });
         let new_item = live::args(&[(actions::COLLECTION, &collection.id), ("text", "새 할 일"), ("name", live::NEW_ITEM_NAME)]);
-        let add = action_pill(format!("＋ {} 추가", collection.name), p.accent, p)
+        let add = pill(format!("＋ {} 추가", collection.name), false, p.border, p)
             .on_mouse_down(MouseButton::Left, run_on_press(cx, id, actions::ADD, new_item));
         section(format!("{} ({}개)", collection.name, items.len()), p).children(header).children(rows).child(div().child(add))
     }
@@ -377,7 +377,7 @@ impl SourcesView {
         }
         let this_item = || live::args(&[(actions::COLLECTION, &collection.id), (actions::ITEM, &row.item)]);
         let buttons = collection.item_actions.iter().map(|action| {
-            action_pill(action_name(source_actions, action), p.accent, p)
+            pill(action_name(source_actions, action), false, p.border, p)
                 .on_mouse_down(MouseButton::Left, run_on_press(cx, id, action, this_item()))
         });
         let remove = pill("지우기", false, p.border, p).on_mouse_down(MouseButton::Left, run_on_press(cx, id, actions::REMOVE, this_item()));
@@ -433,11 +433,11 @@ fn points_section(id: &str, state: &LiveState, p: &Palette, cx: &Context<Sources
     let rows = state.points().iter().map(|point| {
         let value = live::format(state.latest(&point.id), point.unit.as_deref(), None);
         let stale = live::stale_note(state, &point.id);
-        let color = if stale.is_some() { p.muted } else { p.accent };
+        let color = if stale.is_some() { p.muted } else { p.foreground };
         let change = if point.writable && point.kind == ValueKind::Boolean {
             let args = live::args(&[(actions::POINT, &point.id)]);
             div().child(
-                action_pill("뒤집기", p.accent, p).on_mouse_down(MouseButton::Left, run_on_press(cx, id, actions::TOGGLE, args)),
+                pill("뒤집기", false, p.border, p).on_mouse_down(MouseButton::Left, run_on_press(cx, id, actions::TOGGLE, args)),
             )
         } else {
             div().text_color(p.muted).child(if point.writable { "바꿀 수 있음" } else { "" })

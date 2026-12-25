@@ -7,7 +7,7 @@ use gpui_kit::{AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Sh
 
 use super::drag::{Drag, DragPlan};
 use super::{Card, WorkspaceView};
-use crate::ui::{Palette, action_pill};
+use crate::ui::{Palette, main_pill};
 
 /// 카드 모서리 둥글기.
 const RADIUS: Pixels = px(14.0);
@@ -217,7 +217,6 @@ impl WorkspaceView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().size(px(6.0)).rounded_full().bg(if locked { p.muted } else { p.accent }))
                     .child(title)
                     .when(locked, |d| d.child(div().px_1p5().rounded_md().bg(p.chip).child("잠김"))),
             )
@@ -239,7 +238,7 @@ impl WorkspaceView {
             },
             Card::Failed { error, .. } => error.to_string(),
         };
-        let retry = action_pill("다시 켜기", p.accent, p).flex_none().on_mouse_down(
+        let retry = main_pill("다시 켜기", p).flex_none().on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, w, cx| {
                 cx.stop_propagation();
@@ -280,7 +279,7 @@ impl WorkspaceView {
                     .rounded(px(18.0))
                     .border_1()
                     .border_dashed()
-                    .border_color(p.accent.opacity(0.7))
+                    .border_color(p.muted)
                     .child(
                         div()
                             .absolute()
@@ -290,7 +289,7 @@ impl WorkspaceView {
                             .rounded_md()
                             .bg(p.background)
                             .text_xs()
-                            .text_color(p.accent)
+                            .text_color(p.muted)
                             .child(format!("그룹 {g}")),
                     );
                 Some(outline.into_any_element())

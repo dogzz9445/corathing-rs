@@ -56,6 +56,7 @@ impl WorkspaceView {
     fn layer_row(&self, index: usize, placement: &WidgetPlacement, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let p = *p;
         let (hidden, locked) = (placement.hidden, placement.locked);
+        let selected = self.selected.contains(&index);
         let hide = switch(format!("hide-{index}"), if hidden { "숨김" } else { "보임" }, hidden, &p).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
@@ -80,9 +81,9 @@ impl WorkspaceView {
             .rounded_md()
             .cursor_pointer()
             .text_sm()
-            .when(self.selected.contains(&index), |d| d.bg(p.hover).text_color(p.accent))
+            .when(selected, |d| d.bg(p.picked))
+            .when(!selected, |d| d.hover(move |d| d.bg(p.hover)))
             .when(hidden, |d| d.text_color(p.muted))
-            .hover(move |d| d.bg(p.hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, w, cx| this.select_from_list(index, e.modifiers, w, cx)),

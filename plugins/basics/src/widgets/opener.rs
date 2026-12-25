@@ -116,7 +116,6 @@ impl Render for OpenerWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let hover = cx.theme().secondary_hover;
-        let accent = cx.theme().primary;
         let pill = cx.theme().secondary;
         let rows = self.entries.iter().enumerate().map(|(i, entry)| {
             div()
@@ -134,7 +133,7 @@ impl Render for OpenerWidget {
                         .rounded_md()
                         .bg(pill)
                         .text_xs()
-                        .text_color(accent)
+                        .text_color(muted)
                         .child(kind_label(entry.kind)),
                 )
                 .child(div().flex_1().truncate().text_sm().child(label(entry)))

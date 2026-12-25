@@ -142,10 +142,10 @@ impl Render for QuickBar {
                 .border_1()
                 .border_color(p.border)
                 .cursor_pointer()
-                .hover(move |d| d.bg(p.hover).border_color(p.accent))
+                .hover(move |d| d.bg(p.hover).border_color(p.muted))
                 .relative()
                 .child(div().absolute().top(px(4.0)).left(px(7.0)).text_xs().text_color(p.muted).child(shortcut))
-                .child(div().px_1().text_xs().truncate().max_w(px(BUTTON - 8.0)).text_color(p.accent).child(kind))
+                .child(div().px_1().text_xs().truncate().max_w(px(BUTTON - 8.0)).text_color(p.muted).child(kind))
                 .child(div().px_1().text_sm().truncate().max_w(px(BUTTON - 8.0)).child(label))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.press(i, w, cx)))
         });
@@ -169,7 +169,7 @@ impl Render for QuickBar {
             .gap(px(6.0))
             .bg(p.background)
             .border_1()
-            .border_color(p.accent)
+            .border_color(p.border)
             .rounded(px(18.0))
             .text_color(p.foreground)
             .child(
