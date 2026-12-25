@@ -30,6 +30,17 @@ pub fn send_to_tray(window: &mut Window, cx: &mut App) -> bool {
         && crate::app_settings::hide(window, cx).inspect_err(|reason| eprintln!("트레이로 보내기: {reason}")).is_ok()
 }
 
+/// 명령 창에서 켰으면 알리는 글을 그 창에 낸다. 탐색기에서 켰으면 낼 곳이 없고, 새로 열지도 않는다.
+/// 파일로 돌려 둔 출력은 그대로 둔다.
+pub fn use_the_terminal() {
+    // SAFETY: 이 앱을 켠 프로세스의 명령 창에 붙기만 한다. 없으면 실패하고 아무것도 바뀌지 않는다.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 /// 오류로 앱을 더 돌릴 수 없을 때 바로 끝낸다. 러스트가 끝내게 두면 윈도우가 오류 보고를 만드는 동안 앱이 남아 있다.
 pub fn end_now() -> ! {
     // SAFETY: 이 프로세스를 끝낸다. 돌아오지 않는다.

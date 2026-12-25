@@ -122,6 +122,7 @@ try {
   [W]::PostMessageW($main, 0x112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null  # Alt+F4, 작업 표시줄의 닫기
   Check "Alt+F4 도 트레이로 보낸다" (Wait-For { -not [W]::IsWindowVisible($main) } 5)
   $second = Start-Process $Exe -PassThru
+  Check "명령 창이 함께 열리지 않는다" (-not (Wait-For { [W]::FindWindowW([NullString]::Value, (Resolve-Path $Exe).Path) -ne [IntPtr]::Zero } 3))
   Check "두 번째 실행은 바로 끝난다" ($second.WaitForExit(15000))
   Check "두 번째 실행이 창을 다시 보인다" (Wait-For { [W]::IsWindowVisible($main) } 5)
   Start-Sleep 1

@@ -10,6 +10,9 @@
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
 //! `--after-crash`, `--tell-crash` 는 오류로 꺼진 앱이 스스로 붙인다 ([`restart`]).
 
+// 켤 때 명령 창이 함께 열리지 않게 한다.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app_settings;
 mod chrome;
 mod command_editor;
@@ -39,6 +42,7 @@ use gpui_kit::*;
 use workspace_view::WorkspaceView;
 
 fn main() {
+    desktop::use_the_terminal();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if restart::tell(&args, plugin_list().as_deref()) {
         return;

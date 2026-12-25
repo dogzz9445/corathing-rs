@@ -75,7 +75,8 @@ jobs:
       - name: Run packaged build
         shell: pwsh
         run: |
-          dist/corathing/corathing.exe --check-plugins
+          # 창이 있는 앱이라 PowerShell 이 끝나기를 기다리지 않는다. 출력을 받으면 기다린다.
+          dist/corathing/corathing.exe --check-plugins | Out-Host
           "exit code: $LASTEXITCODE"
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
