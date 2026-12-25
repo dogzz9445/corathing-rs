@@ -88,6 +88,14 @@ pub enum Distribute {
     Vertical,
 }
 
+/// 같은 크기로 맞출 것.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameSize {
+    Width,
+    Height,
+    Both,
+}
+
 /// 픽셀 단위 사각형.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
@@ -455,6 +463,26 @@ impl Board {
         moved
     }
 
+    /// 고른 카드를 `indices` 의 맨 뒤 카드(마지막에 고른 것)와 같은 크기로 바꾼다. 왼쪽 위 자리는 그대로 둔다.
+    /// 그룹에 든 카드는 그룹의 모양이 흐트러지므로 세지 않는다. 잠긴 카드는 기준은 되지만 바뀌지 않는다.
+    /// 크기가 바뀐 카드 수를 돌려준다.
+    pub fn same_size(&mut self, indices: &[usize], how: SameSize) -> usize {
+        let single = |i: &usize| self.widgets.get(*i).is_some_and(|w| w.group.is_none());
+        let cards: Vec<usize> = indices.iter().copied().filter(single).collect();
+        let Some(size) = cards.last().map(|&i| self.widgets[i].rect) else { return 0 };
+        let mut changed = 0;
+        for i in cards {
+            let w = &mut self.widgets[i];
+            let width = if how == SameSize::Height { w.rect.width } else { size.width };
+            let height = if how == SameSize::Width { w.rect.height } else { size.height };
+            if !w.locked && (w.rect.width, w.rect.height) != (width, height) {
+                (w.rect.width, w.rect.height) = (width, height);
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// 위젯이 차지하는 전체 크기 (스크롤 영역용).
     pub fn extent(&self) -> (i32, i32) {
         self.widgets
@@ -530,6 +558,33 @@ mod tests {
         let mut v = boxes(&[(0, 0, 50, 10), (0, 15, 50, 10), (0, 90, 50, 10)]);
         v.distribute(&[0, 1, 2], Distribute::Vertical);
         assert_eq!(v.widgets[1].rect.y, 45);
+    }
+
+    #[test]
+    fn same_size_follows_the_card_picked_last() {
+        let start = [(0, 0, 100, 50), (200, 10, 300, 80), (0, 200, 120, 90)];
+        let sizes = |b: &Board| b.widgets.iter().map(|w| (w.rect.width, w.rect.height)).collect::<Vec<_>>();
+        let mut b = boxes(&start);
+        assert_eq!(b.same_size(&[2, 0, 1], SameSize::Width), 2);
+        assert_eq!(sizes(&b), [(300, 50), (300, 80), (300, 90)]);
+        assert_eq!(b.same_size(&[1, 2, 0], SameSize::Height), 2);
+        assert_eq!(sizes(&b), [(300, 50), (300, 50), (300, 50)]);
+        assert_eq!((b.widgets[1].rect.x, b.widgets[1].rect.y), (200, 10), "자리는 그대로");
+        assert_eq!(b.same_size(&[0, 1, 2], SameSize::Both), 0, "이미 같다");
+        // 잠긴 카드에 맞출 수는 있지만 잠긴 카드는 바뀌지 않는다.
+        let mut b = boxes(&start);
+        b.widgets[1].locked = true;
+        assert_eq!(b.same_size(&[0, 1], SameSize::Both), 1);
+        assert_eq!(b.same_size(&[1, 2], SameSize::Both), 0);
+        assert_eq!(sizes(&b), [(300, 80), (300, 80), (120, 90)]);
+        // 그룹에 든 카드는 바뀌지도, 기준이 되지도 않는다.
+        let mut b = boxes(&start);
+        b.widgets.push(b.widgets[0].clone());
+        b.group(&[0, 1]);
+        assert_eq!(b.same_size(&[2, 3, 0, 1], SameSize::Both), 1);
+        assert_eq!(sizes(&b), [(100, 50), (300, 80), (100, 50), (100, 50)]);
+        assert_eq!(b.same_size(&[0, 1], SameSize::Both), 0);
+        assert_eq!(b.same_size(&[], SameSize::Both), 0);
     }
 
     #[test]
