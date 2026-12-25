@@ -2,8 +2,9 @@
 //!
 //! - "쓸 값": 식에서 부를 이름과, 어느 데이터소스의 어느 값인지. 이름을 바꾸면 식에 적힌 것도 따라 바뀐다.
 //! - "계산": 식 하나가 포인트 하나가 된다. 식에 나온 값이 하나라도 지금 값이 아니면(끊김, 읽기 실패) 결과도 옛 값이 된다.
+//! - 식에 나온 값을 하나라도 다시 읽으면 결과가 그대로여도 다시 낸다. 그래서 그래프에 읽은 때마다 점이 찍힌다.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use corathing_sdk::corathing_core::formula::{self, Formula, valid_name};
 use corathing_sdk::corathing_core::ids;
@@ -33,17 +34,32 @@ impl DataSourceFactory for CalcFactory {
     fn default_config(&self) -> Json {
         serde_json::to_value(CalcConfig::default()).unwrap_or_default()
     }
+    fn config_fields(&self) -> Vec<Field> {
+        vec![Field::number("history", "그래프에 남길 개수").hint("2 ~ 1000")]
+    }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(CalcSource::new(first_config(config)))
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+fn default_history() -> usize {
+    60
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct CalcConfig {
+    #[serde(default = "default_history")]
+    history: usize,
     #[serde(default)]
     inputs: Vec<Input>,
     #[serde(default)]
     results: Vec<Calculation>,
+}
+
+impl Default for CalcConfig {
+    fn default() -> Self {
+        CalcConfig { history: default_history(), inputs: Vec::new(), results: Vec::new() }
+    }
 }
 
 /// 식에서 쓸 값 하나. 아직 고르지 않았으면 `source` 나 `point` 가 비어 있다.
@@ -101,6 +117,8 @@ impl Calculation {
 
 /// 지켜보는 값 하나의 마지막 모습.
 struct Known {
+    /// 읽은 때.
+    at: Option<i64>,
     /// 지금 믿을 수 있는 값이거나, 아닌 까닭.
     value: Result<Value, String>,
     /// 끊기거나 읽지 못했어도 남아 있는 값의 종류.
@@ -121,7 +139,7 @@ impl Known {
                 None => Ok(reading.value.clone()),
             },
         };
-        Known { value, kind: reading.and_then(|r| r.value.kind()), stale_since }
+        Known { at: reading.map(|r| r.at), value, kind: reading.and_then(|r| r.value.kind()), stale_since }
     }
 }
 
@@ -184,10 +202,19 @@ impl CalcSource {
         }
     }
 
-    /// 목록과 포인트를 알리고 모두 다시 계산한다.
-    fn publish(&mut self, cx: &mut Cx) {
+    /// 런타임이 알려 준 값들을 받아 적고 다시 계산한다.
+    fn take(&mut self, inputs: &Inputs, cx: &mut Cx) {
+        let known: BTreeMap<PointRef, Known> = self.inputs().into_iter().map(|point| (point.clone(), Known::of(&point, inputs))).collect();
+        let read = known.iter().filter(|(point, now)| self.known.get(point).is_none_or(|old| old.at != now.at || old.value != now.value)).map(|(point, _)| point.clone()).collect();
+        self.known = known;
+        self.publish(&read, cx);
+    }
+
+    /// 목록과 포인트를 알리고 모두 다시 계산한다. `read` 는 방금 다시 읽은 값들.
+    fn publish(&mut self, read: &BTreeSet<PointRef>, cx: &mut Cx) {
         let results: Vec<&Calculation> = self.config.results.iter().collect();
-        let outcomes: Vec<(String, Outcome)> = {
+        // 계산마다 결과와, 그 식에 쓰는 값을 방금 다시 읽었는지.
+        let outcomes: Vec<(String, Outcome, bool)> = {
             let formulas: Vec<_> = results.iter().map(|r| Formula::parse(&r.formula)).collect();
             let outcomes: Vec<Outcome> = results.iter().zip(&formulas).map(|(r, f)| self.calculate(r, f)).collect();
             for ((result, formula), outcome) in results.iter().zip(&formulas).zip(&outcomes) {
@@ -199,7 +226,9 @@ impl CalcSource {
                     self.kinds.insert(result.id.clone(), kind);
                 }
             }
-            results.iter().map(|r| r.id.clone()).zip(outcomes).collect()
+            let reads = |f: &Formula| f.names().into_iter().filter_map(|name| self.input(name)?.picked()).any(|point| read.contains(&point));
+            let again: Vec<bool> = formulas.iter().map(|f| f.as_ref().is_ok_and(reads)).collect();
+            results.iter().zip(outcomes).zip(again).map(|((r, outcome), again)| (r.id.clone(), outcome, again)).collect()
         };
         let points: Vec<PointInfo> = results
             .iter()
@@ -211,28 +240,29 @@ impl CalcSource {
         let wrong: Vec<String> = results
             .iter()
             .zip(&outcomes)
-            .filter_map(|(r, (_, outcome))| if let Outcome::Wrong(problem) = outcome { Some(format!("{}: {problem}", r.shown())) } else { None })
+            .filter_map(|(r, (_, outcome, _))| if let Outcome::Wrong(problem) = outcome { Some(format!("{}: {problem}", r.shown())) } else { None })
             .collect();
 
         let now = cx.now();
         let state = cx.state_mut();
         state.set_points(points);
+        state.set_history_capacity(self.config.history.clamp(2, 1000));
         state.set_collections(vec![inputs_collection(), results_collection()]);
         state.set_items(INPUTS, self.config.inputs.iter().map(input_item).collect());
         state.set_items(RESULTS, self.config.results.iter().map(result_item).collect());
         state.status = (!wrong.is_empty()).then(|| wrong.join(" / "));
-        for (id, outcome) in outcomes {
+        for (id, outcome, again) in outcomes {
             let last = state.reading(&id).cloned();
             match outcome {
                 Outcome::Soon => {}
                 Outcome::Value(value) => {
-                    if last.is_none_or(|last| last.value != value || last.problem.is_some()) {
+                    if again || last.is_none_or(|last| last.value != value || last.problem.is_some()) {
                         state.publish(&id, value, now);
                     }
                 }
                 Outcome::Wrong(problem) | Outcome::Failed(problem, None) => fail(state, &id, problem, now),
                 Outcome::Failed(problem, Some(since)) => {
-                    // 값이 그대로면 다시 내지 않으므로, 마지막으로 맞았던 때를 여기서 알린다.
+                    // 다시 읽자마자 끊겼으면 그때의 결과를 낸 적이 없으므로, 마지막으로 맞았던 때를 여기서 알린다.
                     if let Some(last) = last.filter(|last| last.problem.is_none() && last.at < since) {
                         state.publish(&id, last.value, since);
                     }
@@ -372,7 +402,7 @@ fn result_item(result: &Calculation) -> Item {
 
 impl Source for CalcSource {
     fn start(&mut self, cx: &mut Cx) {
-        self.publish(cx);
+        self.publish(&BTreeSet::new(), cx);
     }
 
     fn inputs(&self) -> Vec<PointRef> {
@@ -380,8 +410,11 @@ impl Source for CalcSource {
     }
 
     fn inputs_changed(&mut self, inputs: &Inputs, cx: &mut Cx) {
-        self.known = self.inputs().into_iter().map(|point| (point.clone(), Known::of(&point, inputs))).collect();
-        self.publish(cx);
+        self.take(inputs, cx);
+    }
+
+    fn inputs_read(&mut self, inputs: &Inputs, cx: &mut Cx) {
+        self.take(inputs, cx);
     }
 
     fn invoke(&mut self, action: &str, args: &Args, cx: &mut Cx) -> Reply {
@@ -392,7 +425,7 @@ impl Source for CalcSource {
             other => Err(format!("'{other}' 는 계산이 할 수 없는 일이에요")),
         };
         if result.is_ok() {
-            self.publish(cx);
+            self.publish(&BTreeSet::new(), cx);
         }
         result.map(|()| None).into()
     }
@@ -403,7 +436,7 @@ impl Source for CalcSource {
 
     fn reconfigure(&mut self, config: &Json, cx: &mut Cx) {
         self.config = next_config(config, &self.config);
-        self.publish(cx);
+        self.publish(&BTreeSet::new(), cx);
     }
 }
 
@@ -506,6 +539,58 @@ mod tests {
         b.pass(5);
         send(&mut b, "ds3", "off", "");
         assert_eq!((b.text("calc1"), at(&b)), ("7".into(), 70));
+    }
+
+    #[test]
+    fn the_graph_gets_a_point_every_time_an_input_is_read() {
+        let mut b = joined(&["a + b", "a > 28", "b"]);
+        let points = |b: &Bench| ["calc1", "calc2", "calc3"].map(|id| b.state().history(id).iter().filter(|v| v.is_finite()).count());
+        send(&mut b, "ds2", "on", "20");
+        send(&mut b, "ds3", "on", "1");
+        assert_eq!(points(&b), [1, 1, 1]);
+        for _ in 0..3 {
+            b.pass(10);
+            send(&mut b, "ds2", "on", "20");
+        }
+        assert_eq!((points(&b), at(&b)), ([4, 4, 1], 30), "값이 그대로여도, 그 값을 쓰는 계산에만 찍힌다");
+        send(&mut b, "ds2", "on", "20");
+        assert_eq!(points(&b), [4, 4, 1], "같은 초에 다시 읽은 것은 세지 않는다");
+        b.pass(10);
+        send(&mut b, "ds2", "on", "21");
+        assert_eq!((points(&b), b.text("calc1"), b.text("calc2")), ([5, 5, 1], "22".into(), "false".into()), "결과가 그대로인 계산에도 찍힌다");
+        update(&mut b, RESULTS, "calc3", "name", "이름");
+        assert_eq!(points(&b), [5, 5, 1], "설정만 고친 것은 읽은 것이 아니다");
+        b.pass(10);
+        send(&mut b, "ds2", "off", "");
+        b.pass(10);
+        send(&mut b, "ds3", "on", "1");
+        assert_eq!((b.stale("calc1"), points(&b)[2]), (true, 2), "한쪽이 끊긴 계산은 옛 값으로 남는다");
+    }
+
+    #[test]
+    fn a_calculation_of_a_calculation_is_drawn_too() {
+        let mut b = joined(&["a"]);
+        b.0.add("ds4", CalcFactory.source(&config(&[("x", "ds1", "calc1"), ("me", "ds4", "calc1")], &["x * 2"])));
+        for n in 1..=3 {
+            send(&mut b, "ds2", "on", "5");
+            assert_eq!(b.0.snapshot("ds4").unwrap().history("calc1").iter().filter(|v| **v == 10.0).count(), n);
+            b.pass(10);
+        }
+    }
+
+    #[test]
+    fn the_graph_keeps_as_many_points_as_the_settings_say() {
+        let mut settings = config(&[("a", "ds2", "value")], &["a"]);
+        settings["history"] = json!(3);
+        let mut b = Bench::new(CalcFactory, settings);
+        b.0.add("ds2", Box::new(Device));
+        for n in 0..5 {
+            send(&mut b, "ds2", "on", &n.to_string());
+            b.pass(1);
+        }
+        assert_eq!(b.state().history("calc1"), [2.0, 3.0, 4.0]);
+        assert_eq!(b.config()["history"], 3);
+        assert_eq!(first_config::<CalcConfig>(&json!({ "inputs": [], "results": [] })).history, 60, "예전에 저장한 계산");
     }
 
     #[test]

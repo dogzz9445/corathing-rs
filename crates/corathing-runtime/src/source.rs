@@ -43,8 +43,14 @@ pub trait Source: Send {
         let _ = (message, cx);
     }
 
-    /// 지켜보는 값이 바뀌었거나, 옛 값이 됐거나, 다시 지금 값이 됐다. 읽은 때만 바뀐 것은 알리지 않는다.
+    /// 지켜보는 값이 바뀌었거나, 옛 값이 됐거나, 다시 지금 값이 됐다. 읽은 때만 바뀐 것은 [`Source::inputs_read`] 로 알린다.
     fn inputs_changed(&mut self, inputs: &Inputs, cx: &mut Cx) {
+        let _ = (inputs, cx);
+    }
+
+    /// 지켜보는 값을 다시 읽었는데 값은 모두 그대로다. 하나라도 바뀌었으면 [`Source::inputs_changed`] 만 부른다.
+    /// 읽은 때는 초 단위라서 많아야 1초에 한 번이다. 읽을 때마다 무엇을 하는 쪽(그래프)만 쓴다.
+    fn inputs_read(&mut self, inputs: &Inputs, cx: &mut Cx) {
         let _ = (inputs, cx);
     }
 
@@ -293,6 +299,10 @@ impl Seen {
             _ => false,
         };
         same_reading && self.stale_since.is_some() == other.stale_since.is_some()
+    }
+
+    pub fn read_at(&self) -> Option<i64> {
+        self.reading.as_ref().map(|r| r.at)
     }
 }
 

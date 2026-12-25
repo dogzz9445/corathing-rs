@@ -4,7 +4,7 @@
 mod render;
 mod rows;
 
-use corathing_sdk::{Field, FieldKind, SecretShape};
+use corathing_sdk::{Choice, Field, FieldKind, SecretShape};
 use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Hub, Outcome, actions, host};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -73,6 +73,8 @@ pub struct SourcesView {
     selected: Option<String>,
     name: Option<Entity<InputState>>,
     config: Vec<(String, Entity<InputState>)>,
+    /// 입력칸 아래에 함께 보일 고를 것. 데이터소스를 고를 때와 "다시 찾기" 를 누를 때 찾는다.
+    suggested: Vec<(Field, Vec<Choice>)>,
     /// 비밀 값 칸과 새 값을 적는 입력칸. 저장된 값은 입력칸에 넣지 않는다.
     secrets: Vec<(Field, Entity<InputState>)>,
     /// "바꾸기" 를 눌러 입력칸을 연 비밀 값 칸.
@@ -115,6 +117,7 @@ impl SourcesView {
             selected: None,
             name: None,
             config: Vec::new(),
+            suggested: Vec::new(),
             secrets: Vec::new(),
             replacing: None,
             action_inputs: Vec::new(),
@@ -160,6 +163,7 @@ impl SourcesView {
 
         // 설정 입력칸
         self.config.clear();
+        self.suggested.clear();
         self.secrets.clear();
         self.replacing = None;
         let fields = data_sources::config_fields(&id, cx);
@@ -172,6 +176,9 @@ impl SourcesView {
             }
             if !field.is_typed() {
                 continue;
+            }
+            if let Some(found) = data_sources::suggestions(&id, &field, cx) {
+                self.suggested.push((field.clone(), found));
             }
             let text = field.to_text(config.get(&field.id));
             let hint = field.hint.clone().unwrap_or_default();
@@ -226,6 +233,27 @@ impl SourcesView {
             })
         });
         self.build_rows(window, cx);
+        cx.notify();
+    }
+
+    /// 고를 것을 다시 찾는다.
+    fn find_again(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        if let Some((field, found)) = self.suggested.iter_mut().find(|(f, _)| f.id == key) {
+            *found = data_sources::suggestions(&id, field, cx).unwrap_or_default();
+        }
+        cx.notify();
+    }
+
+    /// 고른 것을 입력칸에 적고 바로 넣는다.
+    fn pick_suggested(&mut self, field: &Field, choice: &Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(value)) = (self.selected.clone(), field.parse(&choice.value)) else { return };
+        if let Some((_, input)) = self.config.iter().find(|(key, _)| *key == field.id) {
+            input.update(cx, |input, cx| input.set_value(choice.value.clone(), window, cx));
+        }
+        data_sources::put_off(&id, field, value, cx);
+        self.pending = None;
+        self.message = data_sources::apply_waiting(cx).map(Into::into);
         cx.notify();
     }
 
@@ -388,6 +416,7 @@ impl SourcesView {
         self.action_form = None;
         self.outcome = None;
         self.config.clear();
+        self.suggested.clear();
         self.secrets.clear();
         self.rows.clear();
         self.picking = None;
@@ -440,6 +469,31 @@ mod tests {
         assert_eq!(cx.update(|_, cx| data_sources::config("ds1", cx)), json!({ "n": 1.0 }), "치는 동안에는 넣지 않는다");
         pass(500, cx);
         assert_eq!(cx.update(|_, cx| data_sources::config("ds1", cx)), json!({ "n": 5, "note": "메모" }));
+    }
+
+    #[test]
+    fn a_suggestion_fills_the_field_and_is_used_at_once() {
+        let mut cx = TestAppContext::single();
+        let (view, cx) = open_view(&mut cx);
+        let shown = view.read_with(cx, |view, _| view.suggested.iter().map(|(f, found)| (f.id.clone(), found.len())).collect::<Vec<_>>());
+        assert_eq!(shown, [("note".to_string(), 2)], "목록을 찾다가 고장 난 칸은 적기만 된다");
+        type_in(&view, "note", "하", cx);
+        view.update_in(cx, |view, window, cx| {
+            let (field, found) = view.suggested[0].clone();
+            view.pick_suggested(&field, &found[0], window, cx);
+        });
+        let note = |cx: &mut VisualTestContext| {
+            let typed = view.read_with(cx, |view, cx| view.config.iter().find(|(k, _)| k == "note").unwrap().1.read(cx).value().to_string());
+            (typed, cx.update(|_, cx| data_sources::config("ds1", cx)["note"].clone()))
+        };
+        assert_eq!(note(cx), ("하나".to_string(), json!("하나")));
+        pass(1000, cx);
+        assert_eq!(note(cx), ("하나".to_string(), json!("하나")), "먼저 치던 글이 덮지 않는다");
+        type_in(&view, "note", "셋", cx);
+        pass(1000, cx);
+        assert_eq!(note(cx).1, json!("셋"), "목록에 없는 것도 적을 수 있다");
+        view.update(cx, |view, cx| view.find_again("note", cx));
+        assert_eq!(view.read_with(cx, |view, _| view.suggested[0].1.len()), 2);
     }
 
     #[test]

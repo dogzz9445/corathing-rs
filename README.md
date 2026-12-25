@@ -51,6 +51,7 @@
   - 시스템 지표: CPU, 메모리, 디스크, 네트워크를 정한 간격으로 잰다 (sysinfo). `refresh`.
   - 실행 앱: 경로·인자·작업 폴더를 모아 두고 `run` 으로 켠다.
   - 소켓 (TCP·UDP), 시리얼 포트: 장치와 글자(또는 16진수)를 주고받는다. 줄 끝(LF·CRLF·CR·없음)으로 메시지를 나눈다.
+    시리얼 포트는 칸 아래에 나오는 꽂혀 있는 것 가운데 고르거나 이름을 직접 적는다.
     `connected` 를 바꾸면 연결·끊기, 끊기면 정한 초 뒤에 다시 연결. `send`, `set`, `toggle`, `refresh`.
   - 장치 포인트 (소켓·시리얼·HTTP 장치 공통): "전원" 같은 값을 보낼 글자(`POWER {value}`), 묻는 글자(`POWER?`),
     받은 글자에서 값을 찾는 정규식(`POWER=(?P<value>\w+)`), 켬·끔 글자로 정한다. 정한 간격마다 물어본다.
@@ -69,6 +70,7 @@
   - 계산: 다른 데이터소스의 값을 골라 이름을 붙이고 식으로 잇는다. 식 하나가 값 하나가 되고 값 타일 같은 위젯에 그대로 붙는다.
     셈 `+ - * / %`, 비교 `= != < <= > >=`, `and or not`, `if(조건, 참일 때, 거짓일 때)`, `min max avg abs round floor ceil`,
     글 `"…"`(`+` 로 이어 붙인다). 이름은 한글도 된다. 예: `(a + b) / 2`, `온도 > 28 and 창문`, `if(전원, "켜짐", "꺼짐")`.
+    쓰는 값을 다시 읽을 때마다 그래프에 점이 찍힌다. 몇 개를 남길지는 설정의 "그래프에 남길 개수" 로 정한다.
     식에 나온 값이 하나라도 끊기거나 읽지 못하면 계산한 값도 마지막 값으로 남아 흐려지고, 다시 읽으면 돌아온다.
   - 규칙: 값 하나를 지켜보다가 넘으면·밑돌면·같으면·켜지면·꺼지면 다른 데이터소스의 할 일 하나를 시킨다. 조건이 맞게 된 순간에 한 번만 시키고, 벗어났다가 다시 맞으면 또 시킨다.
     앱을 켜거나 규칙을 켤 때 이미 맞아 있으면 시키지 않고, 값이 끊긴 동안에는 가리지 않는다. 할 일에 적는 글의 `{value}` 는 그때의 값으로 바뀐다.
@@ -197,11 +199,12 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   기본 플러그인은 끌 수 없다.
 - 플러그인 오류로 앱이 자꾸 꺼지면 기본 플러그인만으로 켤지 묻는다. 직접 켤 때는 `corathing --no-plugins`. 이번 한 번만 그렇고, 설정창에서 말썽인 것을 끄면 된다.
 - 위젯은 바뀌지 않는 key(`basics.memo`)로 보드 파일에 저장된다. 모르는 key 는 건너뛰고 상태는 지우지 않는다.
-- 규약 버전 5: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
+- 규약 버전 6: `Registry::data_source` 로 데이터소스 종류를, `WidgetFactory::options` 로 카드 설정 칸을 낸다.
 - 위젯이 본체에 부탁할 때도 데이터소스에 일을 시키듯이 한다: `live::invoke(cx, host::ID, host::NOTIFY, &live::args(&[(host::TEXT, "다 됐어요")]))`.
   할 수 있는 일은 `corathing-core` 의 `live::host` 에 있다 (열기, 앱 켜기, 글 복사, 알림, 본 창, 빠른 실행 바, 보드 열기, 카드 만들기).
 - 입력칸은 모두 `Field` 하나로 적는다: 카드 설정(`options`), 데이터소스 설정(`config_fields`), 항목의 칸(`CollectionInfo::fields`), 할 일의 인자(`ActionInfo::params`).
   예: `Field::number("port", "포트").range(0.0, 65535.0)`, `Field::source("데이터소스", &[])`, `Field::point("point", "보여 줄 값", PointFilter::Any)`.
+  적는 칸에 고를 것도 함께 보이려면 `DataSourceFactory::suggestions` 에서 그 칸의 목록을 돌려준다 (데이터소스 설정만, `sources/link` 의 포트 참고).
   범위를 벗어난 숫자는 본체가 막는다. `corathing --describe` 가 모든 위젯·데이터소스와 그 칸을 JSON 으로 낸다.
 - 카드 설정의 참거짓·고르기 칸은 `default_state()` 에 처음 값을 적는다. 고른 적 없는 칸은 카드 설정 창이 그 값으로 보인다.
 - 설정 모양을 바꾸면 `config_version()` 을 하나 올리고 `migrate(옛 버전, 옛 설정)` 으로 한 버전씩 옮긴다 (위젯과 데이터소스 모두).
@@ -213,7 +216,7 @@ scripts/sim                      화면 확인용 가짜 장치 (TCP, HTTP, OBS)
   다른 데이터소스의 설정은 SDK 로 읽을 수 없다. 위젯 상태에는 비밀 값을 둘 수 없다.
 - 데이터소스는 `DataSourceFactory::source` 로 `corathing_runtime::Source` 를 돌려준다. 화면을 모르고, 할 수 있는 일은 모두 `Cx` 에 있다: 값 내기(`publish`), 알람(`after`), 뒤에서 할 일(`work`).
   계속 이어 두는 연결은 `work` 로 맡기고, 오는 소식은 `outbox` 로 보내 `received` 에서 받는다(`sources/link` 참고).
-  다른 데이터소스의 값을 쓰려면 `Source::inputs` 에 적는다. 바뀌거나 옛 값이 되면 `inputs_changed` 로 온다(`sources/calc.rs` 참고).
+  다른 데이터소스의 값을 쓰려면 `Source::inputs` 에 적는다. 바뀌거나 옛 값이 되면 `inputs_changed` 로, 다시 읽었는데 값이 그대로면 `inputs_read` 로 온다(`sources/calc.rs` 참고).
 - 위젯은 `live::Binding::from_state` 로 데이터소스의 상태(`live::Hub`)에 붙어 `cx.observe` 로 지켜본다. 읽기만 할 수 있다.
   데이터소스를 여럿 보려면 `Field::source(…).named("source2")` 처럼 칸을 더하고 `Binding::from_field(state, "source2", cx)` 로 하나씩 붙는다(`widgets/value.rs` 참고).
   값의 종류는 숫자·글자·참거짓·시각·목록과 값 없음(`Value::Empty`)이다. 걸린 시간은 단위가 `DURATION` 인 숫자로 낸다.

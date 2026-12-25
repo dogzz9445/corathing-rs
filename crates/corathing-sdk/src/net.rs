@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+use corathing_core::field::Choice;
+
 /// HTTP 응답.
 pub struct HttpResponse {
     pub status: u16,
@@ -197,8 +199,41 @@ impl SerialPort {
     }
 }
 
+/// 이 PC 의 시리얼 포트들을 고를 수 있게. USB 장치의 이름을 알면 함께 보인다. 찾지 못하면 빈 목록.
+#[inline(never)]
+pub fn serial_port_choices() -> Vec<Choice> {
+    let ports = serialport::available_ports().unwrap_or_default();
+    ports
+        .into_iter()
+        .map(|p| {
+            let product = if let serialport::SerialPortType::UsbPort(usb) = p.port_type { usb.product } else { None };
+            Choice { name: port_name(&p.port_name, product.as_deref()), value: p.port_name }
+        })
+        .collect()
+}
+
+/// 윈도우는 장치 이름 끝에 포트를 붙여 준다: `USB-SERIAL CH340 (COM3)`.
+fn port_name(port: &str, product: Option<&str>) -> String {
+    match product.map(|name| name.trim().trim_end_matches(&format!("({port})")).trim_end()).filter(|name| !name.is_empty()) {
+        Some(name) => format!("{port} · {name}"),
+        None => port.into(),
+    }
+}
+
 /// 이 PC 의 시리얼 포트 이름들 (COM3, /dev/ttyUSB0 …). 찾지 못하면 빈 목록.
 #[inline(never)]
 pub fn serial_ports() -> Vec<String> {
     serialport::available_ports().map(|ports| ports.into_iter().map(|p| p.port_name).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_says_what_is_plugged_in() {
+        assert_eq!(port_name("COM3", Some("USB-SERIAL CH340 (COM3)")), "COM3 · USB-SERIAL CH340");
+        assert_eq!(port_name("/dev/ttyUSB0", Some("FT232R USB UART")), "/dev/ttyUSB0 · FT232R USB UART");
+        assert_eq!((port_name("COM1", None), port_name("COM1", Some(" (COM1)"))), ("COM1".into(), "COM1".into()));
+    }
 }

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use corathing_sdk::corathing_runtime::Source;
 use corathing_sdk::engine::{self, Keeper};
-use corathing_sdk::{Field, Registry, clock, guard};
+use corathing_sdk::{Choice, Field, Registry, clock, guard};
 use corathing_sdk::corathing_core::datasource::{self, DataSourceDef, SOURCE_PREFIX};
 use corathing_sdk::corathing_core::secrets::Secrets;
 use corathing_sdk::corathing_core::workspace::Workspace;
@@ -247,6 +247,15 @@ pub fn config_fields(id: &str, cx: &App) -> Vec<Field> {
     kind.and_then(|kind| registry(cx)?.find_source(&kind).map(|f| f.config_fields())).unwrap_or_default()
 }
 
+/// 설정 칸에 함께 보일 고를 것. 목록이 없는 칸이면 None. 부를 때마다 새로 찾는다.
+pub fn suggestions(id: &str, field: &Field, cx: &App) -> Option<Vec<Choice>> {
+    let (_, _, kind) = live::list(cx).into_iter().find(|(i, _, _)| i == id)?;
+    let registry = registry(cx)?;
+    let factory = registry.find_source(&kind)?;
+    // 목록을 찾다가 고장 나도 칸에 적을 수는 있다.
+    guard::catch(|| factory.suggestions(&field.id)).unwrap_or_default()
+}
+
 /// 고친 칸을 적어 두기만 한다. [`apply_waiting`] 이 넣는다. 같은 칸은 마지막 값만 남는다.
 pub fn put_off(id: &str, field: &Field, value: Json, cx: &mut App) {
     let waiting = &mut cx.default_global::<Waiting>().0;
@@ -361,6 +370,13 @@ pub(crate) mod tests {
         }
         fn config_fields(&self) -> Vec<Field> {
             vec![Field::number("n", "수"), Field::text("note", "메모"), Field::secret("key", "열쇠")]
+        }
+        fn suggestions(&self, field: &str) -> Option<Vec<Choice>> {
+            match field {
+                "note" => Some(vec![Choice { value: "하나".into(), name: "하나 · 첫째".into() }, Choice { value: "둘".into(), name: "둘".into() }]),
+                "n" => panic!("찾다가 고장 났다"),
+                _ => None,
+            }
         }
         fn source(&self, config: &Json) -> Box<dyn Source> {
             Box::new(Holder(config.clone()))
