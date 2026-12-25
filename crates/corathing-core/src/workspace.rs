@@ -100,18 +100,25 @@ fn reshape(mut file: Json) -> Json {
     file
 }
 
+/// `json` 안의 글자마다 `f` 를 부른다.
+fn each_text(json: &Json, f: &mut dyn FnMut(&str)) {
+    match json {
+        Json::String(s) => f(s),
+        Json::Array(items) => items.iter().for_each(|v| each_text(v, f)),
+        Json::Object(fields) => fields.values().for_each(|v| each_text(v, f)),
+        _ => {}
+    }
+}
+
 impl Workspace {
     /// 지금까지 쓴 데이터소스 번호 중 가장 큰 것. 지워진 데이터소스를 아직 가리키는 카드·버튼·단축키의 번호도 센다.
     /// 새 데이터소스는 이보다 큰 번호를 받아야 옛 카드가 엉뚱한 데이터소스에 붙지 않는다.
     pub fn last_source_number(&self) -> u64 {
-        fn in_state(state: &serde_json::Value) -> u64 {
-            match state {
-                serde_json::Value::String(s) => ids::number(SOURCE_PREFIX, s).unwrap_or(0),
-                serde_json::Value::Array(items) => items.iter().map(in_state).max().unwrap_or(0),
-                serde_json::Value::Object(fields) => fields.values().map(in_state).max().unwrap_or(0),
-                _ => 0,
-            }
-        }
+        let in_state = |state: &Json| {
+            let mut last = 0;
+            each_text(state, &mut |s| last = last.max(ids::number(SOURCE_PREFIX, s).unwrap_or(0)));
+            last
+        };
         let sources = self.data_sources.iter().filter_map(|d| ids::number(SOURCE_PREFIX, &d.id));
         let cards = self.projects.iter().flat_map(|p| &p.workflows).flat_map(|b| &b.widgets).map(|w| in_state(&w.state));
         let pressed = [serde_json::json!(self.quick_buttons), serde_json::json!(self.hotkeys)];
@@ -165,9 +172,25 @@ impl Workspace {
         self.number_boards();
     }
 
+    /// 버튼, 단축키, 카드, 규칙이 가리키는 보드 번호. 지운 보드의 것도 들어 있다.
+    fn boards_pointed_at(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut look = |state: &Json| each_text(state, &mut |s| found.extend(ids::number(BOARD_PREFIX, s).map(|_| s.to_string())));
+        look(&serde_json::json!([self.quick_buttons, self.hotkeys]));
+        self.boards().flat_map(|(_, _, b)| &b.widgets).for_each(|w| look(&w.state));
+        self.data_sources.iter().for_each(|d| look(&d.config));
+        found
+    }
+
     /// 번호가 없거나 앞의 보드와 겹치는 보드에 새 번호를 붙인다. 있던 번호는 바꾸지 않는다.
+    /// 지운 보드를 아직 가리키는 버튼이 있으면 그 번호는 건너뛴다. 그러지 않으면 옛 버튼이 엉뚱한 보드를 연다.
     fn number_boards(&mut self) {
+        let missing = self.boards().enumerate().any(|(i, (_, _, b))| b.id.is_empty() || self.boards().take(i).any(|(_, _, other)| other.id == b.id));
+        if !missing {
+            return;
+        }
         let mut used: Vec<String> = self.boards().map(|(_, _, b)| b.id.clone()).filter(|id| !id.is_empty()).collect();
+        used.extend(self.boards_pointed_at());
         let mut seen: Vec<String> = Vec::new();
         for board in self.projects.iter_mut().flat_map(|p| &mut p.workflows) {
             if board.id.is_empty() || seen.contains(&board.id) {
@@ -207,6 +230,16 @@ impl Workspace {
         });
         self.selected_project = self.projects.len() - 1;
         self.number_boards();
+    }
+
+    /// 보드를 카드까지 지운다. 보던 보드가 지워지면 그 자리에 온 보드를 고르고, 하나도 남지 않으면 빈 보드를 만든다.
+    pub fn remove_board(&mut self, project: usize, board: usize) {
+        let Some(project) = self.projects.get_mut(project).filter(|p| board < p.workflows.len()) else { return };
+        project.workflows.remove(board);
+        if board < project.selected_workflow {
+            project.selected_workflow -= 1;
+        }
+        self.fix_selection();
     }
 
     pub fn add_workflow(&mut self) {
@@ -313,6 +346,26 @@ mod tests {
         ws.fix_selection();
         assert_eq!(ids(&ws), ["b1", "b4", "b2", "b5", "b3"]);
         assert_eq!(ws.find_board("b9"), None);
+    }
+
+    #[test]
+    fn a_removed_board_leaves_its_number_to_the_buttons_that_use_it() {
+        let mut ws = Workspace::sample();
+        ws.projects[0].selected_workflow = 2;
+        ws.remove_board(0, 1);
+        let names = |ws: &Workspace| ws.projects[0].workflows.iter().map(|b| format!("{} {}", b.id, b.name)).collect::<Vec<_>>();
+        assert_eq!((names(&ws), ws.current_board().name.as_str()), (vec!["b1 일상".into(), "b3 연결".into()], "연결"));
+        ws.hotkeys.push(Kept::Unknown(serde_json::json!({ "command": { "source": "host", "args": { "board": "b2" } } })));
+        ws.add_workflow();
+        assert_eq!(names(&ws)[2], "b5 보드 1", "단축키가 아직 b2 를 가리킨다");
+        // 보던 마지막 보드를 지우면 그 앞의 것을, 다 지우면 빈 보드를 보인다.
+        ws.remove_board(0, 2);
+        assert_eq!(ws.current_board().name, "연결");
+        ws.remove_board(0, 0);
+        ws.remove_board(0, 0);
+        assert_eq!((ws.projects[0].workflows.len(), ws.current_board().widgets.len()), (1, 0));
+        ws.remove_board(0, 7);
+        assert_eq!(ws.projects[0].workflows.len(), 1);
     }
 
     #[test]

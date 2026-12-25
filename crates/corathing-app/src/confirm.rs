@@ -2,7 +2,7 @@
 
 use corathing_sdk::live;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, MouseButton, MouseDownEvent, Render, Window, div, px};
+use gpui_kit::{Context, Div, MouseButton, MouseDownEvent, Render, SharedString, Window, div, px};
 
 use crate::ui::{Palette, main_pill, panel, pill};
 
@@ -18,33 +18,41 @@ pub fn overlay<T: Render>(window: &Window, p: &Palette, cx: &Context<T>) -> Opti
     if question.window.is_some_and(|w| w != window.window_handle() && cx.windows().contains(&w)) {
         return None;
     }
-    let button = |label: &'static str, main: bool, yes: bool| {
-        let button = if main { main_pill(label, p) } else { pill(label, false, p.border, p) };
-        button.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |_, _: &MouseDownEvent, _w, cx| {
-                cx.stop_propagation();
-                live::answer(yes, cx);
-            }),
-        )
-    };
+    let no = answer_button(pill("그만두기", false, p.border, p), cx, |_, _, cx| live::answer(false, cx));
+    let yes = answer_button(main_pill("하기", p), cx, |_, _, cx| live::answer(true, cx));
+    let from = question.from_source.then_some("규칙이 시킨 일이에요");
+    Some(cover(from, question.text.clone().into(), None, [no, yes], p))
+}
+
+/// 물음의 버튼. 아래에 있는 것이 같은 누름을 받지 않게 막는다.
+pub fn answer_button<T: 'static>(button: Div, cx: &Context<T>, answer: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static) -> Div {
+    button.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            answer(this, window, cx);
+        }),
+    )
+}
+
+/// 창 전체를 덮고 가운데에 물음을 보인다. `from` 은 누가 시켰는지, `note` 는 덧붙이는 말.
+pub fn cover(from: Option<&'static str>, text: SharedString, note: Option<SharedString>, buttons: [Div; 2], p: &Palette) -> Div {
     let card = panel(p)
         .w(px(360.0))
         .gap_4()
         .shadow_lg()
-        .children(question.from_source.then(|| div().text_xs().text_color(p.muted).child("규칙이 시킨 일이에요")))
-        .child(div().text_sm().child(question.text.clone()))
-        .child(div().flex().justify_end().gap_2().child(button("그만두기", false, false)).child(button("하기", true, true)));
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(p.background.opacity(0.7))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(card),
-    )
+        .children(from.map(|from| div().text_xs().text_color(p.muted).child(from)))
+        .child(div().text_sm().child(text))
+        .children(note.map(|note| div().text_xs().text_color(p.muted).child(note)))
+        .child(div().flex().justify_end().gap_2().children(buttons));
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(p.background.opacity(0.7))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(card)
 }
