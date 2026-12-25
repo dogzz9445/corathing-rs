@@ -91,36 +91,6 @@ impl WorkspaceView {
         tabs
     }
 
-    /// 보드 탭: 고른 탭에 밑줄.
-    fn board_tabs(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
-        let p = *p;
-        let project = &self.ws.projects[self.ws.selected_project];
-        let tab = || div().pt_1().pb(px(6.0)).cursor_pointer().hover(move |d| d.text_color(p.foreground));
-        let mut tabs: Vec<AnyElement> = Vec::new();
-        for (i, board) in project.workflows.iter().enumerate() {
-            let active = i == project.selected_workflow;
-            tabs.push(
-                tab()
-                    .px_3()
-                    .border_b_2()
-                    .border_color(if active { p.foreground } else { gpui_kit::transparent_black() })
-                    .text_color(if active { p.foreground } else { p.muted })
-                    .child(SharedString::from(board.name.clone()))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| this.select_workflow(i, w, cx)))
-                    .into_any_element(),
-            );
-        }
-        tabs.push(
-            tab()
-                .px_2()
-                .text_color(p.muted)
-                .child("＋ 보드")
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| this.add_workflow(w, cx)))
-                .into_any_element(),
-        );
-        tabs
-    }
-
     /// 윗줄 오른쪽: 위젯 추가, 빠른 실행 바, 데이터소스, 설정.
     fn window_buttons(&self, p: &Palette, cx: &Context<Self>) -> Div {
         let p = *p;

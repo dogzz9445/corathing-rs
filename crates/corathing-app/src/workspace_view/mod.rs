@@ -15,6 +15,7 @@
 //! - 보드의 `snap` 이 1보다 크면 놓을 때 그 간격에 맞춘다.
 //! - 2초마다, 그리고 앱을 끝낼 때 바뀐 게 있으면 workspace.json 에 저장한다.
 
+mod boards;
 mod canvas;
 mod drag;
 mod edit;
@@ -42,6 +43,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div};
 
+use self::boards::TabWork;
 use self::drag::Drag;
 use self::history::Snapshot;
 use self::toolbar::ToolMenu;
@@ -73,7 +75,7 @@ pub struct WorkspaceView {
     /// 지금 보드의 `widgets` 와 같은 순서, 같은 개수.
     slots: Vec<Slot>,
     /// 한 번 열었던 다른 보드들의 카드. 살려 두어야 타이머가 계속 가고 쓰던 글이 남는다.
-    /// 열쇠는 (프로젝트, 보드) 자리다. 보드는 뒤에 더하기만 하므로 자리가 바뀌지 않는다.
+    /// 열쇠는 (프로젝트, 보드) 자리다. 보드를 지우면 뒤의 것들을 당긴다.
     parked: HashMap<(usize, usize), Vec<Slot>>,
     drag: Option<Drag>,
     /// 고른 카드 (보드 목록의 자리).
@@ -99,6 +101,7 @@ pub struct WorkspaceView {
     last_saved: String,
     notice: Option<SharedString>,
     add_menu_open: bool,
+    tab_work: Option<TabWork>,
     tool_menu: Option<ToolMenu>,
     /// 켜 두었는데 불러오지 못한 플러그인들.
     plugin_troubles: Vec<SharedString>,
@@ -146,6 +149,7 @@ impl WorkspaceView {
                 (locked > 0).then(|| format!("이 PC 에서 열 수 없는 비밀번호나 비공개 주소가 {locked}개 있어요. 데이터소스 창에서 다시 적어 주세요.").into())
             }),
             add_menu_open: false,
+            tab_work: None,
             tool_menu: None,
             plugin_troubles: plugin_troubles.into_iter().map(Into::into).collect(),
         };
@@ -303,6 +307,7 @@ impl WorkspaceView {
     fn switch_board(&mut self, change: impl FnOnce(&mut Workspace), window: &mut Window, cx: &mut Context<Self>) {
         self.sync_states(cx);
         self.close_options(cx);
+        self.end_tab_work(cx);
         let left = self.board_key();
         let slots = std::mem::take(&mut self.slots);
         self.parked.insert(left, slots);
@@ -352,7 +357,8 @@ impl WorkspaceView {
         }
     }
 
-    fn autosave(&mut self, cx: &mut Context<Self>) {
+    /// 카드, 설정창, 데이터소스가 들고 있는 것을 모두 작업 공간에 옮긴다.
+    fn gather(&mut self, cx: &mut Context<Self>) {
         self.sync_states(cx);
         // 설정창에서 바꾼 것도 같이 저장한다.
         self.ws.settings = crate::app_settings::get(cx);
@@ -368,6 +374,10 @@ impl WorkspaceView {
                 cx.notify();
             }
         }
+    }
+
+    fn autosave(&mut self, cx: &mut Context<Self>) {
+        self.gather(cx);
         let Some(path) = self.store.clone() else { return };
         let json = self.ws.to_json();
         if json == self.last_saved {
@@ -460,8 +470,9 @@ impl Render for WorkspaceView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _w, cx| {
-                    if this.add_menu_open {
+                    if this.add_menu_open || matches!(this.tab_work, Some(TabWork::Menu(_))) {
                         this.add_menu_open = false;
+                        this.tab_work = None;
                         cx.notify();
                     }
                 }),
@@ -497,6 +508,7 @@ impl Render for WorkspaceView {
                         .children(self.plugin_troubles.iter().cloned()),
                 )
             })
+            .children(self.remove_question(&p, cx))
             .children(crate::confirm::overlay(window, &p, cx))
     }
 }
@@ -638,6 +650,55 @@ mod tests {
         cx.update(|_, cx| cx.set_global(InTray(false)));
         assert_eq!(heard(cx), [(true, 320)]);
         assert_eq!(seen.created.get(), 1);
+    }
+
+    #[test]
+    fn removing_a_board_keeps_the_cards_of_the_others() {
+        let mut cx = TestAppContext::single();
+        let (view, cx, [kept, _]) = open(&mut cx);
+        let names = |view: &WorkspaceView| view.ws.projects[0].workflows.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+        view.update_in(cx, |view, window, cx| {
+            // 보드 셋을 모두 열어 카드를 만들어 둔다. 첫 보드의 카드가 시험용이다.
+            view.select_workflow(1, window, cx);
+            view.select_workflow(2, window, cx);
+            assert_eq!(names(view), ["일상", "도구", "연결"]);
+            let id = view.slots[0].id;
+            view.ask_remove(1, window, cx);
+            assert!(matches!(view.tab_work, Some(TabWork::AskRemove(1))), "카드가 있으면 묻는다");
+            view.remove_board(1, window, cx);
+            assert_eq!((names(view), view.board_key(), view.slots[0].id), (vec!["일상".into(), "연결".into()], (0, 1), id));
+            // 보던 보드를 지우면 앞의 보드가, 전에 만든 카드 그대로 열린다.
+            view.remove_board(1, window, cx);
+            assert_eq!((names(view), view.slots.len(), view.parked.len()), (vec!["일상".into()], 2, 0));
+        });
+        cx.run_until_parked();
+        assert_eq!(kept.created.get(), 1);
+        view.update_in(cx, |view, window, cx| {
+            view.add_workflow(window, cx);
+            view.ask_remove(1, window, cx);
+            assert_eq!(names(view), ["일상"], "빈 보드는 묻지 않고 지운다");
+        });
+    }
+
+    #[test]
+    fn a_new_board_name_is_kept_unless_it_is_empty() {
+        let mut cx = TestAppContext::single();
+        let (view, cx, _) = open(&mut cx);
+        let rename = |text: &str, then: fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>), cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| view.start_rename(0, window, cx));
+            cx.run_until_parked();
+            cx.simulate_input(text);
+            view.update_in(cx, |view, window, cx| then(view, window, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| (view.ws.projects[0].workflows[0].name.clone(), view.tab_work.is_none()))
+        };
+        assert_eq!(rename("공부방", |view, window, cx| view.select_workflow(1, window, cx), cx), ("공부방".into(), true), "다른 탭을 눌러도 바뀐다");
+        assert_eq!(rename("  ", |view, _, cx| view.end_tab_work(cx), cx), ("공부방".into(), true));
+        view.update_in(cx, |view, window, cx| view.start_rename(0, window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("서재");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, _| assert_eq!(view.ws.projects[0].workflows[0].name, "서재"));
     }
 
     #[test]

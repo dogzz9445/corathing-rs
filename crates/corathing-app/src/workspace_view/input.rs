@@ -4,6 +4,7 @@ use corathing_sdk::corathing_core::board::Arrange;
 use gpui_kit::{Context, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window};
 
 use super::WorkspaceView;
+use super::boards::TabWork;
 use super::drag::{ClickAction, DRAG_THRESHOLD, Drag, DragKind, Moving, round};
 
 /// 복제할 때 비켜 놓는 거리 (px).
@@ -183,6 +184,13 @@ impl WorkspaceView {
         if corathing_sdk::live::pending_question(cx).is_some() {
             if event.keystroke.key == "escape" {
                 corathing_sdk::live::answer(false, cx);
+            }
+            return;
+        }
+        if matches!(self.tab_work, Some(TabWork::AskRemove(_) | TabWork::Menu(_))) {
+            if event.keystroke.key == "escape" {
+                self.tab_work = None;
+                cx.notify();
             }
             return;
         }
