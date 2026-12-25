@@ -16,9 +16,15 @@ public static class C {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n);
+  public static IntPtr At(POINT p) { return GetAncestor(WindowFromPoint(p), 2); }
+  public static string Title(IntPtr h) { var t = new System.Text.StringBuilder(200); GetWindowTextW(h, t, 200); return t.ToString(); }
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -39,9 +45,17 @@ function Shot($name) {
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $bmp.Save((Join-Path $Out "$name.png")); $g.Dispose(); $bmp.Dispose()
 }
+# 러너의 다른 창이 앱을 가리고 있으면 누른 것이 그 창으로 간다. 무엇이 가렸는지 적고 앱을 올린다.
+function Uncover($h, $p) {
+  if ([C]::At($p) -eq $h) { return }
+  Write-Host "  '$([C]::Title([C]::At($p)))' 창이 '$([C]::Title($h))' 창을 가려서 앱을 올린다"
+  foreach ($order in -1, -2) { [C]::SetWindowPos($h, [IntPtr]$order, 0, 0, 0, 0, 0x13) | Out-Null }  # 맨 위에 두었다가 푼다
+  Wait-For { [C]::At($p) -eq $h } 3 | Out-Null
+}
 function Click($h, $x, $y) {
   $p = New-Object C+POINT; $p.X = $x; $p.Y = $y
   [C]::ClientToScreen($h, [ref]$p) | Out-Null
+  Uncover $h $p
   [C]::SetCursorPos($p.X, $p.Y) | Out-Null
   [C]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
   [C]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [C]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -79,6 +93,7 @@ function Open-Settings {
   Start-Sleep -Milliseconds 700
   $r = New-Object C+POINT; $r.X = 338; $r.Y = 300
   [C]::ClientToScreen($settings, [ref]$r) | Out-Null
+  Uncover $settings $r
   [C]::SetCursorPos($r.X, $r.Y) | Out-Null
   for ($i = 0; $i -lt 40; $i++) { [C]::mouse_event(0x800, 0, 0, [uint32]4294967176, [UIntPtr]::Zero); Start-Sleep -Milliseconds 15 }  # 아래로 한 칸(-120)
   Start-Sleep -Milliseconds 700
@@ -101,6 +116,7 @@ function Restart-Now {
   Check "$args`: 앞의 앱이 끝난다" ($started.WaitForExit(15000))
   Check "$args`: 새로 켜진다" (Wait-For { $h = Main; $h -ne [IntPtr]::Zero -and [C]::IsWindowVisible($h) -and [C]::Pid($h) -ne $started.Id } 30)
   Start-Sleep 3
+  Check "$args`: 새로 켜진 창이 맨 앞이다" ([C]::GetForegroundWindow() -eq (Main))
   Check "$args`: 앱이 하나만 돌고 있다" ((Running).Count -eq 1)
 }
 

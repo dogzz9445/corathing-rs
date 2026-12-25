@@ -10,7 +10,7 @@
 //! 이때는 화면의 상태를 믿을 수 없어서 새로 저장하지 않는다. 2초마다 하는 저장까지가 남는다.
 //! 켜지자마자 또 꺼지거나 한 시간에 세 번 넘게 꺼지면 다시 켜지 않고 까닭을 보인다 ([`may_restart`]).
 //! 기본 플러그인 말고도 켜 둔 것이 있으면, 그것들을 빼고 켤지 함께 묻는다 ([`tell`]).
-//! 설정창에서 다시 켜는 것([`again`])도 여기서 한다. 이때는 평소처럼 저장하고 끝낸 뒤에 켠다.
+//! 설정창에서 다시 켜는 것([`again`])도 여기서 한다. 이때는 평소처럼 저장하고 끝낸다.
 //! 러스트의 panic 이 아닌 것(메모리 오류, 스택 넘침, 강제 종료)은 다루지 않는다.
 
 use std::collections::HashMap;
@@ -77,8 +77,18 @@ pub fn is_restart(args: &[String]) -> bool {
 }
 
 /// 저장하고 끝낸 뒤에 다시 켠다.
+///
+/// 윈도우는 맨 앞에 있는 앱이 켠 앱만 창을 앞으로 가져오게 둔다. 그래서 창이 닫히기 전에 켠다.
+/// 새 앱은 이 앱이 저장하고 다 끝나기를 기다렸다가 저장한 것을 읽는다 ([`is_restart`]).
+/// 다른 OS 에서는 기다리지 않으므로 다 끝낸 뒤에 켠다.
 pub fn again(cx: &mut gpui_kit::App) {
-    AGAIN.store(true, Ordering::Relaxed);
+    if cfg!(windows) {
+        if let Err(e) = start_new(&[RESTARTED]) {
+            return crate::notices::show(format!("앱을 다시 켜지 못했어요: {e}"), cx);
+        }
+    } else {
+        AGAIN.store(true, Ordering::Relaxed);
+    }
     cx.quit();
 }
 
