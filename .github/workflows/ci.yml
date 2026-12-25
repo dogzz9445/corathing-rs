@@ -9,14 +9,35 @@ on:
 jobs:
   core-linux:
     # UI 없는 부분은 리눅스에서 빠르게 테스트한다.
+    # 이 작업은 늘 돈다. main 에 합친 것이 PR 에서 통과한 것과 똑같으면 나머지 둘은 건너뛴다.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.before.outputs.run }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # 부모 커밋과 견준다.
+      - name: Was the same content tested in its pull request?
+        id: before
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="$(scripts/ci-tested-before.sh "$GITHUB_SHA")"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then
+            echo "PR 에서 통과한 것과 내용이 똑같아서 화면 작업과 윈도우 작업을 건너뛰었다. 결과와 빌드는 $run 에 있다." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - run: rustup show
       - run: cargo test -p corathing-core -p corathing-runtime
 
   screenshots-linux:
     # 가상 화면(Xvfb)에서 앱을 띄우고 카드 끌기·크기 바꾸기까지 찍는다. 결과는 아티팩트로 본다.
+    needs: core-linux
+    if: ${{ !cancelled() && needs.core-linux.outputs.tested == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -39,6 +60,8 @@ jobs:
           path: dist/screenshots
 
   windows:
+    needs: core-linux
+    if: ${{ !cancelled() && needs.core-linux.outputs.tested == '' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
