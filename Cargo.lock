@@ -1280,6 +1280,7 @@ dependencies = [
 name = "corathing-app"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "corathing-core",
  "corathing-sdk",
  "dirs 7.0.0",
