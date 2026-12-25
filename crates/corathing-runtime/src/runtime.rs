@@ -405,7 +405,8 @@ impl Runtime {
                 let now: BTreeMap<PointRef, Seen> = points.into_iter().map(|p| (p.clone(), self.look(&p))).collect();
                 let Some(slot) = self.slots.get(&id) else { continue };
                 let same = now.len() == slot.seen.len() && now.iter().zip(&slot.seen).all(|((a, x), (b, y))| a == b && x.same_as(y));
-                if same {
+                let read_again = same && now.values().zip(slot.seen.values()).any(|(x, y)| x.read_at() != y.read_at());
+                if same && !read_again {
                     continue;
                 }
                 busy = true;
@@ -420,7 +421,10 @@ impl Runtime {
                 if let Some(slot) = self.slots.get_mut(&id) {
                     slot.seen = now.clone();
                 }
-                self.enter(&id, None, |source, cx| source.inputs_changed(&Inputs(now), cx));
+                self.enter(&id, None, |source, cx| match read_again {
+                    true => source.inputs_read(&Inputs(now), cx),
+                    false => source.inputs_changed(&Inputs(now), cx),
+                });
             }
             for (caller, command) in std::mem::take(&mut self.commands) {
                 busy = true;

@@ -14,7 +14,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use corathing_sdk::corathing_core::link::{self, DevicePoints, Format, Framer, LineEnding};
-use corathing_sdk::Field;
+use corathing_sdk::{Choice, Field};
 use corathing_sdk::corathing_runtime::{Cx, Job, Message, Outbox, Reply, Source};
 use corathing_sdk::live::{ActionInfo, Args, CONNECTED, DataSourceFactory, Link, PointInfo, STATUS, Value, ValueKind, actions};
 use serde_json::Value as Json;
@@ -157,6 +157,9 @@ impl DataSourceFactory for SerialFactory {
         ];
         f.extend(common_fields());
         f
+    }
+    fn suggestions(&self, field: &str) -> Option<Vec<Choice>> {
+        (field == "port").then(corathing_sdk::net::serial_port_choices)
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(LinkSource::new(parse_serial, config))

@@ -562,6 +562,45 @@ fn a_value_that_is_not_a_number_settles() {
 }
 
 #[test]
+fn reading_the_same_value_again_is_not_a_change() {
+    use std::sync::{Arc, Mutex};
+    struct Watch(Vec<PointRef>, Arc<Mutex<Vec<&'static str>>>);
+    impl Source for Watch {
+        fn inputs(&self) -> Vec<PointRef> {
+            self.0.clone()
+        }
+        fn start(&mut self, _cx: &mut Cx) {}
+        fn inputs_changed(&mut self, _inputs: &Inputs, _cx: &mut Cx) {
+            self.1.lock().unwrap().push("바뀜");
+        }
+        fn inputs_read(&mut self, _inputs: &Inputs, _cx: &mut Cx) {
+            self.1.lock().unwrap().push("다시 읽음");
+        }
+    }
+    let mut b = Bench::new();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    b.rt.add("ds1", vars(&[("a", number(1.0)), ("b", number(1.0))]));
+    b.rt.add("ds2", Box::new(Watch(vec![PointRef::new("ds1", "a"), PointRef::new("ds1", "b")], heard.clone())));
+    // 규칙은 다시 읽은 것을 듣지 않는다. 그래서 두 번 시키지 않는다.
+    b.rt.add("ds3", rule(PointRef::new("ds1", "a"), 5.0, Command::new("ds1", actions::SET, args(&[(actions::POINT, "b"), (actions::VALUE, "7")]))));
+    b.pump();
+    let hear = |b: &mut Bench, a: &str| {
+        b.pass(1000);
+        b.set("ds1", "a", a);
+        b.pump();
+        std::mem::take(&mut *heard.lock().unwrap())
+    };
+    hear(&mut b, "1");
+    assert_eq!(hear(&mut b, "1"), ["다시 읽음"]);
+    assert_eq!(hear(&mut b, "2"), ["바뀜"], "한 번에 둘 다 부르지 않는다");
+    hear(&mut b, "6");
+    assert_eq!(b.value("ds1", "b"), number(7.0));
+    b.set("ds1", "b", "0");
+    hear(&mut b, "6");
+    assert_eq!(b.value("ds1", "b"), number(0.0));
+}
+
+#[test]
 fn an_endless_rule_stops_alone() {
     /// 지켜보는 값을 늘 뒤집는다.
     struct Flip(PointRef);

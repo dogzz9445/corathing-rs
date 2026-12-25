@@ -1,6 +1,6 @@
 //! 데이터소스 창 그리기: 왼쪽은 목록과 추가, 오른쪽은 고른 데이터소스의 설정·할 수 있는 일·항목·값.
 
-use corathing_sdk::{Field, FieldKind, SecretShape};
+use corathing_sdk::{Choice, Field, FieldKind, SecretShape};
 use corathing_sdk::live::{self, ActionInfo, Args, CollectionInfo, Item, LiveState, Outcome, Status, ValueKind, actions};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
@@ -171,7 +171,9 @@ impl SourcesView {
                 return Some(self.secret_row(id, field, new, config.get(&field.id), p, cx));
             }
             let (_, state) = self.config.iter().find(|(key, _)| *key == field.id)?;
-            Some(labeled(field.name.clone(), 140.0, input(state), p))
+            let row = labeled(field.name.clone(), 140.0, input(state), p);
+            let Some((_, found)) = self.suggested.iter().find(|(f, _)| f.id == field.id) else { return Some(row) };
+            Some(div().flex().flex_col().gap_1().child(row).child(labeled("", 140.0, self.suggestion_row(field, found, state, p, cx), p)))
         });
         let choices = fields.iter().filter(|f| !f.fixed_choices().is_empty()).map(|field| {
             let current = config.get(&field.id).unwrap_or(&Json::Null);
@@ -197,6 +199,23 @@ impl SourcesView {
             .children(self.stopped_row(id, p, cx))
             .children(state.link().trouble().map(str::to_string).into_iter().chain(state.status.clone()).map(|text| div().text_xs().text_color(p.warning).child(text)))
             .child(div().flex().justify_end().child(remove))
+    }
+
+    /// 입력칸 아래의 고를 것과 "다시 찾기".
+    fn suggestion_row(&self, field: &Field, found: &[Choice], state: &Entity<InputState>, p: &Palette, cx: &Context<Self>) -> Div {
+        let typed = state.read(cx).value();
+        let chips = found.iter().map(|choice| {
+            let (field, choice) = (field.clone(), choice.clone());
+            pill(choice.name.clone(), typed.trim() == choice.value, p.border, p).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| this.pick_suggested(&field, &choice, window, cx)),
+            )
+        });
+        let nothing = found.is_empty().then(|| div().text_xs().text_color(p.muted).child("찾은 것이 없어요. 위에 직접 적어도 돼요"));
+        let key = field.id.clone();
+        let again = action_pill("다시 찾기", p.accent, p)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _w, cx| this.find_again(&key, cx)));
+        div().flex().flex_wrap().items_center().gap_1().children(chips).children(nothing).child(again)
     }
 
     /// 오류로 멈춘 데이터소스를 다시 켜는 버튼. 까닭은 바로 아래 상태 줄에 나온다.

@@ -14,7 +14,7 @@ pub use crate::jobs::{Outcome, Progress, Status};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global};
 use serde_json::Value as Json;
 
-use crate::{Field, clock, engine};
+use crate::{Choice, Field, clock, engine};
 use corathing_core::field::SOURCE;
 use corathing_runtime::{JobId, Source};
 
@@ -87,6 +87,12 @@ pub trait DataSourceFactory: 'static {
     /// 설정 창의 입력칸. 값은 `config` JSON 의 같은 id 에 들어간다 (항목 목록은 따로, [`CollectionInfo`] 로 고친다).
     fn config_fields(&self) -> Vec<Field> {
         Vec::new()
+    }
+    /// 설정의 글 칸이나 숫자 칸 `field` 에 함께 보일 고를 것 (꽂혀 있는 포트 등). 목록에 없는 값도 적을 수 있다. 목록이 없는 칸이면 None.
+    /// 설정 창을 열 때와 "다시 찾기" 를 누를 때만 부르므로 그때 찾아도 된다. 화면을 그리는 스레드에서 부르니 오래 걸리면 안 된다.
+    fn suggestions(&self, field: &str) -> Option<Vec<Choice>> {
+        let _ = field;
+        None
     }
     /// 설정 모양의 버전. 저장된 설정을 그대로 읽을 수 없게 바꾸면 올리고 [`DataSourceFactory::migrate`] 에 옮기는 법을 적는다.
     fn config_version(&self) -> u32 {
