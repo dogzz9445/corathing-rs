@@ -8,7 +8,7 @@
 //! `corathing --show-settings` 는 켜자마자 설정창을 연다 (화면 캡처용).
 //! `corathing --show-sources` 는 켜자마자 데이터소스 창을 연다 (화면 캡처용).
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
-//! `--after-crash`, `--tell-crash` 는 오류로 꺼진 앱이 스스로 붙인다 ([`restart`]).
+//! `--after-crash`, `--tell-crash` 는 오류로 꺼진 앱이 스스로 붙이고, `--watch` 는 앱이 지켜볼 프로세스를 켤 때 붙인다 ([`restart`]).
 
 // 켤 때 명령 창이 함께 열리지 않게 한다.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -42,8 +42,11 @@ use gpui_kit::*;
 use workspace_view::WorkspaceView;
 
 fn main() {
-    desktop::use_the_terminal();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if restart::watch(&args) {
+        return;
+    }
+    desktop::use_the_terminal();
     if restart::tell(&args, plugin_list().as_deref()) {
         return;
     }
@@ -107,6 +110,11 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
     }
 
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        cx.on_app_quit(|_| {
+            restart::leaving();
+            async {}
+        })
+        .detach();
         gpui_kit::init(cx);
         theme::apply_neon(cx);
         cx.set_global(quick_bar::QuickButtons(workspace.quick_buttons.clone()));

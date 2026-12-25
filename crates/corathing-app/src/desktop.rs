@@ -101,6 +101,55 @@ mod last {
     }
 }
 
+/// 켜는 프로세스에 넘겨줄 수 있는, 이 앱을 가리키는 핸들로 `give` 를 부른다. 윈도우가 아니면 부르지 않는다.
+pub fn with_handle_to_us<T>(give: impl FnOnce(isize) -> T) -> Option<T> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+        use windows_sys::Win32::Foundation::DuplicateHandle;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: 이 프로세스의 핸들을 이 프로세스에 하나 더 만든다. 물려줄 수 있게 한다.
+        let made = unsafe {
+            let us = GetCurrentProcess();
+            DuplicateHandle(us, us, us, &mut handle, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 1, 0)
+        };
+        if made == 0 {
+            return None;
+        }
+        // SAFETY: 방금 만들었고 다른 곳에서 닫지 않는다. 물려준 것은 받은 쪽에 따로 남는다.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        Some(give(handle.as_raw_handle() as isize))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = give;
+        None
+    }
+}
+
+/// [`with_handle_to_us`] 로 받은 앱이 끝나기를 기다렸다가 끝난 번호를 돌려준다.
+pub fn wait_for_end(app: isize) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+
+        let app = app as HANDLE;
+        let mut code = 0;
+        // SAFETY: 틀린 핸들이면 두 함수가 실패를 돌려준다.
+        let ended = unsafe { WaitForSingleObject(app, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(app, &mut code) != 0 };
+        ended.then_some(code)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        None
+    }
+}
+
 /// 오류로 꺼질 때 트레이 아이콘을 지운다. 그냥 끝나면 마우스를 올릴 때까지 남는다.
 pub fn drop_tray_icon() {
     #[cfg(windows)]

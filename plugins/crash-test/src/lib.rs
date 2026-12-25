@@ -2,6 +2,7 @@
 //!
 //! 카드 상태의 `when` 이 언제 오류를 낼지 정한다.
 //! - `click`: 누른 순간, `spawn`: 누르면 띄운 일에서, `paint`: 누르면 직접 칠하는 함수에서, `later`: 누르고 3초 뒤
+//! - `memory`, `stack`: 누른 순간 메모리 오류와 스택 넘침. panic 이 아니라서 앱을 지켜보는 프로세스가 다시 켠다 (윈도우)
 //! - `start`: 카드를 만들고 곧바로. 켤 때마다 그렇다.
 
 use std::time::Duration;
@@ -53,6 +54,13 @@ fn fail_after(ms: u64, text: &'static str, cx: &App) {
     .detach();
 }
 
+/// 스택이 넘칠 때까지 자기를 부른다.
+#[inline(never)]
+fn dig(depth: u64) -> u64 {
+    let room = std::hint::black_box([depth; 64]);
+    if depth == u64::MAX { 0 } else { dig(depth + 1) + room[depth as usize % 64] }
+}
+
 struct Crash {
     when: String,
     paint: bool,
@@ -66,6 +74,11 @@ impl Crash {
             "paint" => {
                 self.paint = true;
                 cx.notify();
+            }
+            // SAFETY: 안전하지 않다. 쓸 수 없는 곳에 써서 일부러 메모리 오류를 낸다.
+            "memory" => unsafe { std::ptr::without_provenance_mut::<u8>(8).write_volatile(1) },
+            "stack" => {
+                dig(0);
             }
             _ => panic!("누를 때 낸 오류"),
         }
