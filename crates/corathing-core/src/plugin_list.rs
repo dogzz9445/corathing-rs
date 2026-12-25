@@ -24,10 +24,42 @@ pub struct PluginList {
     seen: BTreeMap<String, Seen>,
 }
 
+/// 플러그인의 `Cargo.toml` 에 적힌 것. `declare_plugin!` 이 [`PluginInfo::parse`] 가 읽는 글로 담아 둔다.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginInfo {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl PluginInfo {
+    /// 첫 줄은 버전, 둘째 줄은 `:` 로 이은 만든 사람들, 나머지는 설명.
+    pub fn parse(text: &str) -> Self {
+        let mut lines = text.splitn(3, '\n').map(str::trim);
+        let mut next = || lines.next().unwrap_or_default();
+        Self {
+            version: next().into(),
+            authors: next().split(':').map(name_only).filter(|a| !a.is_empty()).map(Into::into).collect(),
+            description: next().into(),
+        }
+    }
+}
+
+/// "이름 <주소>" 에서 메일 주소를 뺀다. 화면과 목록에는 이름만 둔다.
+fn name_only(author: &str) -> &str {
+    author.split('<').next().unwrap_or_default().trim()
+}
+
 /// 마지막으로 불러왔을 때 본 것.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub name: String,
+    #[serde(flatten)]
+    pub info: PluginInfo,
     #[serde(default)]
     pub widgets: Vec<String>,
     #[serde(default)]
@@ -99,7 +131,8 @@ mod tests {
         assert_eq!(PluginList::load(&path), Ok(PluginList::default()), "파일이 없으면 모두 켠다");
 
         let mut list = PluginList::default();
-        list.saw(WEATHER, Seen { name: "날씨".into(), widgets: vec!["weather.today".into()], sources: vec!["weather.forecast".into()] });
+        let info = PluginInfo { version: "0.2.0".into(), ..PluginInfo::default() };
+        list.saw(WEATHER, Seen { name: "날씨".into(), info, widgets: vec!["weather.today".into()], sources: vec!["weather.forecast".into()] });
         list.set_off(WEATHER, true);
         list.save(&path).unwrap();
         let again = PluginList::load(&path).unwrap();
@@ -119,6 +152,17 @@ mod tests {
         std::fs::write(&path, r#"{ "format": 2, "off": [] }"#).unwrap();
         assert!(PluginList::load(&path).unwrap_err().contains("더 새 판"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn info_comes_from_the_package() {
+        let info = PluginInfo::parse("0.2.0\n홍길동 <me@example.com>:날씨 모임\n오늘 날씨를\n보인다");
+        assert_eq!(info, PluginInfo { version: "0.2.0".into(), authors: vec!["홍길동".into(), "날씨 모임".into()], description: "오늘 날씨를\n보인다".into() });
+        assert_eq!(PluginInfo::parse("0.1.0\n\n"), PluginInfo { version: "0.1.0".into(), ..PluginInfo::default() });
+        assert_eq!(PluginInfo::parse(""), PluginInfo::default());
+        // 버전을 적기 전의 목록도 읽는다.
+        let old: Seen = serde_json::from_str(r#"{ "name": "날씨", "widgets": ["weather.today"] }"#).unwrap();
+        assert_eq!(old.info, PluginInfo::default());
     }
 
     #[test]

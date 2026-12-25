@@ -11,8 +11,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use corathing_sdk::corathing_core::abi::AbiInfo;
-use corathing_sdk::corathing_core::plugin_list::{PluginList, Seen};
-use corathing_sdk::{ABI_SYMBOL, AbiLineFn, PLUGIN_SYMBOL, PluginConstructor, Registry};
+use corathing_sdk::corathing_core::plugin_list::{PluginInfo, PluginList, Seen};
+use corathing_sdk::{ABI_SYMBOL, INFO_SYMBOL, PLUGIN_SYMBOL, PluginConstructor, Registry, TextFn};
 use gpui_kit::{App, Global};
 
 pub struct LoadedPlugins {
@@ -35,6 +35,8 @@ pub struct PluginReport {
     /// 목록에서 이 플러그인을 가리는 이름: 앞뒤를 뗀 파일 이름.
     pub id: String,
     pub path: PathBuf,
+    /// 파일에서 읽은 것. 예전에 빌드한 플러그인에는 없다.
+    pub info: Option<PluginInfo>,
     pub outcome: Outcome,
 }
 
@@ -102,7 +104,7 @@ impl Plugins {
         for report in &self.reports {
             if let Outcome::Loaded { name, widgets, sources, .. } = &report.outcome {
                 let keys = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect();
-                list.saw(&report.id, Seen { name: name.to_string(), widgets: keys(widgets), sources: keys(sources) });
+                list.saw(&report.id, Seen { name: name.to_string(), info: report.info.clone().unwrap_or_default(), widgets: keys(widgets), sources: keys(sources) });
             }
         }
         if list != self.list
@@ -137,6 +139,11 @@ impl Plugins {
             (_, Some(seen)) => (seen.name.clone(), Some((seen.widgets.len(), seen.sources.len()))),
             (_, None) => (report.id.clone(), None),
         }
+    }
+
+    /// 버전, 만든 사람, 설명. 파일에서 읽지 못했으면 마지막으로 불러왔을 때 본 것이다.
+    pub fn info<'a>(&'a self, report: &'a PluginReport) -> Option<&'a PluginInfo> {
+        report.info.as_ref().or_else(|| self.list.seen(&report.id).map(|seen| &seen.info)).filter(|info| !info.version.is_empty())
     }
 
     /// 이 위젯이나 데이터소스가 없는 까닭: "날씨 플러그인을 꺼 두어서". 어느 플러그인의 것인지 모르면 없다.
@@ -213,15 +220,28 @@ pub fn load_all(file: Option<PathBuf>) -> LoadedPlugins {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let outcome = if list.is_off(&id) { Outcome::Off } else { load_one(&path, &host, &mut registry) };
-            reports.push(PluginReport { id, path, outcome });
+            let mut info = None;
+            let outcome = if list.is_off(&id) { Outcome::Off } else { load_one(&path, &host, &mut info, &mut registry) };
+            reports.push(PluginReport { id, path, info, outcome });
         }
     }
 
     LoadedPlugins { registry, plugins: Plugins { reports, list, file, unreadable } }
 }
 
-fn load_one(path: &Path, host: &AbiInfo, registry: &mut Registry) -> Outcome {
+/// 플러그인이 들고 있는 글을 읽는다. 진입점이 없으면 `None`.
+fn text(library: &libloading::Library, symbol: &[u8]) -> Option<Result<String, &'static str>> {
+    // SAFETY: 이 이름들의 모양은 SDK 의 TextFn 과 같다 (declare_plugin! 이 만든다).
+    let read = *unsafe { library.get::<TextFn>(symbol) }.ok()?;
+    Some(match catch_unwind(|| read()) {
+        // SAFETY: 플러그인이 돌려주는 포인터는 NUL 로 끝나는 정적 문자열이다.
+        Ok(ptr) if !ptr.is_null() => Ok(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()),
+        Ok(_) => Err("비어 있음"),
+        Err(_) => Err("읽는 중 panic"),
+    })
+}
+
+fn load_one(path: &Path, host: &AbiInfo, info: &mut Option<PluginInfo>, registry: &mut Registry) -> Outcome {
     // SAFETY: 플러그인은 신뢰하는 코드다(샌드박스 없음). 아래에서 ABI 를 먼저 확인한다.
     let library = match unsafe { libloading::Library::new(path) } {
         Ok(lib) => lib,
@@ -232,19 +252,13 @@ fn load_one(path: &Path, host: &AbiInfo, registry: &mut Registry) -> Outcome {
         }
     };
 
-    let abi_line = {
-        // SAFETY: 진입점 모양은 SDK 의 AbiLineFn 과 같다 (declare_plugin! 이 만든다).
-        let abi_fn = match unsafe { library.get::<AbiLineFn>(ABI_SYMBOL) } {
-            Ok(f) => *f,
-            Err(_) => return Outcome::Failed("corathing_abi_line 진입점이 없음".into()),
-        };
-        match catch_unwind(|| abi_fn()) {
-            // SAFETY: 플러그인이 돌려주는 포인터는 NUL 로 끝나는 정적 문자열이다.
-            Ok(ptr) if !ptr.is_null() => unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned(),
-            Ok(_) => return Outcome::Failed("ABI 줄이 비어 있음".into()),
-            Err(_) => return Outcome::Failed("ABI 확인 중 panic".into()),
-        }
+    let abi_line = match text(&library, ABI_SYMBOL) {
+        Some(Ok(line)) => line,
+        Some(Err(problem)) => return Outcome::Failed(format!("ABI 줄: {problem}")),
+        None => return Outcome::Failed("corathing_abi_line 진입점이 없음".into()),
     };
+    // 버전이 달라 거절하더라도 어느 플러그인의 몇 판인지는 보인다.
+    *info = text(&library, INFO_SYMBOL).and_then(Result::ok).map(|text| PluginInfo::parse(&text));
 
     let Some(plugin_abi) = AbiInfo::parse(&abi_line) else {
         return Outcome::Failed(format!("ABI 줄을 읽을 수 없음: {abi_line}"));
@@ -301,7 +315,7 @@ mod tests {
     }
 
     fn report(id: &str, outcome: Outcome) -> PluginReport {
-        PluginReport { id: id.into(), path: PathBuf::from(id), outcome }
+        PluginReport { id: id.into(), path: PathBuf::from(id), info: Some(PluginInfo::parse("0.2.0\n날씨 모임\n")), outcome }
     }
 
     fn weather() -> Outcome {
@@ -329,7 +343,9 @@ mod tests {
 
         // 다시 켠 앱.
         let mut off = found(Outcome::Off, &file);
+        off.reports[0].info = None;
         assert_eq!(off.remember(), None);
+        assert_eq!(off.info(&off.reports[0]).map(|i| i.version.as_str()), Some("0.2.0"), "파일을 열지 않아도 버전을 안다");
         assert!(!off.is_waiting(&off.reports[0]) && !off.will_be_on(&off.reports[0]));
         assert_eq!(off.about(&off.reports[0]), ("날씨".to_string(), Some((1, 1))), "파일을 열지 않아도 이름을 안다");
         for key in ["weather.today", "weather.forecast"] {

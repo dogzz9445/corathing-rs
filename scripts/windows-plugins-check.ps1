@@ -88,7 +88,7 @@ function From-Bottom($x, $up) {
   $c = New-Object C+RECT; [C]::GetClientRect($settings, [ref]$c) | Out-Null
   Click $settings $x ($c.Bottom - $up)
 }
-function Flip { From-Bottom 624 100 }
+function Flip { From-Bottom 624 111 }
 # 느린 컴퓨터에서는 밀린 휠을 다 그린 뒤에야 누른 것을 받는다.
 function Check-List($name, $off) {
   $clock = [Diagnostics.Stopwatch]::StartNew()
