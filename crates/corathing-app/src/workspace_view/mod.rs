@@ -25,6 +25,7 @@ mod history;
 mod input;
 mod layers;
 mod options;
+mod to_file;
 mod toolbar;
 
 use std::cell::Cell;

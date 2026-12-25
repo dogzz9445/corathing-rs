@@ -18,7 +18,7 @@ use serde_json::{Map, Value as Json};
 use crate::board::{Board, Rect, WidgetPlacement};
 use crate::datasource::Vetted;
 use crate::field::{Field, FieldKind, SOURCE};
-use crate::live::host;
+use crate::live::{ActionInfo, actions, host};
 
 /// 파일 맨 위에 있는 표시. 값은 파일 모양의 버전이다.
 pub const MARK: &str = "corathing_board";
@@ -29,11 +29,14 @@ const MAX_CARDS: usize = 200;
 const MAX_SOURCES: usize = 50;
 /// 카드를 놓을 수 있는 가장 먼 자리 (px).
 const MAX_PLACE: f64 = 20_000.0;
+const MAX_SNAP: u32 = 200;
 
 /// 앱에 있는 위젯이나 데이터소스의 종류 하나.
 #[derive(Debug, Clone, Default)]
 pub struct Kind {
     pub name: String,
+    /// 무엇인지 한 줄로. 위젯에는 없다.
+    pub description: String,
     pub version: u32,
     pub fields: Vec<Field>,
     /// 새로 만들 때의 상태나 설정.
@@ -56,6 +59,8 @@ pub trait Catalog {
     fn upgrade_config(&self, source: &str, from: u32, config: Json) -> Result<Json, String>;
     /// 데이터소스를 띄우지 않고 설정을 살핀다. 틀린 곳은 설정 안의 자리부터 적는다 (`variables[1].id: 까닭`).
     fn vet(&self, source: &str, config: Json) -> Result<Vetted, Vec<String>>;
+    /// 이 종류의 데이터소스가 할 수 있는 일. 목록에 항목을 더하고 고치는 일은 띄워야 알 수 있어서 빠진다.
+    fn actions(&self, source: &str) -> Vec<ActionInfo>;
     /// 이 상태의 카드가 켜거나 여는 것.
     fn runs(&self, widget: &str, state: &Json) -> Vec<String>;
 }
@@ -99,6 +104,9 @@ pub struct NewCard {
     pub rect: Option<Rect>,
     pub size: (u32, u32),
     pub version: u32,
+    pub locked: bool,
+    pub hidden: bool,
+    pub group: Option<u32>,
     /// 데이터소스를 아직 `@이름` 으로 가리킨다.
     pub state: Json,
 }
@@ -107,6 +115,8 @@ pub struct NewCard {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Plan {
     pub name: String,
+    /// 놓을 때 맞출 간격 (px).
+    pub snap: Option<u32>,
     pub sources: Vec<NewSource>,
     pub reused: Vec<Reused>,
     pub cards: Vec<NewCard>,
@@ -174,8 +184,9 @@ impl Check<'_> {
     }
 
     fn file(&mut self, file: &Map<String, Json>) {
-        self.only(file, "", &[MARK, "name", "sources", "cards"]);
+        self.only(file, "", &[MARK, "name", "snap", "sources", "cards"]);
         self.plan.name = self.text(file, "", "name").unwrap_or_else(|| "새 보드".into());
+        self.plan.snap = self.count(file, "", "snap", MAX_SNAP);
         match file.get("sources") {
             None | Some(Json::Null) => {}
             Some(Json::Object(sources)) if sources.len() > MAX_SOURCES => self.wrong("sources", format!("너무 많아요 ({MAX_SOURCES}개까지)")),
@@ -260,7 +271,7 @@ impl Check<'_> {
 
     fn card(&mut self, path: &str, card: &Json) {
         let Some(card) = self.object(path, card) else { return };
-        self.only(card, path, &["widget", "rect", "title", "version", "state"]);
+        self.only(card, path, &["widget", "rect", "title", "locked", "hidden", "group", "version", "state"]);
         let title = self.text(card, path, "title");
         let rect = card.get("rect").filter(|r| !r.is_null()).and_then(|rect| {
             let rect = place(rect);
@@ -269,6 +280,7 @@ impl Check<'_> {
             }
             rect
         });
+        let (locked, hidden, group) = (self.flag(card, path, "locked"), self.flag(card, path, "hidden"), self.count(card, path, "group", u32::MAX));
         let Some(widget) = self.needed(card, path, "widget") else { return };
         let Some(found) = self.catalog.widget(&widget) else {
             return self.wrong(&format!("{path}.widget"), format!("'{widget}' 위젯이 없어요. 있는 것: {}", or_none(&self.catalog.widgets())));
@@ -288,7 +300,7 @@ impl Check<'_> {
         let who = title.clone().unwrap_or_else(|| found.name.clone());
         self.look_inside(state_path, &mut state, &found.fields, &who);
         self.plan.runs.extend(self.catalog.runs(&widget, &state).into_iter().map(|run| format!("{who}: {run}")));
-        self.plan.cards.push(NewCard { widget, widget_name: found.name, title, rect, size: found.size, version: found.version, state });
+        self.plan.cards.push(NewCard { widget, widget_name: found.name, title, rect, size: found.size, version: found.version, locked, hidden, group, state });
     }
 
     /// 카드의 상태나 데이터소스의 설정에서 칸마다 값의 모양을 보고, 빠진 칸을 새로 만들 때의 값으로 채운다.
@@ -346,21 +358,10 @@ impl Check<'_> {
     fn pointers(&mut self, path: &str, object: &mut Map<String, Json>, fields: &[Field], who: &str) {
         let texts: BTreeMap<String, String> = object.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str().filter(|s| !s.is_empty())?.to_string()))).collect();
         let get = |key: &str| texts.get(key).map(String::as_str);
-        // (데이터소스 칸, 그 값, 받는 종류)
-        let mut sources: Vec<(&str, &str, &[String])> = Vec::new();
-        for field in fields {
-            if let (FieldKind::Source { kinds }, Some(source)) = (&field.kind, get(&field.id)) {
-                sources.push((&field.id, source, kinds));
+        for (key, kinds) in source_keys(object, fields) {
+            if let Some(source) = get(key) {
+                self.pointer(&format!("{path}.{key}"), source, kinds);
             }
-        }
-        // 칸으로 알려 주지 않은 곳은 옆에 값이나 일이 적혀 있을 때만 데이터소스로 본다. 링크의 `target` 처럼 다른 뜻일 수 있다.
-        for (key, beside) in [(SOURCE, &["point", "action"][..]), (TARGET, &["action"][..])] {
-            if let Some(source) = get(key).filter(|_| sources.iter().all(|(k, ..)| *k != key) && beside.iter().any(|b| object.contains_key(*b))) {
-                sources.push((key, source, &[]));
-            }
-        }
-        for (key, source, kinds) in &sources {
-            self.pointer(&format!("{path}.{key}"), source, kinds);
         }
         let by_field = fields.iter().filter_map(|f| match &f.kind {
             FieldKind::Point { source, .. } => Some((source.as_str(), f.id.as_str())),
@@ -418,13 +419,18 @@ impl Check<'_> {
     }
 
     fn action(&mut self, path: &str, source: &str, action: &str, args: Option<&mut Json>, who: &str) {
-        let old = |id: &str| self.existing.iter().find(|e| e.id == id);
-        let (target, sure) = match source.strip_prefix('@') {
-            None if source == host::ID => (old(host::ID), true),
-            Some(key) => (if let Some(Known::Old(at)) = self.known.get(key) { self.existing.get(*at) } else { None }, false),
-            None => (None, false),
+        let key = source.strip_prefix('@');
+        let (known, sure) = match key.and_then(|key| self.known.get(key)) {
+            Some(Known::Old(at)) => (self.existing[*at].actions.clone(), false),
+            Some(Known::New { .. }) => {
+                let kind = self.plan.sources.iter().find(|s| Some(s.key.as_str()) == key).map(|s| s.kind.as_str()).unwrap_or_default();
+                let own = self.catalog.actions(kind).into_iter().map(|a| a.id);
+                (Some(own.chain([actions::ADD, actions::UPDATE, actions::REMOVE].map(String::from)).collect()), false)
+            }
+            None if source == host::ID => (self.existing.iter().find(|e| e.id == host::ID).and_then(|e| e.actions.clone()), true),
+            _ => (None, false),
         };
-        if let Some(actions) = target.and_then(|t| t.actions.as_ref()).filter(|actions| !actions.iter().any(|a| a == action)) {
+        if let Some(actions) = known.filter(|known| !known.iter().any(|a| a == action)) {
             let all: Vec<&str> = actions.iter().map(String::as_str).collect();
             let (path, text) = (format!("{path}.action"), format!("'{action}' 라는 일이 없어요. 있는 것: {}", or_none(&all)));
             return if sure { self.wrong(&path, text) } else { self.note(&path, text) };
@@ -470,6 +476,24 @@ impl Check<'_> {
         }
     }
 
+    fn flag(&mut self, object: &Map<String, Json>, path: &str, key: &str) -> bool {
+        let given = object.get(key).filter(|v| !v.is_null());
+        if given.is_some_and(|v| !v.is_boolean()) {
+            self.wrong(&join(path, key), "true 나 false 로 적어 주세요");
+        }
+        given.and_then(Json::as_bool).unwrap_or_default()
+    }
+
+    /// 1 이상의 숫자 칸. 없으면 None.
+    fn count(&mut self, object: &Map<String, Json>, path: &str, key: &str, most: u32) -> Option<u32> {
+        let given = object.get(key).filter(|v| !v.is_null())?;
+        let count = given.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=most).contains(n));
+        if count.is_none() {
+            self.wrong(&join(path, key), "1 이상의 알맞은 숫자로 적거나 빼 주세요");
+        }
+        count
+    }
+
     fn needed(&mut self, object: &Map<String, Json>, path: &str, key: &str) -> Option<String> {
         let before = self.problems.len();
         let text = self.text(object, path, key);
@@ -481,14 +505,7 @@ impl Check<'_> {
 
     /// 상태나 설정의 모양 버전. 적지 않으면 지금 것으로 본다.
     fn version(&mut self, object: &Map<String, Json>, path: &str, now: u32) -> u32 {
-        match object.get("version").map(|v| v.as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0)) {
-            None => now,
-            Some(Some(version)) => version,
-            Some(None) => {
-                self.wrong(&join(path, "version"), "1 이상의 숫자로 적거나 빼 주세요");
-                now
-            }
-        }
+        self.count(object, path, "version", u32::MAX).unwrap_or(now)
     }
 }
 
@@ -496,10 +513,10 @@ impl Plan {
     /// 만들 보드. `ids` 는 파일의 이름 → 데이터소스 번호. 자리를 적지 않은 카드는 `area` 너비 안의 빈자리에 놓는다.
     pub fn board(&self, ids: &BTreeMap<String, String>, area: u32, gap: u32) -> Board {
         let mut board = Board::empty(self.name.clone());
+        board.snap = self.snap.unwrap_or(board.snap);
         let place = |card: &NewCard, rect: Rect| {
-            let mut placed = WidgetPlacement::new(&card.widget, rect.normalized(1), resolve(&card.state, ids));
-            (placed.title, placed.version) = (card.title.clone(), card.version);
-            placed
+            let placed = WidgetPlacement::new(&card.widget, rect.normalized(1), resolve(&card.state, ids));
+            WidgetPlacement { title: card.title.clone(), version: card.version, locked: card.locked, hidden: card.hidden, group: card.group, ..placed }
         };
         board.widgets = self.cards.iter().filter_map(|card| Some(place(card, card.rect?))).collect();
         for card in self.cards.iter().filter(|c| c.rect.is_none()) {
@@ -525,6 +542,22 @@ pub fn resolve(json: &Json, ids: &BTreeMap<String, String>) -> Json {
 }
 
 const TARGET: &str = "target";
+
+/// 이 객체에서 데이터소스를 가리키는 칸들과 받는 종류.
+/// 칸(`fields`)으로 알려 주지 않은 곳은 옆에 값이나 일이 적혀 있을 때만 데이터소스로 본다. 링크의 `target` 처럼 다른 뜻일 수 있다.
+pub(crate) fn source_keys<'f>(object: &Map<String, Json>, fields: &'f [Field]) -> Vec<(&'f str, &'f [String])> {
+    let by_field = fields.iter().filter_map(|f| match &f.kind {
+        FieldKind::Source { kinds } => Some((f.id.as_str(), kinds.as_slice())),
+        _ => None,
+    });
+    let mut keys: Vec<(&str, &[String])> = by_field.collect();
+    for (key, beside) in [(SOURCE, &["point", "action"][..]), (TARGET, &["action"][..])] {
+        if keys.iter().all(|(k, _)| *k != key) && beside.iter().any(|b| object.contains_key(*b)) {
+            keys.push((key, &[]));
+        }
+    }
+    keys
+}
 
 fn join(path: &str, key: &str) -> String {
     if path.is_empty() { key.into() } else { format!("{path}.{key}") }
@@ -602,7 +635,7 @@ mod tests {
                 "t.button" => vec![Field::source("시킬 곳", &[]), Field::action("action", "일"), Field::args("args", "인자", "action")],
                 _ => return None,
             };
-            Some(Kind { name: key.into(), version: 2, fields, default: json!({ "look": "a", "name": "새 카드" }), example: json!({ "note": "" }), size: (200, 100) })
+            Some(Kind { name: key.into(), version: 2, fields, default: json!({ "look": "a", "name": "새 카드" }), example: json!({ "note": "" }), size: (200, 100), ..Default::default() })
         }
         fn source(&self, key: &str) -> Option<Kind> {
             let fields = vec![Field::secret("password", "비밀번호")];
@@ -620,6 +653,9 @@ mod tests {
         fn vet(&self, _: &str, config: Json) -> Result<Vetted, Vec<String>> {
             let points: Vec<String> = config["points"].as_array().into_iter().flatten().filter_map(|p| Some(p.as_str()?.to_string())).collect();
             Ok(Vetted::new(config).points(points))
+        }
+        fn actions(&self, _: &str) -> Vec<ActionInfo> {
+            vec![ActionInfo::new("set", "바꾸기", vec![])]
         }
         fn runs(&self, _: &str, _: &Json) -> Vec<String> {
             Vec::new()
@@ -695,6 +731,10 @@ mod tests {
         let plan = checked(&file(json!({}), json!([button("run", json!({ "app": "cmd.exe", "args": "/c del *" })), button("open", json!({ "target": "C:\\\\a.exe" })), button("board", json!({ "board": "b2" }))]))).unwrap();
         assert_eq!(plan.runs, ["버튼: 켜요: cmd.exe /c del *", "버튼: 열어요: C:\\\\a.exe"]);
         assert_eq!((plan.cards[2].state["args"].clone(), plan.notes.len()), (json!({}), 1));
+        // 새 데이터소스가 할 수 있는 일은 띄워 봐야 다 알 수 있어서 막지 않고 알린다.
+        let press = |action: &str| json!({ "widget": "t.button", "state": { "source": "@a", "action": action } });
+        let plan = checked(&file(json!({ "a": { "kind": "t.points" } }), json!([press("set"), press("add"), press("fly")]))).unwrap();
+        assert!(plan.notes.len() == 1 && plan.notes[0].starts_with("cards[2].state.action"), "{:?}", plan.notes);
     }
 
     #[test]
