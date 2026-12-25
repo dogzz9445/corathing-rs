@@ -14,6 +14,11 @@ public static class C {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n);
+  public static IntPtr At(POINT p) { return GetAncestor(WindowFromPoint(p), 2); }
+  public static string Title(IntPtr h) { var t = new System.Text.StringBuilder(200); GetWindowTextW(h, t, 200); return t.ToString(); }
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
@@ -36,9 +41,17 @@ function Shot($name) {
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $bmp.Save((Join-Path $Out "$name.png")); $g.Dispose(); $bmp.Dispose()
 }
+# 러너의 다른 창이 앱을 가리고 있으면 누른 것이 그 창으로 간다. 무엇이 가렸는지 적고 앱을 올린다.
+function Uncover($h, $p) {
+  if ([C]::At($p) -eq $h) { return }
+  Write-Host "  '$([C]::Title([C]::At($p)))' 창이 '$([C]::Title($h))' 창을 가려서 앱을 올린다"
+  foreach ($order in -1, -2) { [C]::SetWindowPos($h, [IntPtr]$order, 0, 0, 0, 0, 0x13) | Out-Null }  # 맨 위에 두었다가 푼다
+  Wait-For { [C]::At($p) -eq $h } 3 | Out-Null
+}
 function Click($h, $x, $y) {
   $p = New-Object C+POINT; $p.X = $x; $p.Y = $y
   [C]::ClientToScreen($h, [ref]$p) | Out-Null
+  Uncover $h $p
   [C]::SetCursorPos($p.X, $p.Y) | Out-Null
   [C]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
   [C]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [C]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)

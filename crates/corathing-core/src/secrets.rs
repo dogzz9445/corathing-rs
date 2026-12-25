@@ -202,7 +202,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(&tmp, path)
+    crate::workspace::put_in_place(&tmp, path)
 }
 
 #[cfg(test)]

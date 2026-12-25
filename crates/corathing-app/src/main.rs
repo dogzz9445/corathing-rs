@@ -10,6 +10,9 @@
 //! `corathing --smoke` 는 창을 띄웠다가 2초 뒤 끝낸다 (CI 용).
 //! `--after-crash`, `--tell-crash` 는 오류로 꺼진 앱이 스스로 붙인다 ([`restart`]).
 
+// 켤 때 명령 창이 함께 열리지 않게 한다.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app_settings;
 mod chrome;
 mod command_editor;
@@ -39,6 +42,7 @@ use gpui_kit::*;
 use workspace_view::WorkspaceView;
 
 fn main() {
+    desktop::use_the_terminal();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if restart::tell(&args, plugin_list().as_deref()) {
         return;
@@ -75,6 +79,7 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
         let ok = plugins.reports.iter().any(|r| matches!(r.outcome, plugins::Outcome::Loaded { .. }));
         std::process::exit(if ok { 0 } else { 1 });
     }
+    let by_hand = restart::by_hand(&args);
     let smoke = args.iter().any(|a| a == "--smoke");
     let show_quickbar = args.iter().any(|a| a == "--show-quickbar");
     let show_settings = args.iter().any(|a| a == "--show-settings");
@@ -134,6 +139,9 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
                 let _ = window.update(cx, |_, w, cx| {
                     app_settings::settle(w, cx);
                     app_settings::apply_topmost(w, cx);
+                    if by_hand {
+                        w.activate_window();
+                    }
                 });
                 desktop::install(cx);
                 if let Some(crash) = crash {
