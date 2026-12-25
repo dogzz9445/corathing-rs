@@ -3,8 +3,8 @@
 //! - 트레이 오른쪽 클릭: 메뉴 (보이기, 빠른 실행 바, 설정, 끝내기)
 //! - 단축키: [`crate::hotkeys`] 의 목록대로 걸고, 누르면 그 일을 시킨다. 목록이 바뀌면 다시 건다.
 //!
-//! tray-icon·global-hotkey 는 숨은 Win32 창으로 메시지를 받는다. GPUI 가 메인 스레드에서
-//! 메시지 루프를 돌리므로 이벤트가 채널로 온다. 0단계는 그 채널을 100ms 마다 확인한다.
+//! tray-icon·global-hotkey 는 숨은 Win32 창으로 메시지를 받는다. GPUI 가 메인 스레드에서 메시지 루프를 돌리므로 그대로 불리고,
+//! 앱을 또 실행했다는 신호는 기다리는 스레드가 받는다. 모두 [`Event`] 로 모아 하나씩 한다.
 
 use std::path::Path;
 use std::time::Duration;
@@ -122,64 +122,76 @@ pub fn install(cx: &mut App) {
     use tray_icon::menu::MenuEvent;
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
+    // 부르는 쪽은 모두 창 메시지를 받는 중이거나 다른 스레드라서, 여기서는 넣어 두기만 하고 아래에서 하나씩 한다.
+    let (sender, events) = async_channel::unbounded();
+    let send = move |event: Event| drop(sender.try_send(event));
+    // 트레이를 만들기 전에 정해야 한다. 먼저 온 이벤트가 있으면 두 크레이트는 그 뒤로 바꾸지 못하게 한다.
+    TrayIconEvent::set_event_handler(Some({
+        let send = send.clone();
+        move |event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                send(Event::Show);
+            }
+        }
+    }));
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new({
+        let send = send.clone();
+        move |event: MenuEvent| send(Event::Menu(event.id))
+    })));
+    GlobalHotKeyEvent::set_event_handler(Some({
+        let send = send.clone();
+        move |event: GlobalHotKeyEvent| {
+            if event.state == HotKeyState::Pressed {
+                send(Event::Key(event.id));
+            }
+        }
+    }));
+    single::on_show_request(move || send(Event::Show));
+
     let tray = tray::build();
     match &tray {
         Ok(_) => cx.set_global(TrayReady),
         Err(reason) => eprintln!("트레이: {reason}"),
     }
-
     let held = keys::install(cx);
 
     cx.spawn(async move |cx| {
         // 트레이와 단축키는 이 작업이 살아 있는 동안 유지된다.
-        loop {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-            let mut bring_front = single::take_show_request();
-            let mut quit_now = false;
-            let mut toggle_bar = false;
-            let mut open_settings = false;
-            while let Ok(event) = MenuEvent::receiver().try_recv() {
-                let Ok(tray) = &tray else { continue };
-                if event.id == tray.quit {
-                    quit_now = true;
-                } else if event.id == tray.show {
-                    bring_front = true;
-                } else if event.id == tray.bar {
-                    toggle_bar = true;
-                } else if event.id == tray.settings {
-                    open_settings = true;
+        while let Ok(event) = events.recv().await {
+            match event {
+                Event::Show => cx.update(crate::host::show_main),
+                Event::Key(id) => {
+                    if let Some((keys, command)) = held.find(id) {
+                        cx.update(|cx| crate::commands::run_unseen(&keys, &command, cx));
+                    }
                 }
-            }
-            while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                    bring_front = true;
+                Event::Menu(item) => {
+                    let Ok(tray) = &tray else { continue };
+                    if item == tray.quit {
+                        cx.update(|cx| cx.quit());
+                        return;
+                    } else if item == tray.show {
+                        cx.update(crate::host::show_main);
+                    } else if item == tray.bar {
+                        cx.update(crate::quick_bar::toggle);
+                    } else if item == tray.settings {
+                        cx.update(crate::settings_view::open);
+                    }
                 }
-            }
-            let mut pressed = Vec::new();
-            while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-                if event.state == HotKeyState::Pressed {
-                    pressed.extend(held.find(event.id));
-                }
-            }
-            if quit_now {
-                let _ = cx.update(|cx| cx.quit());
-                return;
-            }
-            if open_settings {
-                let _ = cx.update(crate::settings_view::open);
-            }
-            if toggle_bar {
-                let _ = cx.update(crate::quick_bar::toggle);
-            }
-            if bring_front {
-                let _ = cx.update(crate::host::show_main);
-            }
-            for (keys, command) in pressed {
-                let _ = cx.update(|cx| crate::commands::run_unseen(&keys, &command, cx));
             }
         }
     })
     .detach();
+}
+
+/// 앱의 창 밖에서 온 일.
+#[cfg(windows)]
+enum Event {
+    /// 트레이 아이콘을 눌렀거나, 앱을 또 실행했다.
+    Show,
+    Menu(tray_icon::menu::MenuId),
+    /// 운영체제에 건 단축키의 번호.
+    Key(u32),
 }
 
 /// 운영체제에 건 단축키.
@@ -375,7 +387,7 @@ mod single {
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
     use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
     /// 이벤트 핸들. 앱이 끝날 때까지 열어 둔다.
@@ -413,11 +425,15 @@ mod single {
         }
     }
 
-    /// 다른 실행이 창을 보이라고 했는지. 읽으면 신호가 지워진다.
-    pub fn take_show_request() -> bool {
-        let Some(&event) = SHOW_EVENT.get() else { return false };
-        // SAFETY: 이 프로세스가 열어 둔 핸들이고, 기다리지 않고 상태만 본다.
-        unsafe { WaitForSingleObject(event as _, 0) == WAIT_OBJECT_0 }
+    /// 다른 실행이 창을 보이라고 할 때마다 부른다. 부르기 전에 온 신호도 남아 있다.
+    pub fn on_show_request(tell: impl Fn() + Send + 'static) {
+        let Some(&event) = SHOW_EVENT.get() else { return };
+        std::thread::spawn(move || {
+            // SAFETY: 이 프로세스가 끝날 때까지 열어 둔 핸들이다. 기다림이 끝나면 신호는 지워진다.
+            while unsafe { WaitForSingleObject(event as _, INFINITE) } == WAIT_OBJECT_0 {
+                tell();
+            }
+        });
     }
 }
 
