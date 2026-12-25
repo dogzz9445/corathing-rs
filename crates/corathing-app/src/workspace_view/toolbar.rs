@@ -1,6 +1,6 @@
 //! 보드 탭 오른쪽의 정렬 도구: 고른 카드에 할 일, 되돌리기, 레이어 창 여닫기.
 
-use corathing_sdk::corathing_core::board::{Align, Arrange, Distribute};
+use corathing_sdk::corathing_core::board::{Align, Arrange, Distribute, SameSize};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, MouseButton, MouseDownEvent, Stateful, Window, div, px};
@@ -33,6 +33,8 @@ const ALIGN_ITEMS: [(&str, Align); 6] = [
 ];
 
 const DISTRIBUTE_ITEMS: [(&str, Distribute); 2] = [("가로 간격 같게", Distribute::Horizontal), ("세로 간격 같게", Distribute::Vertical)];
+
+const SIZE_ITEMS: [(&str, SameSize); 3] = [("같은 너비로", SameSize::Width), ("같은 높이로", SameSize::Height), ("같은 크기로", SameSize::Both)];
 
 /// 도구를 눌렀을 때 할 일. 아래에 있는 캔버스가 같은 누름을 받지 않게 막는다.
 fn act(
@@ -174,9 +176,17 @@ impl WorkspaceView {
                 .on_mouse_down(MouseButton::Left, act(cx, move |this, _, cx| this.distribute(how, cx)))
                 .into_any_element()
         });
+        let size = SIZE_ITEMS.map(|(label, how)| {
+            menu_item(label, "마지막에 고른 것", p)
+                .on_mouse_down(MouseButton::Left, act(cx, move |this, _, cx| this.same_size(how, cx)))
+                .into_any_element()
+        });
+        let line = || div().h(px(1.0)).my_1().bg(p.border).into_any_element();
         let mut items: Vec<AnyElement> = align.into();
-        items.push(div().h(px(1.0)).my_1().bg(p.border).into_any_element());
+        items.push(line());
         items.extend(distribute);
+        items.push(line());
+        items.extend(size);
         self.tool_menu_button("맞춤 ▾", ToolMenu::Align, items, p, cx)
     }
 

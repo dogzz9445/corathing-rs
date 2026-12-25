@@ -1,7 +1,7 @@
 //! 보드 고치기: 위젯 추가·삭제·복제, 순서, 그룹, 맞춤, 잠금·숨기기와 고르기.
 //! 바꾸기 바로 전에 `record` 로 되돌리기 기록을 남긴다.
 
-use corathing_sdk::corathing_core::board::{Align, Arrange, Board, Distribute, WidgetPlacement, permute, remove_indices};
+use corathing_sdk::corathing_core::board::{Align, Arrange, Board, Distribute, SameSize, WidgetPlacement, permute, remove_indices};
 use gpui_kit::{Context, Modifiers, Window};
 
 use super::WorkspaceView;
@@ -100,7 +100,16 @@ impl WorkspaceView {
         );
     }
 
-    /// `change` 가 움직인 것이 있을 때만 되돌리기 기록을 남기고 보드에 넣는다. 없으면 `nothing` 을 알린다.
+    /// 마지막에 고른 카드와 같은 크기로.
+    pub(super) fn same_size(&mut self, how: SameSize, cx: &mut Context<Self>) {
+        self.tidy(
+            "크기를 바꿀 카드가 없어요. 카드를 두 개 이상 골라 주세요 (잠긴 카드와 그룹에 든 카드는 바꾸지 않아요)",
+            |board, picked| board.same_size(picked, how),
+            cx,
+        );
+    }
+
+    /// `change` 가 바꾼 것이 있을 때만 되돌리기 기록을 남기고 보드에 넣는다. 없으면 `nothing` 을 알린다.
     fn tidy(&mut self, nothing: &'static str, change: impl Fn(&mut Board, &[usize]) -> usize, cx: &mut Context<Self>) {
         self.tool_menu = None;
         if change(&mut self.ws.current_board().clone(), &self.selected) == 0 {
