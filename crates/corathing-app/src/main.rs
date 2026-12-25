@@ -40,7 +40,7 @@ use workspace_view::WorkspaceView;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if restart::tell(&args) {
+    if restart::tell(&args, plugin_list().as_deref()) {
         return;
     }
     // 확인만 하고 끝내는 것은 다시 켜지 않는다. 실패했다고 알려야 한다.
@@ -51,10 +51,15 @@ fn main() {
     restart::run(crash.clone().as_ref(), || start(args, crash));
 }
 
+/// 꺼 둔 플러그인을 적은 파일.
+fn plugin_list() -> Option<std::path::PathBuf> {
+    storage::workspace_path().map(|p| p.with_file_name("plugins.json"))
+}
+
 /// `crash` 는 앞의 앱이 오류로 꺼지면서 넘긴 것.
 fn start(args: Vec<String>, crash: Option<restart::Crash>) {
     let workspace_path = storage::workspace_path();
-    let plugins::LoadedPlugins { registry, mut plugins } = plugins::load_all(workspace_path.as_ref().map(|p| p.with_file_name("plugins.json")));
+    let plugins::LoadedPlugins { registry, mut plugins } = plugins::load_all(plugin_list(), restart::without_plugins(&args));
 
     if args.iter().any(|a| a == "--describe") {
         println!("{:#}", registry.describe());
@@ -87,7 +92,10 @@ fn start(args: Vec<String>, crash: Option<restart::Crash>) {
     let registry = Rc::new(registry);
     let plugins_notice = plugins.remember();
     let storage::Opened { mut workspace, secrets, store, notice } = storage::open(workspace_path, &registry);
-    let notices: Vec<String> = [crash.as_ref().map(restart::Crash::notice), notice, plugins_notice].into_iter().flatten().collect();
+    let left_out = plugins
+        .is_left_out()
+        .then(|| "이번에는 기본 플러그인만으로 켰어요. 설정창에서 말썽인 플러그인을 끄고 \"지금 다시 켜기\" 를 눌러 주세요.".to_string());
+    let notices: Vec<String> = [crash.as_ref().map(restart::Crash::notice), left_out, notice, plugins_notice].into_iter().flatten().collect();
     let notice = (!notices.is_empty()).then(|| notices.join(" / "));
     if workspace.quick_buttons.is_empty() {
         workspace.quick_buttons = corathing_sdk::corathing_core::quick::default_buttons(dirs::home_dir().as_deref());

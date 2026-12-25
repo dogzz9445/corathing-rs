@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use corathing_sdk::corathing_core::abi::AbiInfo;
-use corathing_sdk::corathing_core::plugin_list::{PluginInfo, PluginList, Seen};
+use corathing_sdk::corathing_core::plugin_list::{ALWAYS_ON, PluginInfo, PluginList, Seen};
 use corathing_sdk::{ABI_SYMBOL, INFO_SYMBOL, PLUGIN_SYMBOL, PluginConstructor, Registry, TextFn};
 use gpui_kit::{App, Global};
 
@@ -52,6 +52,8 @@ pub enum Outcome {
     Failed(String),
     /// 꺼 두어서 파일을 열지 않음.
     Off,
+    /// 켜 두었지만 이번에는 기본 플러그인만으로 켜서 파일을 열지 않음.
+    LeftOut,
 }
 
 impl PluginReport {
@@ -70,6 +72,7 @@ impl PluginReport {
             }
             Outcome::Failed(reason) => format!("실패 {file}: {reason}"),
             Outcome::Off => format!("꺼 둠 {file}"),
+            Outcome::LeftOut => format!("빼고 켬 {file}"),
         }
     }
 
@@ -77,7 +80,7 @@ impl PluginReport {
     pub fn trouble(&self) -> Option<String> {
         let whole = match &self.outcome {
             Outcome::Loaded { duplicate_keys, .. } => duplicate_keys.is_empty(),
-            Outcome::Off => true,
+            Outcome::Off | Outcome::LeftOut => true,
             Outcome::Rejected { .. } | Outcome::Failed(_) => false,
         };
         (!whole).then(|| self.summary())
@@ -129,7 +132,12 @@ impl Plugins {
 
     /// 앱을 다시 켜야 적용되는 것이 있다.
     pub fn is_waiting(&self, report: &PluginReport) -> bool {
-        self.will_be_on(report) == matches!(report.outcome, Outcome::Off)
+        self.will_be_on(report) == matches!(report.outcome, Outcome::Off | Outcome::LeftOut)
+    }
+
+    /// 이번에는 기본 플러그인만으로 켰고, 그래서 빠진 것이 있다.
+    pub fn is_left_out(&self) -> bool {
+        self.reports.iter().any(|r| matches!(r.outcome, Outcome::LeftOut))
     }
 
     /// 이름과 위젯·데이터소스의 수. 불러오지 않은 것은 마지막으로 불러왔을 때 본 것이다.
@@ -153,6 +161,7 @@ impl Plugins {
             let name = &seen.name;
             reasons.push(match self.reports.iter().find(|r| r.id == id).map(|r| &r.outcome) {
                 Some(Outcome::Off) => (0, format!("{name} 플러그인을 꺼 두어서")),
+                Some(Outcome::LeftOut) => (0, format!("이번에는 {name} 플러그인을 빼고 켜서")),
                 Some(Outcome::Rejected { .. } | Outcome::Failed(_)) => (1, format!("{name} 플러그인을 불러오지 못해서")),
                 // 불러왔으면 이 key 는 이제 그 플러그인에 없다. `remember` 가 고쳐 적기 전이거나 적지 못했을 때다.
                 Some(Outcome::Loaded { .. }) => continue,
@@ -200,8 +209,31 @@ fn plugin_id(path: &Path) -> Option<&str> {
     id.starts_with("corathing_plugin_").then_some(id)
 }
 
-/// `file` 은 꺼 둔 목록. 읽기만 하고, 쓰는 것은 [`Plugins::remember`] 부터 한다.
-pub fn load_all(file: Option<PathBuf>) -> LoadedPlugins {
+/// 플러그인 파일들. 같은 이름이 두 폴더에 있으면 앞의 것만.
+fn find() -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for dir in plugin_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for path in files {
+            let Some(id) = plugin_id(&path).map(str::to_string) else { continue };
+            if found.iter().all(|(other, _)| *other != id) {
+                found.push((id, path));
+            }
+        }
+    }
+    found
+}
+
+/// 기본 플러그인 말고도 켜 둔 플러그인이 있다. 불러오지 않고 파일 이름만 본다.
+pub fn has_others(file: Option<&Path>) -> bool {
+    let list = file.and_then(|f| PluginList::load(f).ok()).unwrap_or_default();
+    find().iter().any(|(id, _)| id != ALWAYS_ON && !list.is_off(id))
+}
+
+/// `file` 은 꺼 둔 목록. 읽기만 하고, 쓰는 것은 [`Plugins::remember`] 부터 한다. `only_basics` 면 기본 플러그인만 불러온다.
+pub fn load_all(file: Option<PathBuf>, only_basics: bool) -> LoadedPlugins {
     let (list, unreadable) = match file.as_deref().map(PluginList::load).transpose() {
         Ok(list) => (list.unwrap_or_default(), None),
         Err(problem) => (PluginList::default(), Some(problem)),
@@ -209,21 +241,16 @@ pub fn load_all(file: Option<PathBuf>) -> LoadedPlugins {
     let host = corathing_sdk::host_abi();
     let mut registry = Registry::default();
     let mut reports = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for dir in plugin_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        files.sort();
-        for path in files {
-            let Some(id) = plugin_id(&path).map(str::to_string) else { continue };
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            let mut info = None;
-            let outcome = if list.is_off(&id) { Outcome::Off } else { load_one(&path, &host, &mut info, &mut registry) };
-            reports.push(PluginReport { id, path, info, outcome });
-        }
+    for (id, path) in find() {
+        let mut info = None;
+        let outcome = if list.is_off(&id) {
+            Outcome::Off
+        } else if only_basics && id != ALWAYS_ON {
+            Outcome::LeftOut
+        } else {
+            load_one(&path, &host, &mut info, &mut registry)
+        };
+        reports.push(PluginReport { id, path, info, outcome });
     }
 
     LoadedPlugins { registry, plugins: Plugins { reports, list, file, unreadable } }
@@ -300,8 +327,6 @@ fn load_one(path: &Path, host: &AbiInfo, info: &mut Option<PluginInfo>, registry
 
 #[cfg(test)]
 mod tests {
-    use corathing_sdk::corathing_core::plugin_list::ALWAYS_ON;
-
     use super::*;
 
     #[test]
@@ -353,6 +378,9 @@ mod tests {
         }
         assert_eq!(off.why_missing("other.card"), None);
         assert_eq!(found(Outcome::Failed("x".into()), &file).why_missing("weather.today").as_deref(), Some("날씨 플러그인을 불러오지 못해서"));
+        let left_out = found(Outcome::LeftOut, &file);
+        assert_eq!(left_out.why_missing("weather.today").as_deref(), Some("이번에는 날씨 플러그인을 빼고 켜서"));
+        assert!(left_out.is_left_out() && !left_out.is_waiting(&left_out.reports[0]), "꺼 두었으니 다시 켜도 그대로다");
         let gone = Plugins { reports: vec![], ..found(Outcome::Off, &file) };
         assert_eq!(gone.why_missing("weather.today").as_deref(), Some("날씨 플러그인이 폴더에 없어서"));
         let _ = std::fs::remove_dir_all(dir);

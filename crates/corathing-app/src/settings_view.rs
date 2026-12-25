@@ -320,6 +320,7 @@ impl SettingsView {
         let (now, color) = match &report.outcome {
             Outcome::Loaded { .. } => ("켜짐", p.accent),
             Outcome::Off => ("꺼 둠", p.muted),
+            Outcome::LeftOut => ("이번에는 빼고 켬", p.muted),
             Outcome::Rejected { .. } | Outcome::Failed(_) => ("불러오지 못함", p.warning),
         };
         let on = plugins.will_be_on(report);
@@ -434,7 +435,7 @@ impl Render for SettingsView {
 
         let found = cx.try_global::<Plugins>();
         let plugin_lines: Vec<AnyElement> = found.iter().flat_map(|f| f.reports.iter().map(|report| self.plugin_line(f, report, &p, cx))).collect();
-        let waiting = found.is_some_and(|f| f.reports.iter().any(|report| f.is_waiting(report)));
+        let waiting = found.is_some_and(|f| f.is_left_out() || f.reports.iter().any(|report| f.is_waiting(report)));
 
         let content = div()
             .id("settings")

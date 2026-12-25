@@ -99,15 +99,24 @@ try {
     Stop-All
   }
 
-  # 켤 때마다 오류가 나면 한 번만 다시 켜 보고, 까닭을 알리는 창만 남는다.
+  # 켤 때마다 오류가 나면 한 번만 다시 켜 보고, 까닭을 알리며 기본 플러그인만으로 켤지 묻는 창만 남는다.
+  function Answer($button) { [C]::PostMessageW([C]::FindWindowW([NullString]::Value, "Corathing 오류"), 0x111, [IntPtr]$button, [IntPtr]::Zero) | Out-Null }
   Open-With "start"
   Check "start: 멈추고 까닭을 알린다" (Wait-For { [C]::FindWindowW([NullString]::Value, "Corathing 오류") -ne [IntPtr]::Zero } 60)
   Start-Sleep 1
   Shot "crash-start"
   Check "start: 본 창은 없다" ((Main) -eq [IntPtr]::Zero)
   Check "start: 다시 켜 본 것은 한 번" (@(Select-String -Path $log -Pattern "꺼져서 다시 켠다" -Encoding utf8).Count -eq 1)
-  [C]::PostMessageW([C]::FindWindowW([NullString]::Value, "Corathing 오류"), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  Check "start: 알림을 닫으면 아무것도 남지 않는다" (Wait-For { (Running).Count -eq 0 } 10)
+  Answer 7  # 아니요
+  Check "start: 아니요를 누르면 아무것도 남지 않는다" (Wait-For { (Running).Count -eq 0 } 10)
+  $script:log = Join-Path $Out "start-again.log"
+  $script:started = Start-Process $exe -PassThru -RedirectStandardError $log
+  Check "start: 직접 켜면 또 멈추고 묻는다" (Wait-For { [C]::FindWindowW([NullString]::Value, "Corathing 오류") -ne [IntPtr]::Zero } 60)
+  Answer 6  # 예
+  Check "start: 예를 누르면 켜진다" (Wait-For { [C]::IsWindowVisible((Main)) } 30)
+  Start-Sleep 5
+  Shot "crash-start-no-plugins"
+  Check "start: 기본 플러그인만으로는 꺼지지 않는다" ((Running).Count -eq 1 -and [C]::IsWindowVisible((Main)))
 } finally {
   Stop-All
   Get-ChildItem $Out -Filter *.log | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName }
