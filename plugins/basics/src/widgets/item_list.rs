@@ -33,6 +33,9 @@ impl WidgetFactory for ItemListFactory {
             Field::boolean("edit", "추가·삭제 보이기"),
         ]
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "source": "@tasks", "collection": "todos", "item_action": "", "edit": true })
+    }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         configured(state, window, cx, ItemListWidget::new).1
     }

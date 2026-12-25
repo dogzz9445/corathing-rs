@@ -40,6 +40,10 @@ impl WidgetFactory for ColorFactory {
         (280, 200)
     }
 
+    fn example(&self) -> serde_json::Value {
+        serde_json::json!({ "colors": ["#22D3EE", "#FBBF24"] })
+    }
+
     fn create(&self, state: &serde_json::Value, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let option: ColorOption =
             serde_json::from_value(state.clone()).unwrap_or(ColorOption { colors: default_colors() });

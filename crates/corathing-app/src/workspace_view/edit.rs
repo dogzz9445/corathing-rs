@@ -7,15 +7,19 @@ use gpui_kit::{Context, Modifiers, Window};
 use super::WorkspaceView;
 
 /// 새 위젯을 둘 때 다른 위젯과 띄울 간격 (px).
-const GAP: u32 = 16;
+pub(super) const GAP: u32 = 16;
+
+/// 새 카드를 늘어놓을 너비 (px).
+pub(super) fn board_width(window: &Window) -> u32 {
+    (f32::from(window.viewport_size().width) as u32).saturating_sub(48)
+}
 
 impl WorkspaceView {
     /// `board` 의 빈 자리에 놓을 새 카드.
     pub(super) fn new_placement(&self, key: &'static str, board: &Board, window: &Window) -> WidgetPlacement {
         let factory = self.registry.find(key).expect("등록된 위젯이다");
         let (w, h) = factory.default_size();
-        let area = (f32::from(window.viewport_size().width) as u32).saturating_sub(48).max(w);
-        let rect = board.free_rect(w, h, area, GAP);
+        let rect = board.free_rect(w, h, board_width(window).max(w), GAP);
         let mut placement = WidgetPlacement::new(key, rect.normalized(board.snap), factory.default_state());
         placement.version = factory.config_version();
         placement

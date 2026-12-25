@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::Arc;
 
+pub use corathing_core::datasource::Vetted;
 pub use corathing_core::live::*;
 pub use crate::jobs::{Outcome, Progress, Status};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global};
@@ -93,6 +94,16 @@ pub trait DataSourceFactory: 'static {
     fn suggestions(&self, field: &str) -> Option<Vec<Choice>> {
         let _ = field;
         None
+    }
+    /// 값을 채운 설정의 예. `corathing --describe` 와 AI 에게 줄 설명에 나온다. 다른 데이터소스는 `"@이름"` 으로 적는다.
+    /// 여기와 [`DataSourceFactory::config_fields`] 에 없는 칸이 보드 파일에 있으면 본체가 알린다.
+    fn example(&self) -> Json {
+        Json::Null
+    }
+    /// 남이 쓴 설정을 띄우기 전에 살핀다. 여기서 연결하거나 실행하면 안 된다. 스스로 일을 시키는 것은 꺼 두고, 실행할 프로그램이 있으면
+    /// [`Vetted::runs`] 에 글자 그대로 적는다. 틀린 곳은 설정 안의 자리부터 모두 적어 돌려준다 (`variables[1].id: 까닭`).
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        Ok(Vetted::new(config))
     }
     /// 설정 모양의 버전. 저장된 설정을 그대로 읽을 수 없게 바꾸면 올리고 [`DataSourceFactory::migrate`] 에 옮기는 법을 적는다.
     fn config_version(&self) -> u32 {

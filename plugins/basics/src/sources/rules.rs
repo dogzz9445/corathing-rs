@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::corathing_runtime::{Command, Cx, Inputs, PointRef, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Texts, Value, ValueKind, actions, args_from_json, format, host, texts};
+use corathing_sdk::live::{ActionInfo, Args, CollectionInfo, DataSourceFactory, Vetted, Item, PointInfo, Texts, Value, ValueKind, actions, args_from_json, format, host, texts};
 use corathing_sdk::{Field, PointFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{arg, first_config, new_item_fields, next_config, truncate};
+use super::common::{arg, first_config, new_item_fields, next_config, strict_config, truncate, unless, wrong_ids};
 
 const RULES: &str = "rules";
 const MAX_PER_MINUTE: usize = 20;
@@ -39,6 +39,24 @@ impl DataSourceFactory for RulesFactory {
     }
     fn default_config(&self) -> Json {
         serde_json::to_value(RulesConfig::default()).unwrap_or_default()
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({ "rules": [
+            { "id": "rule1", "name": "더우면 알리기", "on": true, "source": "@room", "point": "temp", "test": "above", "value": "28", "target": "host", "action": "notify", "args": { "text": "지금 {value}" } },
+            { "id": "rule2", "name": "불 켜면 타이머 켜기", "on": false, "source": "@room", "point": "lamp", "test": "on", "target": "@room", "action": "set", "args": { "point": "studying", "value": "true" } },
+        ] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (read, mut vetted) = strict_config::<RulesConfig>(config)?;
+        let mut problems = wrong_ids(RULES, read.rules.iter().map(|r| r.id.as_str()));
+        problems.extend(read.rules.iter().enumerate().filter_map(|(i, r)| Some(format!("{RULES}[{i}]: {}", r.missing()?))));
+        for (i, rule) in vetted.config[RULES].as_array_mut().into_iter().flatten().enumerate() {
+            if rule["on"] == Json::Bool(true) {
+                rule["on"] = false.into();
+                vetted.notes.push(format!("{RULES}[{i}].on: 규칙은 꺼진 채로 넣어요. 만든 뒤에 데이터소스 창에서 켜 주세요"));
+            }
+        }
+        unless(problems, vetted.points(read.rules.into_iter().map(|r| r.id)))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(RulesSource { config: first_config(config), ..Default::default() })

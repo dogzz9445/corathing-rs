@@ -49,6 +49,9 @@ impl WidgetFactory for ValueFactory {
         }
         fields
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "label": "CPU", "source": "@pc", "point": "cpu", "decimals": 0, "warn": 70, "critical": 90, "below": false, "graph": true })
+    }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         configured(state, window, cx, |_, _| ValueWidget::default()).1
     }

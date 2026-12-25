@@ -34,6 +34,9 @@ impl WidgetFactory for TextInputFactory {
             Field::boolean("clear", "보낸 뒤 비우기"),
         ]
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "label": "한 줄 메모", "source": "@room", "point": "memo", "clear": true })
+    }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         configured(state, window, cx, TextInputWidget::new).1
     }

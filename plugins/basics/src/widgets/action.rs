@@ -35,6 +35,9 @@ impl WidgetFactory for ActionFactory {
     fn migrate(&self, _from: u32, state: Json) -> Result<Json, String> {
         Ok(split_args_text(state))
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "label": "불 켜고 끄기", "source": "@room", "action": "toggle", "args": { "point": "lamp" } })
+    }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         configured(state, window, cx, |_, _| ActionWidget::default()).1
     }

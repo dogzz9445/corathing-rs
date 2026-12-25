@@ -32,14 +32,14 @@ pub(super) struct Common {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-enum Protocol {
+pub(super) enum Protocol {
     #[default]
     Tcp,
     Udp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SocketConfig {
+pub(super) struct SocketConfig {
     #[serde(default)]
     protocol: Protocol,
     #[serde(default)]
@@ -49,11 +49,11 @@ struct SocketConfig {
     #[serde(default)]
     local_port: u16,
     #[serde(flatten)]
-    common: Common,
+    pub(super) common: Common,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SerialConfig {
+pub(super) struct SerialConfig {
     #[serde(default)]
     port: String,
     #[serde(default = "baud")]
@@ -71,7 +71,7 @@ struct SerialConfig {
     #[serde(default)]
     rts: bool,
     #[serde(flatten)]
-    common: Common,
+    pub(super) common: Common,
 }
 
 fn baud() -> u32 {

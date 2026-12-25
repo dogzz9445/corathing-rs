@@ -1,0 +1,33 @@
+{
+  "corathing_board": 1,
+  "name": "공부방",
+  "sources": {
+    "room": {
+      "kind": "basics.variables",
+      "name": "공부방",
+      "config": {
+        "variables": [
+          { "id": "lamp", "name": "스탠드", "kind": "boolean", "value": "false" },
+          { "id": "goal", "name": "목표 시간", "kind": "number", "value": "3", "min": 0, "max": 12, "unit": "시간" }
+        ]
+      }
+    },
+    "pc": { "kind": "basics.system", "name": "내 PC" },
+    "alerts": {
+      "kind": "basics.rules",
+      "name": "공부방 알림",
+      "config": {
+        "rules": [
+          { "id": "lights_out", "name": "스탠드를 끄면 알리기", "source": "@room", "point": "lamp", "test": "off", "target": "host", "action": "notify", "args": { "text": "오늘도 수고했어요" } }
+        ]
+      }
+    }
+  },
+  "cards": [
+    { "widget": "basics.toggle", "rect": [0, 0, 240, 120], "state": { "source": "@room", "point": "lamp" } },
+    { "widget": "basics.slider", "rect": [256, 0, 300, 120], "state": { "source": "@room", "point": "goal" } },
+    { "widget": "basics.value", "rect": [0, 136, 240, 160], "state": { "source": "@pc", "point": "cpu", "graph": true } },
+    { "widget": "basics.memo", "rect": [256, 136, 300, 160], "state": { "text": "수학 3단원 복습" } },
+    { "widget": "basics.timer", "title": "50분 공부", "state": { "minutes": 50 } }
+  ]
+}

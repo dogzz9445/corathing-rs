@@ -4,12 +4,13 @@
 //! 데이터소스는 런타임에서 돌고, 여기서는 [`Keeper`] 로 띄우고 지우고 설정을 읽는다.
 //! 종류를 모르는 데이터소스(플러그인이 빠짐)는 띄우지 않고 설정만 그대로 둔다.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use corathing_sdk::corathing_runtime::Source;
 use corathing_sdk::engine::{self, Keeper};
 use corathing_sdk::{Choice, Field, Registry, clock, guard};
+use corathing_sdk::corathing_core::board_file::{Existing, Plan, resolve};
 use corathing_sdk::corathing_core::datasource::{self, DataSourceDef, SOURCE_PREFIX};
 use corathing_sdk::corathing_core::secrets::Secrets;
 use corathing_sdk::corathing_core::workspace::Workspace;
@@ -186,9 +187,7 @@ pub fn set_secret(id: &str, field: &Field, value: Json, cx: &mut App) -> Option<
 pub fn add(kind: &str, cx: &mut App) -> Option<String> {
     let registry = registry(cx)?;
     let factory = registry.find_source(kind)?;
-    let last = cx.default_global::<LastNumber>();
-    last.0 += 1;
-    let id = format!("{SOURCE_PREFIX}{}", last.0);
+    let id = new_id(cx);
     let names = cx.try_global::<Sources>().map(|s| s.0.iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
     let base = factory.default_name();
     let name = std::iter::once(base.to_string())
@@ -200,6 +199,36 @@ pub fn add(kind: &str, cx: &mut App) -> Option<String> {
     cx.default_global::<Sources>().0.push(running);
     live::bump_generation(cx);
     Some(id)
+}
+
+/// 보드 파일이 이미 있는 것으로 볼 데이터소스들 (본체 포함).
+pub fn existing(cx: &App) -> Vec<Existing> {
+    let points = |id: &str| live::hub(cx, id).map(|h| h.read(cx).state.points().iter().map(|p| p.id.clone()).collect()).unwrap_or_default();
+    let actions = |id: &str| Some(live::actions_of(cx, id).into_iter().map(|a| a.id).collect::<Vec<_>>()).filter(|a| !a.is_empty());
+    live::list(cx).into_iter().map(|(id, name, kind)| Existing { points: points(&id), actions: actions(&id), id, kind, name }).collect()
+}
+
+/// 보드 파일의 새 데이터소스를 모두 띄운다. 파일 안의 이름 → 번호를 돌려준다 (이미 있던 것 포함).
+pub fn add_from_file(plan: &Plan, cx: &mut App) -> BTreeMap<String, String> {
+    let mut ids: BTreeMap<String, String> = plan.reused.iter().map(|r| (r.key.clone(), r.id.clone())).collect();
+    let Some(registry) = registry(cx) else { return ids };
+    // 서로 가리킬 수 있어서 번호부터 모두 정한다.
+    for source in &plan.sources {
+        ids.insert(source.key.clone(), new_id(cx));
+    }
+    for source in &plan.sources {
+        let def = DataSourceDef { id: ids[&source.key].clone(), kind: source.kind.clone(), name: source.name.clone(), version: source.version, config: resolve(&source.config, &ids) };
+        let running = start(&def, &registry, cx);
+        cx.default_global::<Sources>().0.push(running);
+    }
+    live::bump_generation(cx);
+    ids
+}
+
+fn new_id(cx: &mut App) -> String {
+    let last = cx.default_global::<LastNumber>();
+    last.0 += 1;
+    format!("{SOURCE_PREFIX}{}", last.0)
 }
 
 /// 오류로 멈춰서 다시 켜야 하는가.

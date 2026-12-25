@@ -66,6 +66,10 @@ impl WidgetFactory for SliderFactory {
         ]
     }
 
+    fn example(&self) -> Json {
+        serde_json::json!({ "label": "목표 시간", "min": 0, "max": 12, "step": 1, "value": 3, "source": "@room", "point": "goal" })
+    }
+
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let (view, instance) = configured(state, window, cx, |_, cx| SliderWidget {
             label: None,

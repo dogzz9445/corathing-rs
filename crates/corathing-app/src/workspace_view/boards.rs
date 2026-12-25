@@ -6,9 +6,10 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Div, Entity, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, Context, Div, Entity, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window, div, px};
 
 use super::WorkspaceView;
+use super::from_file::Checked;
 use crate::confirm::{answer_button, cover};
 use crate::ui::{Palette, action_pill, dropdown, pill};
 
@@ -17,6 +18,17 @@ pub(super) enum TabWork {
     Menu(usize),
     Rename(usize, Entity<InputState>),
     AskRemove(usize),
+    /// "＋ 보드" 옆의 메뉴.
+    NewMenu,
+    /// 보드 파일을 살펴본 결과를 보이는 중.
+    FromFile(Checked),
+}
+
+/// 메뉴의 한 줄.
+pub(super) fn menu_item(label: &'static str, color: Hsla, p: &Palette, cx: &Context<WorkspaceView>, run: impl Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static) -> AnyElement {
+    let hover = p.hover;
+    let line = div().px_3().py_1p5().rounded_md().cursor_pointer().text_sm().text_color(color).hover(move |d| d.bg(hover)).child(label);
+    answer_button(line, cx, run).into_any_element()
 }
 
 impl WorkspaceView {
@@ -74,41 +86,35 @@ impl WorkspaceView {
                     .into_any_element(),
             );
         }
+        let menu = matches!(self.tab_work, Some(TabWork::NewMenu)).then(|| self.new_board_menu(&p, cx));
         tabs.push(
             tab()
-                .px_2()
+                .pl_2()
                 .text_color(p.muted)
                 .child("＋ 보드")
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| this.add_workflow(w, cx)))
                 .into_any_element(),
         );
+        let arrow = tab().relative().px(px(6.0)).text_xs().text_color(p.muted).child("▾").children(menu).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let was_open = matches!(this.tab_work, Some(TabWork::NewMenu));
+                this.end_tab_work(cx);
+                this.tab_work = (!was_open).then_some(TabWork::NewMenu);
+                cx.notify();
+            }),
+        );
+        tabs.push(arrow.into_any_element());
         tabs
     }
 
     fn board_menu(&self, index: usize, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let p = *p;
-        let item = |label: &'static str, color| div().px_3().py_1p5().rounded_md().cursor_pointer().text_sm().text_color(color).hover(move |d| d.bg(p.hover)).child(label);
         let items = vec![
-            item("이름 바꾸기", p.foreground)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        this.start_rename(index, w, cx);
-                    }),
-                )
-                .into_any_element(),
-            item("지우기", p.danger)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        this.ask_remove(index, w, cx);
-                    }),
-                )
-                .into_any_element(),
+            menu_item("이름 바꾸기", p.foreground, p, cx, move |this, w, cx| this.start_rename(index, w, cx)),
+            menu_item("지우기", p.danger, p, cx, move |this, w, cx| this.ask_remove(index, w, cx)),
         ];
-        gpui_kit::deferred(dropdown(32.0, 140.0, items, &p).left_0()).with_priority(1)
+        gpui_kit::deferred(dropdown(32.0, 140.0, items, p).left_0()).with_priority(1)
     }
 
     /// 이름을 고치는 칸. 엔터를 누르거나 다른 곳을 누르면 바꾸고, Esc 는 그만둔다.

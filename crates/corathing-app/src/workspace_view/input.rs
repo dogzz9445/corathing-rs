@@ -187,7 +187,7 @@ impl WorkspaceView {
             }
             return;
         }
-        if matches!(self.tab_work, Some(TabWork::AskRemove(_) | TabWork::Menu(_))) {
+        if matches!(self.tab_work, Some(TabWork::AskRemove(_) | TabWork::Menu(_) | TabWork::NewMenu | TabWork::FromFile(_))) {
             if event.keystroke.key == "escape" {
                 self.tab_work = None;
                 cx.notify();

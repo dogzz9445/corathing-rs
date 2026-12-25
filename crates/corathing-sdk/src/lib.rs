@@ -12,6 +12,7 @@ pub use corathing_core::field::{Choice, Field, FieldKind, PointFilter, SecretSha
 pub use gpui_kit;
 pub use serde_json;
 
+mod catalog;
 pub mod clock;
 pub mod engine;
 pub mod guard;
@@ -28,12 +29,12 @@ use gpui_kit::{AnyElement, App, Empty, Entity, EntityId, Render, View, ViewEleme
 
 /// 플러그인 규약 버전. `corathing_core::abi::PLUGIN_API_VERSION` 과 같아야 한다 (테스트가 확인).
 #[cfg(test)]
-const PLUGIN_API: &str = "6";
+const PLUGIN_API: &str = "7";
 
 /// `plugin_api|rustc|sdk|gpui_kit`. sdk 는 버전 번호에 소스 지문을 붙인 것이다 (`0.0.1+…`).
 /// 상수라서 플러그인을 컴파일할 때 플러그인 안에 박힌다.
 pub const ABI_LINE: &str = concat!(
-    "6",
+    "7",
     "|",
     env!("CORATHING_RUSTC"),
     "|",
@@ -44,7 +45,7 @@ pub const ABI_LINE: &str = concat!(
 
 /// [`ABI_LINE`] 에 NUL 을 붙인 것. 진입점이 C 문자열로 돌려준다.
 pub const ABI_LINE_NUL: &str = concat!(
-    "6",
+    "7",
     "|",
     env!("CORATHING_RUSTC"),
     "|",
@@ -194,6 +195,17 @@ pub trait WidgetFactory: 'static {
     fn options(&self) -> Vec<Field> {
         Vec::new()
     }
+    /// 값을 채운 상태의 예. `corathing --describe` 와 AI 에게 줄 설명에 나온다. 데이터소스는 `"@이름"` 으로 적는다.
+    /// 여기와 [`WidgetFactory::options`] 에 없는 칸이 보드 파일에 있으면 본체가 알린다.
+    fn example(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+    /// 이 상태의 카드가 켜거나 여는 프로그램과 파일 (누르면 하는 것도). 보드 파일을 넣기 전에 사용자에게 글자 그대로 보인다.
+    /// 본체에 시키는 일(`host` 의 `run`, `open`)은 본체가 찾으므로 적지 않아도 된다.
+    fn runs(&self, state: &serde_json::Value) -> Vec<String> {
+        let _ = state;
+        Vec::new()
+    }
     /// 상태 모양의 버전. 저장된 상태를 그대로 읽을 수 없게 바꾸면 올리고 [`WidgetFactory::migrate`] 에 옮기는 법을 적는다.
     fn config_version(&self) -> u32 {
         1
@@ -247,9 +259,9 @@ impl Registry {
 
     /// 등록된 위젯과 데이터소스, 그 설정 칸을 적은 JSON (`corathing --describe`).
     pub fn describe(&self) -> serde_json::Value {
-        let widgets = self.widgets.iter().map(|w| serde_json::json!({ "key": w.key(), "name": w.display_name(), "fields": w.options() }));
+        let widgets = self.widgets.iter().map(|w| serde_json::json!({ "key": w.key(), "name": w.display_name(), "fields": w.options(), "example": w.example() }));
         let sources = self.sources.iter().map(|s| {
-            serde_json::json!({ "key": s.key(), "name": s.display_name(), "description": s.description(), "fields": s.config_fields() })
+            serde_json::json!({ "key": s.key(), "name": s.display_name(), "description": s.description(), "fields": s.config_fields(), "example": s.example() })
         });
         serde_json::json!({
             "plugin_api": corathing_core::abi::PLUGIN_API_VERSION,

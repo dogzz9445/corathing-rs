@@ -33,6 +33,9 @@ impl WidgetFactory for CalendarFactory {
             Field::source("일정 데이터소스 (고르면 일정 있는 날에 점)", &[KIND]),
         ]
     }
+    fn example(&self) -> Json {
+        serde_json::json!({ "week_start": "mon", "source": "@plan" })
+    }
     fn create(&self, state: &Json, window: &mut Window, cx: &mut App) -> WidgetInstance {
         let (year, month, day) = corathing_sdk::clock::today();
         let (view, instance) = configured(state, window, cx, |_, _| CalendarWidget {

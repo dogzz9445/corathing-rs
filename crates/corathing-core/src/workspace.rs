@@ -243,9 +243,14 @@ impl Workspace {
     }
 
     pub fn add_workflow(&mut self) {
+        let name = ids::next("보드 ", self.projects[self.selected_project].workflows.iter().map(|b| b.name.as_str()));
+        self.add_board(Board::empty(name));
+    }
+
+    /// 지금 프로젝트 맨 뒤에 보드를 더하고 연다. 번호는 새로 붙인다.
+    pub fn add_board(&mut self, board: Board) {
         let project = &mut self.projects[self.selected_project];
-        let name = ids::next("보드 ", project.workflows.iter().map(|b| b.name.as_str()));
-        project.workflows.push(Board::empty(name));
+        project.workflows.push(Board { id: String::new(), ..board });
         project.selected_workflow = project.workflows.len() - 1;
         self.number_boards();
     }

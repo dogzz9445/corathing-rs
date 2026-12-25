@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use corathing_sdk::Field;
 use corathing_sdk::corathing_runtime::{Cx, Message, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, PointInfo, ValueKind, actions};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, PointInfo, ValueKind, Vetted, actions};
 use corathing_sdk::system::{Sampler, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{first_config, next_config};
+use super::common::{first_config, next_config, strict_config};
 
 pub struct SystemFactory;
 
@@ -50,6 +50,14 @@ impl DataSourceFactory for SystemFactory {
             Field::number("interval_ms", "재는 간격 (ms)").hint("250 ~ 60000"),
             Field::number("history", "그래프에 남길 개수").hint("10 ~ 600"),
         ]
+    }
+    fn example(&self) -> Json {
+        self.default_config()
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (_, vetted) = strict_config::<SystemConfig>(config)?;
+        // 디스크마다 값이 하나씩 더 생긴다.
+        Ok(Vetted { more_points: true, ..vetted.points(fixed_points().into_iter().map(|p| p.id)) })
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(SystemSource { config: limited(first_config(config)), sampler: Arc::new(Mutex::new(Sampler::new())) })

@@ -2,10 +2,10 @@
 
 use corathing_sdk::corathing_core::variables::{self, Variables};
 use corathing_sdk::corathing_runtime::{Cx, Reply, Source};
-use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, Value, actions, texts};
+use corathing_sdk::live::{ActionInfo, Args, DataSourceFactory, Value, ValueKind, Vetted, actions, texts};
 use serde_json::Value as Json;
 
-use super::common::{arg, first_config, next_config};
+use super::common::{arg, first_config, next_config, strict_config, unless, wrong_ids};
 
 pub struct VariablesFactory;
 
@@ -24,6 +24,25 @@ impl DataSourceFactory for VariablesFactory {
     }
     fn default_config(&self) -> Json {
         serde_json::to_value(Variables::default()).unwrap_or_default()
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({ "variables": [
+            { "id": "lamp", "name": "스탠드", "kind": "boolean", "value": "false" },
+            { "id": "goal", "name": "목표 시간", "kind": "number", "value": "3", "unit": "시간", "min": 0, "max": 12 },
+            { "id": "memo", "name": "한 줄 메모", "kind": "text", "value": "수학부터" },
+        ] })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (data, vetted) = strict_config::<Variables>(config)?;
+        let mut problems = wrong_ids(variables::COLLECTION, data.variables.iter().map(|v| v.id.as_str()));
+        for (i, v) in data.variables.iter().enumerate() {
+            if matches!(v.kind, ValueKind::Time | ValueKind::List) {
+                problems.push(format!("variables[{i}].kind: number, text, boolean 중에서 골라 주세요"));
+            } else if let Err(problem) = v.current() {
+                problems.push(format!("variables[{i}].value: {problem}"));
+            }
+        }
+        unless(problems, vetted.points(data.points().into_iter().map(|p| p.id)))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(VariablesSource { data: first_config(config) })

@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use corathing_sdk::corathing_core::formula::{self, Formula, valid_name};
 use corathing_sdk::corathing_core::ids;
 use corathing_sdk::corathing_runtime::{Cx, Inputs, PointRef, Reply, Source};
-use corathing_sdk::live::{Args, CollectionInfo, DataSourceFactory, Item, PointInfo, Texts, Value, ValueKind, actions, texts};
+use corathing_sdk::live::{Args, CollectionInfo, DataSourceFactory, Vetted, Item, PointInfo, Texts, Value, ValueKind, actions, texts};
 use corathing_sdk::{Field, PointFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use super::common::{arg, first_config, new_item_fields, next_config};
+use super::common::{arg, first_config, new_item_fields, next_config, strict_config, unless, wrong_ids};
 
 const INPUTS: &str = "inputs";
 const RESULTS: &str = "results";
@@ -36,6 +36,28 @@ impl DataSourceFactory for CalcFactory {
     }
     fn config_fields(&self) -> Vec<Field> {
         vec![Field::number("history", "그래프에 남길 개수").hint("2 ~ 1000")]
+    }
+    fn example(&self) -> Json {
+        serde_json::json!({
+            "history": 60,
+            "inputs": [{ "id": "used", "source": "@pc", "point": "memory.used" }, { "id": "total", "source": "@pc", "point": "memory.total" }],
+            "results": [{ "id": "free", "name": "남은 메모리", "formula": "total - used", "unit": "B" }, { "id": "low", "name": "메모리 부족", "formula": "used / total > 0.9" }],
+        })
+    }
+    fn vet(&self, config: Json) -> Result<Vetted, Vec<String>> {
+        let (config, vetted) = strict_config::<CalcConfig>(config)?;
+        let mut problems = wrong_ids(INPUTS, config.inputs.iter().map(|i| i.id.as_str()));
+        problems.extend(wrong_ids(RESULTS, config.results.iter().map(|r| r.id.as_str())));
+        for (i, result) in config.results.iter().enumerate() {
+            match Formula::parse(&result.formula) {
+                Err(problem) => problems.push(format!("{RESULTS}[{i}].formula: {problem}")),
+                Ok(formula) => {
+                    let missing = formula.names().into_iter().filter(|name| config.inputs.iter().all(|input| input.id != *name)).map(String::from);
+                    problems.extend(missing.map(|name| format!("{RESULTS}[{i}].formula: inputs 에 '{name}' 가 없어요")));
+                }
+            }
+        }
+        unless(problems, vetted.points(config.results.into_iter().map(|r| r.id)))
     }
     fn source(&self, config: &Json) -> Box<dyn Source> {
         Box::new(CalcSource::new(first_config(config)))
