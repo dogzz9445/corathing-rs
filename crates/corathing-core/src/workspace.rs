@@ -74,7 +74,20 @@ pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    put_in_place(&tmp, path)
+}
+
+/// `path` 를 `tmp` 로 바꾼다. 윈도우는 백신이나 백업이 파일을 읽는 동안 바꾸지 못하게 하므로 잠깐 다시 해 본다.
+/// 화면을 그리는 스레드에서 부르므로 오래 기다리지 않는다.
+pub(crate) fn put_in_place(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    let mut left = if cfg!(windows) { 15 } else { 0 };
+    loop {
+        match std::fs::rename(tmp, path) {
+            Err(_) if left > 0 => left -= 1,
+            done => return done,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// 형식 1·2 의 버튼을 새 이름과 모양으로 바꾼다. 다른 것은 건드리지 않는다.
@@ -208,6 +221,24 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_someone_is_reading_is_still_saved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("corathing-read-{}.json", std::process::id()));
+        write_whole(&path, "1").unwrap();
+        // 지우거나 바꾸는 것을 허락하지 않고 연다.
+        let reader = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(reader);
+        });
+        write_whole(&path, "2").unwrap();
+        done.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn json_round_trip() {
