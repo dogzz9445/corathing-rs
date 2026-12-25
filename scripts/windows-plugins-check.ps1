@@ -60,6 +60,16 @@ function Click($h, $x, $y) {
   [C]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
   [C]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [C]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
+function Dump($name) {
+  Shot $name
+  $src = [System.Drawing.Image]::FromFile((Join-Path $Out "$name.png"))
+  $small = New-Object System.Drawing.Bitmap 720, 780
+  $g = [System.Drawing.Graphics]::FromImage($small); $g.DrawImage($src, 0, 0, $src.Width, $src.Height); $g.Dispose(); $src.Dispose()
+  $m = New-Object System.IO.MemoryStream
+  $small.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+  $b = [Convert]::ToBase64String($m.ToArray())
+  "PIC-START"; for ($i = 0; $i -lt $b.Length; $i += 4000) { "PIC " + $b.Substring($i, [Math]::Min(4000, $b.Length - $i)) }; "PIC-END"
+}
 function Settings { [C]::FindWindowW([NullString]::Value, "Corathing 설정") }
 function Main { [C]::FindWindowW([NullString]::Value, "Corathing") }
 function Running { @(Get-Process corathing -ErrorAction SilentlyContinue) }
@@ -107,7 +117,9 @@ function Flip { From-Bottom 624 111 }
 # 느린 컴퓨터에서는 밀린 휠을 다 그린 뒤에야 누른 것을 받는다.
 function Check-List($name, $off) {
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  Check $name (Wait-For { (Is-Off) -eq $off } 10)
+  $ok = Wait-For { (Is-Off) -eq $off } 10
+  Check $name $ok
+  if (-not $ok) { Dump "plugins-missed" }
   "  누르고 $($clock.ElapsedMilliseconds)ms 뒤"
   Start-Sleep -Milliseconds 700
 }
