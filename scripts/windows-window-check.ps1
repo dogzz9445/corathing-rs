@@ -225,6 +225,7 @@ try {
   Check "저장이 돌기 전에 끝내기를 눌렀다 ($try 번째)" ($quit -and $unsaved)
   Check "끝내기 직전에 적은 메모가 남는다" ((Get-Content $file -Raw).Contains($word))
   if (-not $quit) { $app.Kill(); $app.WaitForExit() }
+  Check "끝내면 앱을 지켜보던 프로세스도 끝난다" (Wait-For { -not (Get-Process corathing -ErrorAction SilentlyContinue) } 10)
 
   # 화면 채우기: 보이는 부분이 작업 영역에 꼭 맞는지
   $ws = Get-Content $file -Raw | ConvertFrom-Json

@@ -62,8 +62,10 @@ function Click($h, $x, $y) {
 }
 function Settings { [C]::FindWindowW([NullString]::Value, "Corathing 설정") }
 function Main { [C]::FindWindowW([NullString]::Value, "Corathing") }
-function Running { @(Get-Process corathing -ErrorAction SilentlyContinue) }
-function Stop-All { Running | Stop-Process -Force; Wait-For { (Running).Count -eq 0 } 10 | Out-Null }
+function Every { @(Get-Process corathing -ErrorAction SilentlyContinue) }
+# 앱을 지켜보는 프로세스(--watch)는 세지 않는다.
+function Running { @(Every | Where-Object { "$($_.CommandLine)" -notlike "*--watch*" }) }
+function Stop-All { Every | Stop-Process -Force -ErrorAction SilentlyContinue; Wait-For { (Every).Count -eq 0 } 10 | Out-Null }
 
 $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("corathing-plugins-" + [guid]::NewGuid())
 Copy-Item $Build $dir -Recurse

@@ -11,10 +11,15 @@
 //! 켜지자마자 또 꺼지거나 한 시간에 세 번 넘게 꺼지면 다시 켜지 않고 까닭을 보인다 ([`may_restart`]).
 //! 기본 플러그인 말고도 켜 둔 것이 있으면, 그것들을 빼고 켤지 함께 묻는다 ([`tell`]).
 //! 설정창에서 다시 켜는 것([`again`])도 여기서 한다. 이때는 평소처럼 저장하고 끝낸다.
-//! 러스트의 panic 이 아닌 것(메모리 오류, 스택 넘침, 강제 종료)은 다루지 않는다.
+//!
+//! 메모리 오류나 스택 넘침처럼 panic 이 아닌 것으로 꺼질 때는 앱 안에서 할 수 있는 것이 없다. 윈도우에서는 같은 실행 파일을
+//! 하나 더 켜서([`WATCH`]) 앱이 끝나기를 기다리게 하고, 끝난 번호가 오류이면 거기서 다시 켠다 ([`watch`]).
+//! 작업 관리자로 끝내거나 윈도우를 끄는 것은 오류가 아니다 ([`sudden_end`]).
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind};
+use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::ThreadId;
@@ -27,6 +32,12 @@ const TELL_CRASH: &str = "--tell-crash";
 const RESTARTED: &str = "--restarted";
 /// 이번 한 번만 기본 플러그인만으로 켠다. 직접 켤 때도 쓴다.
 const NO_PLUGINS: &str = "--no-plugins";
+/// 창 없이 앱이 끝나기를 기다린다. 뒤에 앱을 가리키는 핸들과 앱이 받은 인자가 온다.
+const WATCH: &str = "--watch";
+/// 앱이 지켜보는 쪽에 보내는 글자들. 창이 트레이에 들어갔다, 다시 보인다, 스스로 끝낸다.
+const TRAY: u8 = b't';
+const SHOWN: u8 = b's';
+const LEAVING: u8 = b'q';
 /// 한 시간에 이만큼까지만 다시 켠다.
 const MOST: usize = 3;
 const HOUR: u64 = 3600;
@@ -135,11 +146,70 @@ static LAST: Mutex<Option<HashMap<ThreadId, String>>> = Mutex::new(None);
 /// 창을 트레이로 보내거나 다시 보일 때 알려 둔다. 꺼지는 중에는 GPUI 에 물을 수 없다.
 pub fn remember_tray(hidden: bool) {
     IN_TRAY.store(hidden, Ordering::Relaxed);
+    say(if hidden { TRAY } else { SHOWN });
+}
+
+/// 스스로 끝내기 시작할 때 알려 둔다. 이 뒤에 꺼지는 것은 어떻게 꺼지든 다시 켜지 않는다.
+pub fn leaving() {
+    say(LEAVING);
+}
+
+/// 지켜보는 쪽이 읽는 곳. 앱이 끝나면 저절로 닫힌다.
+static WATCHER: Mutex<Option<ChildStdin>> = Mutex::new(None);
+
+fn say(what: u8) {
+    if let Some(watcher) = WATCHER.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        let _ = watcher.write_all(&[what]);
+    }
+}
+
+/// 지켜볼 프로세스를 켠다. 켜지 못해도 앱은 그대로 쓴다.
+fn start_watcher() {
+    let watcher = crate::desktop::with_handle_to_us(|us| {
+        let args = std::env::args().skip(1);
+        std::process::Command::new(std::env::current_exe()?).args([WATCH, &us.to_string()]).args(args).stdin(Stdio::piped()).spawn()
+    });
+    match watcher {
+        Some(Ok(mut child)) => *WATCHER.lock().unwrap_or_else(PoisonError::into_inner) = child.stdin.take(),
+        Some(Err(e)) => eprintln!("지켜볼 프로세스를 켜지 못했다: {e}"),
+        None => {}
+    }
+}
+
+/// 지켜보라고 켠 것이면 앱이 끝날 때까지 기다렸다가, 오류로 끝났으면 다시 켜고 `true` 를 돌려준다.
+pub fn watch(args: &[String]) -> bool {
+    let Some(at) = args.iter().position(|a| a == WATCH) else { return false };
+    let mut heard = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut heard);
+    let code = args.get(at + 1).and_then(|h| h.parse().ok()).and_then(crate::desktop::wait_for_end);
+    if let Some(reason) = code.and_then(sudden_end)
+        && !heard.contains(&LEAVING)
+    {
+        let past = after_crash(args).map(|c| c.times).unwrap_or_default();
+        let in_tray = heard.iter().rfind(|b| [TRAY, SHOWN].contains(b)) == Some(&TRAY);
+        start_after(Crash { times: past, reason, in_tray });
+    }
+    true
+}
+
+/// 끝난 번호가 윈도우의 오류이면 그 까닭. 작업 관리자는 1, `Stop-Process` 는 0xFFFFFFFF, 로그아웃은 0x40010004 로 끝낸다.
+fn sudden_end(code: u32) -> Option<String> {
+    let what = match code {
+        // 명령 창에서 Ctrl+C 를 누르거나 그 창을 닫았다. 윈도우를 끄는 중에 켜졌다.
+        0xC000_013A | 0xC000_0142 => return None,
+        0xC000_0005 => "메모리 오류",
+        0xC000_00FD => "스택 넘침",
+        0xC000_0374 => "망가진 메모리",
+        _ if code >> 28 == 0xC => "갑자기 꺼짐",
+        _ => return None,
+    };
+    Some(format!("{what} (윈도우 오류 번호 0x{code:08X})"))
 }
 
 /// 앱을 돌린다. 오류로 꺼지면 다시 켠다.
 pub fn run(before: Option<&Crash>, app: impl FnOnce()) {
     let _ = PAST.set(before.map(|c| c.times.clone()).unwrap_or_default());
+    start_watcher();
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         usual(info);
@@ -201,14 +271,19 @@ fn start_again() {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    leaving();
+    crate::desktop::drop_tray_icon();
+    start_after(Crash { times: past.clone(), reason: last_reason().unwrap_or_else(|| "알 수 없는 오류".into()), in_tray: IN_TRAY.load(Ordering::Relaxed) });
+}
+
+/// `crash.times` 는 앞서 다시 켠 때들.
+fn start_after(mut crash: Crash) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
-    let again = may_restart(past, now);
-    let mut crash = Crash { times: past.clone(), reason: last_reason().unwrap_or_else(|| "알 수 없는 오류".into()), in_tray: IN_TRAY.load(Ordering::Relaxed) };
+    let again = may_restart(&crash.times, now);
     if again {
         crash.times.retain(|t| now.saturating_sub(*t) < HOUR);
         crash.times.push(now);
     }
-    crate::desktop::drop_tray_icon();
     eprintln!("{}", if again { "오류로 앱이 꺼져서 다시 켠다" } else { "오류로 앱이 자꾸 꺼져서 다시 켜지 않는다" });
     let crash = crash.to_arg();
     let mut args = vec![if again { AFTER_CRASH } else { TELL_CRASH }, &crash];
@@ -222,7 +297,7 @@ fn start_again() {
 }
 
 fn start_new(args: &[&str]) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(std::env::current_exe()?).args(args).spawn()
+    std::process::Command::new(std::env::current_exe()?).args(args).stdin(Stdio::null()).spawn()
 }
 
 #[cfg(test)]
@@ -239,6 +314,16 @@ mod tests {
         assert!(!may_restart(&[now - 1800, now - 600, now - 60], now), "한 시간에 세 번");
         assert!(may_restart(&[now - 3700, now - 600, now - 60], now), "한 시간이 지난 것은 세지 않는다");
         assert!(!may_restart(&[now + 30], now), "시계를 뒤로 돌려도 끝없이 켜지 않는다");
+    }
+
+    #[test]
+    fn only_errors_are_sudden() {
+        for (code, what) in [(0xC000_0005, "메모리 오류"), (0xC000_00FD, "스택 넘침"), (0xC000_0409, "갑자기 꺼짐"), (0xC000_041D, "갑자기 꺼짐")] {
+            assert!(sudden_end(code).is_some_and(|why| why.starts_with(what) && why.contains(&format!("{code:08X}"))));
+        }
+        for by_someone in [0, 1, 101, 0xFFFF_FFFF, 0x4001_0004, 0xC000_013A] {
+            assert_eq!(sudden_end(by_someone), None, "{by_someone:X}");
+        }
     }
 
     #[test]

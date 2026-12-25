@@ -57,8 +57,10 @@ function Click($h, $x, $y) {
   [C]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [C]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
 function Main { [C]::FindWindowW([NullString]::Value, "Corathing") }
-function Running { @(Get-Process corathing -ErrorAction SilentlyContinue) }
-function Stop-All { Running | Stop-Process -Force; Wait-For { (Running).Count -eq 0 } 10 | Out-Null }
+function Every { @(Get-Process corathing -ErrorAction SilentlyContinue) }
+# 앱을 지켜보는 프로세스(--watch)는 세지 않는다.
+function Running { @(Every | Where-Object { "$($_.CommandLine)" -notlike "*--watch*" }) }
+function Stop-All { Every | Stop-Process -Force -ErrorAction SilentlyContinue; Wait-For { (Every).Count -eq 0 } 10 | Out-Null }
 
 $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("corathing-crash-" + [guid]::NewGuid())
 Copy-Item $Build $dir -Recurse
@@ -75,7 +77,7 @@ function Open-With($when) {
 }
 
 try {
-  foreach ($when in "click", "spawn", "paint", "later") {
+  foreach ($when in "click", "spawn", "paint", "later", "memory", "stack") {
     Open-With $when
     if (-not (Wait-For { [C]::IsWindowVisible((Main)) } 30)) { Check "$when`: 창이 뜬다" $false; Get-Content $log; Stop-All; continue }
     Start-Sleep 2
@@ -87,6 +89,11 @@ try {
     [System.Windows.Forms.SendKeys]::SendWait("kept$when")
     Start-Sleep 3  # 2초마다 저장한다
     Shot "crash-$when-1"
+    if ($when -eq "memory") {
+      $watchers = @(Every | Where-Object { "$($_.CommandLine)" -like "*--watch*" })
+      Check "memory: 지켜보는 프로세스가 하나 있다" ($watchers.Count -eq 1)
+      $watchers | ForEach-Object { "  지켜보는 프로세스의 메모리 {0:N1} MB" -f ($_.PrivateMemorySize64 / 1MB) }
+    }
     Click $main 478 260
     if ($when -eq "later") {
       # 트레이로 보낸다. 누른 단추가 올라오기 전에 닫기가 먼저 닿으면 윈도우가 닫기를 버린다.
@@ -112,6 +119,16 @@ try {
     Stop-All
   }
 
+  # 누가 끝낸 것은 다시 켜지 않는다. 지켜보던 프로세스도 남지 않는다.
+  Open-With "killed"
+  Check "killed: 창이 뜬다" (Wait-For { [C]::IsWindowVisible((Main)) } 30)
+  Start-Sleep 2
+  $started.Kill()
+  Check "killed: 강제로 끝내면 아무것도 남지 않는다" (Wait-For { (Every).Count -eq 0 } 10)
+  Start-Sleep 3
+  Check "killed: 다시 켜지지 않는다" ((Every).Count -eq 0)
+  Stop-All
+
   # 켤 때마다 오류가 나면 한 번만 다시 켜 보고, 까닭을 알리며 기본 플러그인만으로 켤지 묻는 창만 남는다.
   function Answer($button) { [C]::PostMessageW([C]::FindWindowW([NullString]::Value, "Corathing 오류"), 0x111, [IntPtr]$button, [IntPtr]::Zero) | Out-Null }
   Open-With "start"
@@ -121,7 +138,7 @@ try {
   Check "start: 본 창은 없다" ((Main) -eq [IntPtr]::Zero)
   Check "start: 다시 켜 본 것은 한 번" (@(Select-String -Path $log -Pattern "꺼져서 다시 켠다" -Encoding utf8).Count -eq 1)
   Answer 7  # 아니요
-  Check "start: 아니요를 누르면 아무것도 남지 않는다" (Wait-For { (Running).Count -eq 0 } 10)
+  Check "start: 아니요를 누르면 아무것도 남지 않는다" (Wait-For { (Every).Count -eq 0 } 10)
   $script:log = Join-Path $Out "start-again.log"
   $script:started = Start-Process $exe -PassThru -RedirectStandardError $log
   Check "start: 직접 켜면 또 멈추고 묻는다" (Wait-For { [C]::FindWindowW([NullString]::Value, "Corathing 오류") -ne [IntPtr]::Zero } 60)
